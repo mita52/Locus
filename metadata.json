@@ -1,0 +1,6 @@
+{
+  "name": "Locus",
+  "description": "シンプルで美しいAndroid向けファイル管理アプリ（SAF対応の閲覧・詳細確認・安全なファイル移動）",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
