@@ -179,14 +179,24 @@ jobs:
             exit 1
           fi
 
-          echo "Verified signed APK: ${APK_PATH}"
-          echo "RELEASE_APK_PATH=${APK_PATH}" >> "$GITHUB_ENV"
+          FINAL_APK_PATH="${RELEASE_DIR}/Locus.apk"
+          if [ "$APK_PATH" != "$FINAL_APK_PATH" ]; then
+            mv -f "$APK_PATH" "$FINAL_APK_PATH"
+          fi
+
+          if [ ! -f "$FINAL_APK_PATH" ]; then
+            echo "::error::Renamed APK was not found at ${FINAL_APK_PATH}."
+            exit 1
+          fi
+
+          echo "Verified signed APK: ${FINAL_APK_PATH}"
+          echo "RELEASE_APK_PATH=${FINAL_APK_PATH}" >> "$GITHUB_ENV"
 
       - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: locus-release-apk
           path: ${{ env.RELEASE_APK_PATH }}
+          archive: false
           if-no-files-found: error
           retention-days: 30
 
