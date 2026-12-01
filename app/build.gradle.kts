@@ -16,8 +16,18 @@ android {
     applicationId = "com.aistudio.locusfiles.kqwmzr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val overrideVersionCode = providers.gradleProperty("locusVersionCode")
+      .orNull
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?.toInt()
+    val overrideVersionName = providers.gradleProperty("locusVersionName")
+      .orNull
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+
+    versionCode = overrideVersionCode ?: 2
+    versionName = overrideVersionName ?: "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

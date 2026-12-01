@@ -1,0 +1,196 @@
+name: Android Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Optional versionCode override (must be an integer larger than previously installed builds, e.g. 2, 3, ...)"
+        required: false
+        type: string
+        default: ""
+      version_name:
+        description: "Optional versionName override (e.g. 1.1.0)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate signing secrets and restore release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          missing=()
+          [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "${ANDROID_KEY_ALIAS:-}" ] && missing+=("ANDROID_KEY_ALIAS")
+          [ -z "${ANDROID_KEY_PASSWORD:-}" ] && missing+=("ANDROID_KEY_PASSWORD")
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required GitHub Secrets: ${missing[*]}. Release signing cannot proceed without all signing secrets."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          # Verify the keystore password and target alias exist, and capture the expected SHA-256 fingerprint.
+          ALIAS_INFO=$(keytool -list -v \
+            -keystore "$KEYSTORE_FILE" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD") || {
+              echo "::error::Failed to read alias '${ANDROID_KEY_ALIAS}' from keystore. Check ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
+              exit 1
+            }
+
+          EXPECTED_SHA256=$(printf '%s\n' "$ALIAS_INFO" \
+            | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')
+
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Could not extract SHA-256 certificate fingerprint from alias '${ANDROID_KEY_ALIAS}'."
+            exit 1
+          fi
+
+          # app/build.gradle.kts signingConfigs.release reads KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD
+          # and sets keyAlias = "upload". Normalize the alias on the ephemeral temp keystore only if needed
+          # (preserving the exact same keypair and certificate without altering build.gradle.kts).
+          if [ "$ANDROID_KEY_ALIAS" != "upload" ]; then
+            if keytool -list -keystore "$KEYSTORE_FILE" -alias "upload" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+              keytool -delete \
+                -keystore "$KEYSTORE_FILE" \
+                -alias "upload" \
+                -storepass "$ANDROID_KEYSTORE_PASSWORD"
+            fi
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "$ANDROID_KEY_ALIAS" \
+              -destalias "upload" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+              -keypass "$ANDROID_KEY_PASSWORD" >/dev/null || {
+                echo "::error::Failed to access key alias '${ANDROID_KEY_ALIAS}' with ANDROID_KEY_PASSWORD."
+                exit 1
+              }
+          fi
+
+          # Verify the normalized 'upload' entry still matches the exact expected SHA-256 certificate.
+          VERIFY_SHA256=$(keytool -list -v \
+            -keystore "$KEYSTORE_FILE" \
+            -alias "upload" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            | awk '/SHA256:/ {gsub(/:/, "", $2); print toupper($2); exit}')
+
+          if [ "$VERIFY_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Keystore alias verification mismatch."
+            exit 1
+          fi
+
+          printf '%s\n' "$EXPECTED_SHA256" > "${RUNNER_TEMP}/expected_sha256.txt"
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Build Release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+
+          GRADLE_ARGS=()
+
+          VC_TRIMMED="$(printf '%s' "${INPUT_VERSION_CODE:-}" | xargs)"
+          if [ -n "$VC_TRIMMED" ]; then
+            if ! [[ "$VC_TRIMMED" =~ ^[1-9][0-9]*$ ]] || [ "$VC_TRIMMED" -gt 2100000000 ]; then
+              echo "::error::version_code must be a positive integer between 1 and 2100000000 (got: '${VC_TRIMMED}')."
+              exit 1
+            fi
+            GRADLE_ARGS+=("-PlocusVersionCode=${VC_TRIMMED}")
+          fi
+
+          VN_TRIMMED="$(printf '%s' "${INPUT_VERSION_NAME:-}" | xargs)"
+          if [ -n "$VN_TRIMMED" ]; then
+            GRADLE_ARGS+=("-PlocusVersionName=${VN_TRIMMED}")
+          fi
+
+          gradle :app:assembleRelease --no-daemon --stacktrace "${GRADLE_ARGS[@]}"
+
+      - name: Verify Release APK signature matches secret keystore
+        run: |
+          set -euo pipefail
+
+          RELEASE_DIR="app/build/outputs/apk/release"
+          APK_PATH=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name "*.apk" ! -name "*-unsigned.apk" | sort | head -n 1 || true)
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed release APK was not found in ${RELEASE_DIR}."
+            ls -la "$RELEASE_DIR" || true
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under Android SDK build-tools."
+            exit 1
+          fi
+
+          VERIFY_OUT=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          printf '%s\n' "$VERIFY_OUT"
+
+          APK_SHA256=$(printf '%s\n' "$VERIFY_OUT" \
+            | awk '/SHA-256 digest:/ {print toupper($NF); exit}')
+          EXPECTED_SHA256=$(cat "${RUNNER_TEMP}/expected_sha256.txt")
+
+          if [ -z "$APK_SHA256" ] || [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::APK signing certificate digest (${APK_SHA256:-none}) does not match expected keystore digest (${EXPECTED_SHA256})."
+            exit 1
+          fi
+
+          echo "Verified signed APK: ${APK_PATH}"
+          echo "RELEASE_APK_PATH=${APK_PATH}" >> "$GITHUB_ENV"
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: locus-release-apk
+          path: ${{ env.RELEASE_APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/release-keystore.jks" "${RUNNER_TEMP}/expected_sha256.txt"
