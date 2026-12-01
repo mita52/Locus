@@ -4,30 +4,33 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.ExifInterface
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
-import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 interface FileRepository {
   fun hasAllFilesAccess(): Boolean
 
   suspend fun getStorageRoots(): List<StorageRoot>
+
+  suspend fun getUnmountedExternalVolumes(): List<UnmountedExternalVolume>
+
+  suspend fun persistSafTree(treeUriString: String): Result<StorageRoot>
+
+  suspend fun releaseSafTree(treeUriString: String): Result<Unit>
 
   suspend fun listChildren(directoryPath: String): Result<List<StorageItem>>
 
@@ -35,13 +38,25 @@ interface FileRepository {
 
   suspend fun getFileDetails(item: StorageItem): Result<FileDetailsInfo>
 
-  suspend fun moveFile(
+  suspend fun transferFile(
     item: StorageItem,
-    targetDirectoryPath: String,
-    targetFolderName: String,
+    targetNode: BreadcrumbNode,
+    mode: TransferMode,
     resolution: MoveConflictResolution,
     onProgress: (Float?) -> Unit,
   ): MoveResult
+
+  suspend fun renameItem(item: StorageItem, newName: String): RenameResult
+
+  suspend fun createEntry(
+    parentNode: BreadcrumbNode,
+    name: String,
+    isDirectory: Boolean,
+  ): CreateEntryResult
+
+  suspend fun readFileBytes(item: StorageItem, maxBytes: Int): Result<Pair<ByteArray, Boolean>>
+
+  suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit>
 
   suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult
 
@@ -58,16 +73,8 @@ interface FileRepository {
 
 class AllFilesRepository(private val context: Context) : FileRepository {
 
-  private val trashMutex = Mutex()
-
-  private val trashDir: File
-    get() {
-      val base = context.getExternalFilesDir(null) ?: context.filesDir
-      return File(base, "locus_trash").apply { if (!exists()) mkdirs() }
-    }
-
-  private val trashIndexFile: File
-    get() = File(context.filesDir, "locus_trash_index.json")
+  private val safHelper = SafStorageHelper(context)
+  private val trashHelper = TrashStorageHelper(context, safHelper)
 
   override fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -85,42 +92,106 @@ class AllFilesRepository(private val context: Context) : FileRepository {
 
   override suspend fun getStorageRoots(): List<StorageRoot> =
     withContext(Dispatchers.IO) {
-      if (!hasAllFilesAccess()) return@withContext emptyList()
-
       val roots = mutableListOf<StorageRoot>()
       val seenPaths = mutableSetOf<String>()
 
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val storageManager = context.getSystemService(StorageManager::class.java)
-        storageManager?.storageVolumes?.forEach { volume ->
-          val dir = volume.directory
-          if (dir != null && dir.exists() && dir.canRead()) {
-            val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+      if (hasAllFilesAccess()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          val storageManager = context.getSystemService(StorageManager::class.java)
+          storageManager?.storageVolumes?.forEach { volume ->
+            val dir = volume.directory
+            if (dir != null && dir.exists() && dir.canRead()) {
+              val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+              if (seenPaths.add(canonical)) {
+                val (totalBytes, availableBytes) = queryStatFs(canonical)
+                val label =
+                  if (volume.isPrimary) {
+                    "内部ストレージ"
+                  } else {
+                    volume.getDescription(context) ?: dir.name.ifBlank { "外部ストレージ" }
+                  }
+                roots.add(
+                  StorageRoot(
+                    path = canonical,
+                    displayName = label,
+                    kind =
+                      if (volume.isPrimary) StorageKind.INTERNAL else StorageKind.EXTERNAL_VOLUME,
+                    totalBytes = totalBytes,
+                    availableBytes = availableBytes,
+                  ),
+                )
+              }
+            }
+          }
+        }
+
+        if (roots.isEmpty()) {
+          val primaryDir = Environment.getExternalStorageDirectory()
+          if (primaryDir.exists() && primaryDir.canRead()) {
+            val canonical =
+              runCatching { primaryDir.canonicalPath }.getOrDefault(primaryDir.absolutePath)
             if (seenPaths.add(canonical)) {
-              val label =
-                if (volume.isPrimary) {
-                  "内部ストレージ"
-                } else {
-                  volume.getDescription(context) ?: dir.name.ifBlank { "外部ストレージ" }
-                }
-              roots.add(StorageRoot(path = canonical, displayName = label))
+              val (totalBytes, availableBytes) = queryStatFs(canonical)
+              roots.add(
+                StorageRoot(
+                  path = canonical,
+                  displayName = "内部ストレージ",
+                  kind = StorageKind.INTERNAL,
+                  totalBytes = totalBytes,
+                  availableBytes = availableBytes,
+                ),
+              )
             }
           }
         }
       }
 
-      if (roots.isEmpty()) {
-        val primaryDir = Environment.getExternalStorageDirectory()
-        if (primaryDir.exists() && primaryDir.canRead()) {
-          val canonical =
-            runCatching { primaryDir.canonicalPath }.getOrDefault(primaryDir.absolutePath)
-          if (seenPaths.add(canonical)) {
-            roots.add(StorageRoot(path = canonical, displayName = "内部ストレージ"))
+      // Append persisted SAF external trees (SD cards / USB OTG)
+      roots.addAll(safHelper.listPersistedSafRoots())
+      roots
+    }
+
+  override suspend fun getUnmountedExternalVolumes(): List<UnmountedExternalVolume> =
+    withContext(Dispatchers.IO) {
+      val storageManager = context.getSystemService(StorageManager::class.java) ?: return@withContext emptyList()
+      val persistedNames = safHelper.listPersistedSafRoots().map { it.displayName }.toSet()
+      val list = mutableListOf<UnmountedExternalVolume>()
+
+      storageManager.storageVolumes.forEachIndexed { idx, volume ->
+        if (volume.isPrimary) return@forEachIndexed
+        val isAccessibleDirectly =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dir = volume.directory
+            hasAllFilesAccess() && dir != null && dir.exists() && dir.canRead()
+          } else {
+            false
+          }
+        if (!isAccessibleDirectly) {
+          val desc = volume.getDescription(context)?.takeIf { it.isNotBlank() } ?: "外部ストレージ"
+          val uuid = volume.uuid ?: "vol_$idx"
+          if (persistedNames.none { it.contains(desc) }) {
+            list.add(
+              UnmountedExternalVolume(
+                id = uuid,
+                displayName = desc,
+                isRemovable = volume.isRemovable,
+                isUsb = desc.contains("USB", ignoreCase = true),
+              ),
+            )
           }
         }
       }
+      list
+    }
 
-      roots
+  override suspend fun persistSafTree(treeUriString: String): Result<StorageRoot> =
+    withContext(Dispatchers.IO) {
+      runCatching { safHelper.persistTreePermission(Uri.parse(treeUriString)) }
+    }
+
+  override suspend fun releaseSafTree(treeUriString: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching { safHelper.releaseTreePermission(treeUriString) }
     }
 
   override suspend fun listChildren(directoryPath: String): Result<List<StorageItem>> =
@@ -136,76 +207,63 @@ class AllFilesRepository(private val context: Context) : FileRepository {
   override suspend fun getFileDetails(item: StorageItem): Result<FileDetailsInfo> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val file = File(item.path)
-        val locationPath = file.parent ?: item.parentPath
-        val createdMillis = queryCreatedTimestampIfAvailable(file, item.mimeType)
-        FileDetailsInfo(
-          item = item,
-          locationPath = locationPath,
-          createdMillis = createdMillis,
-          lastModifiedMillis = item.lastModifiedMillis,
-        )
+        if (item.isSaf) {
+          val createdMillis = safHelper.queryExifCreatedMillis(item.path, item.mimeType)
+          FileDetailsInfo(
+            item = item,
+            locationPath = item.parentPath,
+            createdMillis = createdMillis,
+            lastModifiedMillis = item.lastModifiedMillis,
+          )
+        } else {
+          val file = File(item.path)
+          val locationPath = file.parent ?: item.parentPath
+          val createdMillis = queryCreatedTimestampIfAvailable(file, item.mimeType)
+          FileDetailsInfo(
+            item = item,
+            locationPath = locationPath,
+            createdMillis = createdMillis,
+            lastModifiedMillis = item.lastModifiedMillis,
+          )
+        }
       }
     }
 
-  override suspend fun moveFile(
+  override suspend fun transferFile(
     item: StorageItem,
-    targetDirectoryPath: String,
-    targetFolderName: String,
+    targetNode: BreadcrumbNode,
+    mode: TransferMode,
     resolution: MoveConflictResolution,
     onProgress: (Float?) -> Unit,
   ): MoveResult =
     withContext(Dispatchers.IO) {
-      val sourceFile = File(item.path)
-      val targetDir = File(targetDirectoryPath)
-
-      if (!sourceFile.exists()) {
-        return@withContext MoveResult.Failure("移動元の項目が見つかりません")
-      }
-      if (!targetDir.exists() || !targetDir.isDirectory) {
-        return@withContext MoveResult.Failure("移動先のフォルダが見つかりません")
-      }
-
-      val sourceCanonical = runCatching { sourceFile.canonicalPath }.getOrNull()
-      val sourceParentCanonical =
-        runCatching { sourceFile.parentFile?.canonicalPath }.getOrNull()
-      val targetDirCanonical = runCatching { targetDir.canonicalPath }.getOrNull()
-
-      if (sourceParentCanonical != null && sourceParentCanonical == targetDirCanonical) {
-        return@withContext MoveResult.Failure("移動元と移動先が同じフォルダです")
-      }
-      if (item.isDirectory && sourceCanonical != null && targetDirCanonical != null) {
-        if (
-          targetDirCanonical == sourceCanonical ||
-            targetDirCanonical.startsWith("$sourceCanonical${File.separator}")
-        ) {
-          return@withContext MoveResult.Failure("フォルダを自分自身や配下のフォルダへ移動することはできません")
-        }
-      }
-
       try {
-        val existingEntries = targetDir.listFiles().orEmpty()
-        val existingNames = existingEntries.map { it.name }.toSet()
-        val conflictFile = existingEntries.firstOrNull { it.name == item.displayName }
+        val isSameParent = item.parentPath == targetNode.path
+        if (mode == TransferMode.MOVE && isSameParent) {
+          return@withContext MoveResult.Failure("移動元と移動先が同じフォルダです")
+        }
+        if (item.isDirectory && isIntoSelfOrDescendant(item, targetNode)) {
+          return@withContext MoveResult.Failure("フォルダを自分自身や配下のフォルダへ処理することはできません")
+        }
+
+        val existingChildren = queryDirectoryInternal(targetNode.path)
+        val existingNames = existingChildren.map { it.displayName }.toSet()
+        val conflictItem = existingChildren.firstOrNull { it.displayName == item.displayName }
 
         val finalName: String
         var isOverwrite = false
-
-        if (conflictFile != null) {
+        if (conflictItem != null) {
           when (resolution) {
             MoveConflictResolution.ASK -> {
               val suggested =
                 FileFormatUtils.generateUniqueFileName(item.displayName, existingNames)
-              return@withContext MoveResult.Conflict(
-                existingFileName = conflictFile.name,
-                suggestedRename = suggested,
-              )
+              return@withContext MoveResult.Conflict(conflictItem.displayName, suggested)
             }
             MoveConflictResolution.AUTO_RENAME -> {
               finalName = FileFormatUtils.generateUniqueFileName(item.displayName, existingNames)
             }
             MoveConflictResolution.OVERWRITE -> {
-              if (conflictFile.isDirectory || item.isDirectory) {
+              if (conflictItem.isDirectory || item.isDirectory) {
                 return@withContext MoveResult.Failure("フォルダの同名上書きはできません")
               }
               finalName = item.displayName
@@ -216,247 +274,253 @@ class AllFilesRepository(private val context: Context) : FileRepository {
           finalName = item.displayName
         }
 
-        val destinationFile = File(targetDir, finalName)
-
-        if (!isOverwrite && sourceFile.renameTo(destinationFile)) {
-          onProgress(1f)
-          return@withContext MoveResult.Success(finalName, targetFolderName)
+        // Fast path: same-tree SAF move
+        if (
+          mode == TransferMode.MOVE &&
+            !isOverwrite &&
+            item.isSaf &&
+            targetNode.isSaf &&
+            item.safTreeUri != null &&
+            item.safTreeUri == targetNode.safTreeUri
+        ) {
+          val moved = safHelper.tryMoveWithinSameTree(item, targetNode.path)
+          if (moved != null) {
+            onProgress(1f)
+            return@withContext MoveResult.Success(finalName, targetNode.displayName)
+          }
         }
 
-        if (item.isDirectory) {
-          // Cross-volume directory move via recursive copy + delete
-          onProgress(null)
-          copyDirectoryRecursively(sourceFile, destinationFile)
-          if (!sourceFile.deleteRecursively()) {
-            return@withContext MoveResult.Failure(
-              "フォルダのコピーは完了しましたが、元のフォルダの削除に失敗しました",
-            )
-          }
-          onProgress(1f)
-          return@withContext MoveResult.Success(finalName, targetFolderName)
-        }
-
-        val writeTargetFile =
-          if (isOverwrite) {
-            File(targetDir, ".locus_tmp_${System.currentTimeMillis()}_$finalName")
-          } else {
-            destinationFile
-          }
-
-        try {
-          copyFileWithProgress(
-            sourceFile = sourceFile,
-            destFile = writeTargetFile,
+        // Fast path: Direct -> Direct
+        if (!item.isSaf && !targetNode.isSaf) {
+          return@withContext transferLocalToLocal(
+            sourceItem = item,
+            targetDir = File(targetNode.path),
+            targetFolderName = targetNode.displayName,
+            finalName = finalName,
+            isOverwrite = isOverwrite,
+            mode = mode,
             onProgress = onProgress,
           )
-        } catch (e: Exception) {
-          runCatching { if (writeTargetFile.exists()) writeTargetFile.delete() }
-          return@withContext MoveResult.Failure(
-            e.localizedMessage ?: "ファイルデータのコピー中にエラーが発生しました",
-          )
         }
 
-        if (isOverwrite) {
-          if (destinationFile.exists() && !destinationFile.delete()) {
-            runCatching { writeTargetFile.delete() }
+        // Cross-storage or SAF transfer
+        if (targetNode.isSaf) {
+          val treeUri = targetNode.safTreeUri
+            ?: return@withContext MoveResult.Failure("コピー先のSAFストレージ情報が不足しています")
+          val targetDocId = targetNode.safDocumentId
+            ?: safHelper.parseSafContext(targetNode.path)?.second
+            ?: return@withContext MoveResult.Failure("コピー先フォルダIDを取得できませんでした")
+
+          if (isOverwrite && conflictItem != null) {
+            if (!safHelper.deleteDocument(conflictItem.path)) {
+              return@withContext MoveResult.Failure("既存ファイルの上書き削除に失敗しました")
+            }
+          }
+
+          copyAnyToSaf(
+            sourceItem = item,
+            targetParentUri = targetNode.path,
+            targetTreeUri = treeUri,
+            targetParentDocId = targetDocId,
+            finalName = finalName,
+            onProgress = onProgress,
+          )
+        } else {
+          val targetDir = File(targetNode.path)
+          val destFile = File(targetDir, finalName)
+          if (isOverwrite && destFile.exists() && !destFile.delete()) {
             return@withContext MoveResult.Failure("既存ファイルの上書き削除に失敗しました")
           }
-          if (!writeTargetFile.renameTo(destinationFile)) {
-            return@withContext MoveResult.Failure("上書き後のファイル名確定に失敗しました")
-          }
+          copySafToLocal(
+            sourceItem = item,
+            destFile = destFile,
+            onProgress = onProgress,
+          )
         }
 
-        if (!sourceFile.delete()) {
-          return@withContext MoveResult.Failure(
-            "コピーは完了しましたが、元ファイルの削除に失敗しました（元のファイルは残っています）",
-          )
+        if (mode == TransferMode.MOVE) {
+          val deleted =
+            if (item.isSaf) {
+              safHelper.deleteDocument(item.path)
+            } else {
+              val srcFile = File(item.path)
+              if (srcFile.isDirectory) srcFile.deleteRecursively() else srcFile.delete()
+            }
+          if (!deleted) {
+            return@withContext MoveResult.Failure(
+              "コピーは完了しましたが、元の項目の削除に失敗しました",
+            )
+          }
         }
 
         onProgress(1f)
-        MoveResult.Success(finalName, targetFolderName)
+        MoveResult.Success(finalName, targetNode.displayName)
       } catch (se: SecurityException) {
-        MoveResult.Failure("権限エラー: ${se.localizedMessage ?: "書き込み権限がありません"}")
+        MoveResult.Failure("権限エラー: ${se.localizedMessage ?: "アクセス権限がありません"}")
       } catch (e: Exception) {
         MoveResult.Failure(e.localizedMessage ?: "予期しないエラーが発生しました")
       }
     }
 
-  override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult =
+  override suspend fun renameItem(item: StorageItem, newName: String): RenameResult =
     withContext(Dispatchers.IO) {
-      trashMutex.withLock {
-        val currentEntries = readTrashIndexLocked().toMutableList()
-        var successCount = 0
-        val failures = mutableListOf<String>()
-        val targetTrashDir = trashDir
+      val trimmed = newName.trim()
+      val validationError = FileFormatUtils.validateEntryName(trimmed)
+      if (validationError != null) {
+        return@withContext RenameResult.Failure(validationError)
+      }
+      if (trimmed == item.displayName) {
+        return@withContext RenameResult.Failure("変更前と同じ名前です")
+      }
 
-        for (item in items) {
-          val source = File(item.path)
-          if (!source.exists()) {
-            failures.add("${item.displayName}: 項目が見つかりません")
-            continue
-          }
-
-          val id = UUID.randomUUID().toString()
-          val trashedDest = File(targetTrashDir, "${id}_${item.displayName}")
-
-          val moved =
-            try {
-              if (source.renameTo(trashedDest)) {
-                true
-              } else {
-                if (source.isDirectory) {
-                  copyDirectoryRecursively(source, trashedDest)
-                  source.deleteRecursively()
-                } else {
-                  copyFileWithProgress(source, trashedDest) {}
-                  source.delete()
-                }
-              }
-            } catch (e: Exception) {
-              runCatching { trashedDest.deleteRecursively() }
-              failures.add("${item.displayName}: ${e.localizedMessage ?: "移動失敗"}")
-              false
-            }
-
-          if (moved && trashedDest.exists()) {
-            currentEntries.add(
-              TrashedEntry(
-                id = id,
-                originalPath = source.absolutePath,
-                originalParentPath = source.parent ?: item.parentPath,
-                originalName = item.displayName,
-                trashedPath = trashedDest.absolutePath,
-                isDirectory = item.isDirectory,
-                mimeType = item.mimeType,
-                extension = item.extension,
-                sizeBytes = item.sizeBytes,
-                trashedAtMillis = System.currentTimeMillis(),
-              ),
-            )
-            successCount++
-          } else if (failures.none { it.startsWith(item.displayName) }) {
-            failures.add("${item.displayName}: ゴミ箱への移動に失敗しました")
-          }
+      try {
+        val siblings = queryDirectoryInternal(item.parentPath)
+        if (siblings.any { it.path != item.path && it.displayName == trimmed }) {
+          return@withContext RenameResult.Failure("同じフォルダ内に「$trimmed」がすでに存在します")
         }
 
-        writeTrashIndexLocked(currentEntries)
-        BatchOperationResult(succeededCount = successCount, failedReasons = failures)
+        if (item.isSaf) {
+          val updated = safHelper.renameDocument(item, trimmed)
+          val verify = queryDirectoryInternal(item.parentPath).firstOrNull { it.displayName == trimmed }
+            ?: return@withContext RenameResult.Failure("変更後のファイルを確認できませんでした")
+          return@withContext RenameResult.Success(verify.copy(path = updated.path))
+        }
+
+        val source = File(item.path)
+        val parent = source.parentFile ?: File(item.parentPath)
+        if (!source.exists()) {
+          return@withContext RenameResult.Failure("対象の項目が見つかりません")
+        }
+        val dest = File(parent, trimmed)
+        if (dest.exists()) {
+          return@withContext RenameResult.Failure("同じフォルダ内に「$trimmed」がすでに存在します")
+        }
+        if (!source.renameTo(dest) || !dest.exists() || dest.name != trimmed) {
+          return@withContext RenameResult.Failure("名前の変更に失敗しました（権限または文字種を確認してください）")
+        }
+        RenameResult.Success(fileToStorageItem(dest, item.parentPath))
+      } catch (e: Exception) {
+        RenameResult.Failure(e.localizedMessage ?: "名前の変更に失敗しました")
       }
     }
 
-  override suspend fun listTrashItems(): Result<List<TrashedEntry>> =
+  override suspend fun createEntry(
+    parentNode: BreadcrumbNode,
+    name: String,
+    isDirectory: Boolean,
+  ): CreateEntryResult =
+    withContext(Dispatchers.IO) {
+      val trimmed = name.trim()
+      val validationError = FileFormatUtils.validateEntryName(trimmed)
+      if (validationError != null) {
+        return@withContext CreateEntryResult.Failure(validationError)
+      }
+
+      try {
+        val siblings = queryDirectoryInternal(parentNode.path)
+        if (siblings.any { it.displayName == trimmed }) {
+          return@withContext CreateEntryResult.Failure("同じフォルダ内に「$trimmed」がすでに存在します")
+        }
+
+        if (parentNode.isSaf) {
+          val treeUri = parentNode.safTreeUri
+            ?: return@withContext CreateEntryResult.Failure("外部ストレージ情報が不足しています")
+          val parentDocId = parentNode.safDocumentId
+            ?: safHelper.parseSafContext(parentNode.path)?.second
+            ?: return@withContext CreateEntryResult.Failure("フォルダIDを取得できませんでした")
+          val created =
+            safHelper.createDocument(parentNode.path, treeUri, parentDocId, trimmed, isDirectory)
+          return@withContext CreateEntryResult.Success(created)
+        }
+
+        val parentDir = File(parentNode.path)
+        if (!parentDir.exists() || !parentDir.isDirectory) {
+          return@withContext CreateEntryResult.Failure("作成先フォルダが見つかりません")
+        }
+        val target = File(parentDir, trimmed)
+        if (target.exists()) {
+          return@withContext CreateEntryResult.Failure("同じ名前の項目がすでに存在します")
+        }
+        val ok = if (isDirectory) target.mkdir() else target.createNewFile()
+        if (!ok || !target.exists()) {
+          return@withContext CreateEntryResult.Failure("作成に失敗しました（書き込み権限を確認してください）")
+        }
+        CreateEntryResult.Success(fileToStorageItem(target, parentNode.path))
+      } catch (e: Exception) {
+        CreateEntryResult.Failure(e.localizedMessage ?: "作成中にエラーが発生しました")
+      }
+    }
+
+  override suspend fun readFileBytes(
+    item: StorageItem,
+    maxBytes: Int,
+  ): Result<Pair<ByteArray, Boolean>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        trashMutex.withLock {
-          val entries = readTrashIndexLocked()
-          val valid = entries.filter { File(it.trashedPath).exists() }
-          if (valid.size != entries.size) {
-            writeTrashIndexLocked(valid)
+        if (item.isSaf) {
+          safHelper.readBytes(item.path, maxBytes)
+        } else {
+          val file = File(item.path)
+          if (!file.exists() || !file.canRead()) {
+            throw IOException("ファイルを読み込めません")
           }
-          valid.sortedByDescending { it.trashedAtMillis }
+          FileInputStream(file).use { input ->
+            val buffer = ByteArray(16 * 1024)
+            val out = ByteArrayOutputStream()
+            var total = 0
+            var truncated = false
+            while (true) {
+              val toRead = minOf(buffer.size, maxBytes - total)
+              if (toRead <= 0) {
+                if (input.read() != -1) truncated = true
+                break
+              }
+              val read = input.read(buffer, 0, toRead)
+              if (read == -1) break
+              out.write(buffer, 0, read)
+              total += read
+            }
+            out.toByteArray() to truncated
+          }
         }
       }
     }
+
+  override suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (item.isSaf) {
+          safHelper.writeBytes(item.path, bytes)
+        } else {
+          val file = File(item.path)
+          FileOutputStream(file, false).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+          }
+        }
+      }
+    }
+
+  override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult =
+    withContext(Dispatchers.IO) { trashHelper.moveToTrash(items) }
+
+  override suspend fun listTrashItems(): Result<List<TrashedEntry>> =
+    withContext(Dispatchers.IO) { runCatching { trashHelper.listTrashItems() } }
 
   override suspend fun restoreTrashItems(entries: List<TrashedEntry>): BatchOperationResult =
-    withContext(Dispatchers.IO) {
-      trashMutex.withLock {
-        val currentEntries = readTrashIndexLocked().toMutableList()
-        var successCount = 0
-        val failures = mutableListOf<String>()
-
-        for (entry in entries) {
-          val trashedFile = File(entry.trashedPath)
-          if (!trashedFile.exists()) {
-            currentEntries.removeAll { it.id == entry.id }
-            failures.add("${entry.originalName}: ゴミ箱内の実体が見つかりません")
-            continue
-          }
-
-          val parentDir = File(entry.originalParentPath)
-          if (!parentDir.exists() && !parentDir.mkdirs()) {
-            failures.add("${entry.originalName}: 復元先フォルダを作成できませんでした")
-            continue
-          }
-
-          val existingNames = parentDir.listFiles().orEmpty().map { it.name }.toSet()
-          val restoreName =
-            FileFormatUtils.generateUniqueFileName(entry.originalName, existingNames)
-          val restoreDest = File(parentDir, restoreName)
-
-          val restored =
-            try {
-              if (trashedFile.renameTo(restoreDest)) {
-                true
-              } else {
-                if (trashedFile.isDirectory) {
-                  copyDirectoryRecursively(trashedFile, restoreDest)
-                  trashedFile.deleteRecursively()
-                } else {
-                  copyFileWithProgress(trashedFile, restoreDest) {}
-                  trashedFile.delete()
-                }
-              }
-            } catch (e: Exception) {
-              runCatching { restoreDest.deleteRecursively() }
-              failures.add("${entry.originalName}: ${e.localizedMessage ?: "復元に失敗しました"}")
-              false
-            }
-
-          if (restored && restoreDest.exists()) {
-            currentEntries.removeAll { it.id == entry.id }
-            successCount++
-          } else if (failures.none { it.startsWith(entry.originalName) }) {
-            failures.add("${entry.originalName}: 元の場所への復元に失敗しました")
-          }
-        }
-
-        writeTrashIndexLocked(currentEntries)
-        BatchOperationResult(succeededCount = successCount, failedReasons = failures)
-      }
-    }
+    withContext(Dispatchers.IO) { trashHelper.restoreTrashItems(entries) }
 
   override suspend fun permanentlyDeleteTrashItems(
     entries: List<TrashedEntry>,
   ): BatchOperationResult =
-    withContext(Dispatchers.IO) {
-      trashMutex.withLock {
-        val currentEntries = readTrashIndexLocked().toMutableList()
-        var successCount = 0
-        val failures = mutableListOf<String>()
-
-        for (entry in entries) {
-          val trashedFile = File(entry.trashedPath)
-          val deleted =
-            if (!trashedFile.exists()) {
-              true
-            } else {
-              runCatching {
-                if (trashedFile.isDirectory) trashedFile.deleteRecursively() else trashedFile.delete()
-              }.getOrDefault(false)
-            }
-
-          if (deleted && !trashedFile.exists()) {
-            currentEntries.removeAll { it.id == entry.id }
-            successCount++
-          } else {
-            failures.add("${entry.originalName}: 完全削除に失敗しました")
-          }
-        }
-
-        writeTrashIndexLocked(currentEntries)
-        BatchOperationResult(succeededCount = successCount, failedReasons = failures)
-      }
-    }
+    withContext(Dispatchers.IO) { trashHelper.permanentlyDeleteTrashItems(entries) }
 
   override suspend fun scanCategorySummary(): Result<Map<ManagementCategory, Int>> =
     withContext(Dispatchers.IO) {
       runCatching {
         val counts = ManagementCategory.entries.associateWith { 0 }.toMutableMap()
-        val trashCount = trashMutex.withLock {
-          readTrashIndexLocked().count { File(it.trashedPath).exists() }
-        }
-        counts[ManagementCategory.TRASH] = trashCount
+        counts[ManagementCategory.TRASH] = trashHelper.countTrashItems()
 
         if (hasAllFilesAccess()) {
           val allFiles = scanAllAccessibleFiles()
@@ -479,9 +543,7 @@ class AllFilesRepository(private val context: Context) : FileRepository {
         val allFiles = scanAllAccessibleFiles()
         when (category) {
           ManagementCategory.RECENT ->
-            allFiles
-              .sortedByDescending { it.lastModifiedMillis ?: 0L }
-              .take(100)
+            allFiles.sortedByDescending { it.lastModifiedMillis ?: 0L }.take(100)
           ManagementCategory.TRASH -> emptyList()
           else ->
             allFiles
@@ -491,8 +553,190 @@ class AllFilesRepository(private val context: Context) : FileRepository {
       }
     }
 
+  private fun transferLocalToLocal(
+    sourceItem: StorageItem,
+    targetDir: File,
+    targetFolderName: String,
+    finalName: String,
+    isOverwrite: Boolean,
+    mode: TransferMode,
+    onProgress: (Float?) -> Unit,
+  ): MoveResult {
+    val sourceFile = File(sourceItem.path)
+    if (!sourceFile.exists()) return MoveResult.Failure("対象の項目が見つかりません")
+    if (!targetDir.exists() || !targetDir.isDirectory) {
+      return MoveResult.Failure("対象フォルダが見つかりません")
+    }
+    val destinationFile = File(targetDir, finalName)
+
+    if (mode == TransferMode.MOVE && !isOverwrite && sourceFile.renameTo(destinationFile)) {
+      onProgress(1f)
+      return MoveResult.Success(finalName, targetFolderName)
+    }
+
+    if (sourceItem.isDirectory) {
+      onProgress(null)
+      TrashStorageHelper.copyLocalDirectoryRecursively(sourceFile, destinationFile)
+      if (mode == TransferMode.MOVE && !sourceFile.deleteRecursively()) {
+        return MoveResult.Failure("フォルダのコピーは完了しましたが、元のフォルダの削除に失敗しました")
+      }
+      onProgress(1f)
+      return MoveResult.Success(finalName, targetFolderName)
+    }
+
+    val writeTargetFile =
+      if (isOverwrite) {
+        File(targetDir, ".locus_tmp_${System.currentTimeMillis()}_$finalName")
+      } else {
+        destinationFile
+      }
+
+    try {
+      TrashStorageHelper.copyLocalFileWithProgress(sourceFile, writeTargetFile, onProgress)
+    } catch (e: Exception) {
+      runCatching { if (writeTargetFile.exists()) writeTargetFile.delete() }
+      return MoveResult.Failure(e.localizedMessage ?: "ファイルデータのコピー中にエラーが発生しました")
+    }
+
+    if (isOverwrite) {
+      if (destinationFile.exists() && !destinationFile.delete()) {
+        runCatching { writeTargetFile.delete() }
+        return MoveResult.Failure("既存ファイルの上書き削除に失敗しました")
+      }
+      if (!writeTargetFile.renameTo(destinationFile)) {
+        return MoveResult.Failure("上書き後のファイル名確定に失敗しました")
+      }
+    }
+
+    if (mode == TransferMode.MOVE && !sourceFile.delete()) {
+      return MoveResult.Failure("コピーは完了しましたが、元ファイルの削除に失敗しました")
+    }
+
+    onProgress(1f)
+    return MoveResult.Success(finalName, targetFolderName)
+  }
+
+  private fun copyAnyToSaf(
+    sourceItem: StorageItem,
+    targetParentUri: String,
+    targetTreeUri: String,
+    targetParentDocId: String,
+    finalName: String,
+    onProgress: (Float?) -> Unit,
+  ) {
+    if (sourceItem.isDirectory) {
+      onProgress(null)
+      val createdFolder =
+        safHelper.createDocument(
+          targetParentUri,
+          targetTreeUri,
+          targetParentDocId,
+          finalName,
+          isDirectory = true,
+        )
+      val folderDocId = createdFolder.safDocumentId
+        ?: throw IOException("コピー先フォルダIDを取得できませんでした")
+      val children = queryDirectoryInternal(sourceItem.path)
+      for (child in children) {
+        copyAnyToSaf(child, createdFolder.path, targetTreeUri, folderDocId, child.displayName) {}
+      }
+      return
+    }
+
+    val createdFile =
+      safHelper.createDocument(
+        targetParentUri,
+        targetTreeUri,
+        targetParentDocId,
+        finalName,
+        isDirectory = false,
+      )
+    val input =
+      if (sourceItem.isSaf) {
+        safHelper.openInputStream(sourceItem.path)
+      } else {
+        FileInputStream(File(sourceItem.path))
+      }
+    input.use { inStream ->
+      safHelper.openOutputStream(createdFile.path, "w").use { outStream ->
+        safHelper.copyStreamWithProgress(
+          inStream,
+          outStream,
+          sourceItem.sizeBytes ?: -1L,
+          onProgress,
+        )
+      }
+    }
+  }
+
+  private fun copySafToLocal(
+    sourceItem: StorageItem,
+    destFile: File,
+    onProgress: (Float?) -> Unit,
+  ) {
+    if (sourceItem.isDirectory) {
+      onProgress(null)
+      if (!destFile.exists() && !destFile.mkdirs()) {
+        throw IOException("コピー先フォルダを作成できませんでした: ${destFile.name}")
+      }
+      val children = queryDirectoryInternal(sourceItem.path)
+      for (child in children) {
+        copySafToLocal(child, File(destFile, child.displayName)) {}
+      }
+      return
+    }
+
+    safHelper.openInputStream(sourceItem.path).use { inStream ->
+      FileOutputStream(destFile).use { outStream ->
+        safHelper.copyStreamWithProgress(
+          inStream,
+          outStream,
+          sourceItem.sizeBytes ?: -1L,
+          onProgress,
+        )
+      }
+    }
+  }
+
+  private fun isIntoSelfOrDescendant(sourceDir: StorageItem, targetNode: BreadcrumbNode): Boolean {
+    if (sourceDir.path == targetNode.path) return true
+    if (!sourceDir.isSaf && !targetNode.isSaf) {
+      val srcCanon = runCatching { File(sourceDir.path).canonicalPath }.getOrDefault(sourceDir.path)
+      val dstCanon = runCatching { File(targetNode.path).canonicalPath }.getOrDefault(targetNode.path)
+      return dstCanon == srcCanon || dstCanon.startsWith("$srcCanon${File.separator}")
+    }
+    return false
+  }
+
+  private fun queryDirectoryInternal(directoryPath: String): List<StorageItem> {
+    if (directoryPath.startsWith("content://")) {
+      val (treeUri, docId) = safHelper.parseSafContext(directoryPath)
+        ?: throw IllegalStateException("外部ストレージのURIを解析できませんでした")
+      return safHelper.listChildren(directoryPath, treeUri, docId)
+    }
+
+    if (!hasAllFilesAccess()) {
+      throw SecurityException("全ファイルへのアクセス権限がありません")
+    }
+
+    val dir = File(directoryPath)
+    if (!dir.exists() || !dir.isDirectory) {
+      throw IllegalStateException("フォルダが存在しません")
+    }
+    val children =
+      dir.listFiles()
+        ?: throw SecurityException("Androidのシステム保護によりこのフォルダにはアクセスできません")
+
+    return children
+      .map { file -> fileToStorageItem(file, directoryPath) }
+      .sortedWith(
+        compareBy<StorageItem> { !it.isDirectory }
+          .thenBy { it.displayName.lowercase(Locale.ROOT) },
+      )
+  }
+
   private suspend fun scanAllAccessibleFiles(): List<StorageItem> {
-    val roots = getStorageRoots()
+    val roots = getStorageRoots().filter { !it.isSaf }
     val results = mutableListOf<StorageItem>()
     val visitedCanonical = mutableSetOf<String>()
     val ownPkgAndroidData = "${File.separator}Android${File.separator}data"
@@ -520,129 +764,10 @@ class AllFilesRepository(private val context: Context) : FileRepository {
     return results
   }
 
-  private fun readTrashIndexLocked(): List<TrashedEntry> {
-    val indexFile = trashIndexFile
-    if (!indexFile.exists()) return emptyList()
-    return runCatching {
-      val text = indexFile.readText()
-      if (text.isBlank()) return@runCatching emptyList()
-      val array = JSONArray(text)
-      buildList {
-        for (i in 0 until array.length()) {
-          val obj = array.getJSONObject(i)
-          add(
-            TrashedEntry(
-              id = obj.getString("id"),
-              originalPath = obj.getString("originalPath"),
-              originalParentPath = obj.getString("originalParentPath"),
-              originalName = obj.getString("originalName"),
-              trashedPath = obj.getString("trashedPath"),
-              isDirectory = obj.getBoolean("isDirectory"),
-              mimeType = obj.optString("mimeType", "application/octet-stream"),
-              extension = obj.optString("extension", "").ifBlank { null },
-              sizeBytes = if (obj.has("sizeBytes") && !obj.isNull("sizeBytes")) obj.getLong("sizeBytes") else null,
-              trashedAtMillis = obj.getLong("trashedAtMillis"),
-            ),
-          )
-        }
-      }
-    }.getOrDefault(emptyList())
-  }
-
-  private fun writeTrashIndexLocked(entries: List<TrashedEntry>) {
-    val array = JSONArray()
-    entries.forEach { entry ->
-      val obj =
-        JSONObject().apply {
-          put("id", entry.id)
-          put("originalPath", entry.originalPath)
-          put("originalParentPath", entry.originalParentPath)
-          put("originalName", entry.originalName)
-          put("trashedPath", entry.trashedPath)
-          put("isDirectory", entry.isDirectory)
-          put("mimeType", entry.mimeType)
-          put("extension", entry.extension ?: "")
-          if (entry.sizeBytes != null) put("sizeBytes", entry.sizeBytes) else put("sizeBytes", JSONObject.NULL)
-          put("trashedAtMillis", entry.trashedAtMillis)
-        }
-      array.put(obj)
-    }
-    trashIndexFile.writeText(array.toString())
-  }
-
-  private fun copyDirectoryRecursively(sourceDir: File, destDir: File) {
-    if (!destDir.exists() && !destDir.mkdirs()) {
-      throw IOException("コピー先フォルダを作成できませんでした: ${destDir.name}")
-    }
-    val children = sourceDir.listFiles() ?: throw IOException("フォルダ内容を読み取れません: ${sourceDir.name}")
-    for (child in children) {
-      val childDest = File(destDir, child.name)
-      if (child.isDirectory) {
-        copyDirectoryRecursively(child, childDest)
-      } else {
-        copyFileWithProgress(child, childDest) {}
-      }
-    }
-  }
-
-  private fun copyFileWithProgress(
-    sourceFile: File,
-    destFile: File,
-    onProgress: (Float?) -> Unit,
-  ) {
-    val totalBytes = sourceFile.length()
-    FileInputStream(sourceFile).use { inStream ->
-      FileOutputStream(destFile).use { outStream ->
-        val buffer = ByteArray(64 * 1024)
-        var copied = 0L
-        if (totalBytes <= 0L) {
-          onProgress(null)
-        } else {
-          onProgress(0f)
-        }
-        while (true) {
-          val read = inStream.read(buffer)
-          if (read == -1) break
-          outStream.write(buffer, 0, read)
-          copied += read
-          if (totalBytes > 0L) {
-            onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f))
-          }
-        }
-        outStream.flush()
-        outStream.fd.sync()
-      }
-    }
-    if (destFile.length() != sourceFile.length()) {
-      throw IOException("コピー後のファイルサイズが一致しません")
-    }
-  }
-
-  private fun queryDirectoryInternal(directoryPath: String): List<StorageItem> {
-    if (!hasAllFilesAccess()) {
-      throw SecurityException("全ファイルへのアクセス権限がありません")
-    }
-
-    val dir = File(directoryPath)
-    if (!dir.exists() || !dir.isDirectory) {
-      throw IllegalStateException("フォルダが存在しません")
-    }
-    val children =
-      dir.listFiles()
-        ?: throw SecurityException("Androidのシステム保護によりこのフォルダにはアクセスできません")
-
-    return children
-      .map { file -> fileToStorageItem(file, directoryPath) }
-      .sortedWith(
-        compareBy<StorageItem> { !it.isDirectory }
-          .thenBy { it.displayName.lowercase(Locale.ROOT) },
-      )
-  }
-
   private fun fileToStorageItem(file: File, parentPath: String): StorageItem {
     val isDir = file.isDirectory
     val ext = FileFormatUtils.extractExtension(file.name, isDir)
-    val mime = if (isDir) "inode/directory" else resolveMimeType(ext)
+    val mime = if (isDir) "inode/directory" else SafStorageHelper.resolveMimeType(ext)
     val modified = file.lastModified().takeIf { it > 0L }
     val size = if (isDir) null else file.length().takeIf { it >= 0L }
     return StorageItem(
@@ -657,13 +782,13 @@ class AllFilesRepository(private val context: Context) : FileRepository {
     )
   }
 
-  private fun resolveMimeType(extension: String?): String {
-    if (extension.isNullOrBlank()) return "application/octet-stream"
-    if (extension.equals("apk", ignoreCase = true)) {
-      return "application/vnd.android.package-archive"
-    }
-    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-      ?: "application/octet-stream"
+  private fun queryStatFs(path: String): Pair<Long?, Long?> {
+    return runCatching {
+      val stat = StatFs(path)
+      val total = stat.totalBytes.takeIf { it > 0L }
+      val avail = stat.availableBytes.takeIf { it >= 0L }
+      total to avail
+    }.getOrDefault(null to null)
   }
 
   private fun queryCreatedTimestampIfAvailable(file: File, mimeType: String): Long? {

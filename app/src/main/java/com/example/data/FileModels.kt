@@ -4,14 +4,37 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class StorageKind {
+  INTERNAL,
+  EXTERNAL_VOLUME,
+  SAF_TREE,
+}
+
+data class UnmountedExternalVolume(
+  val id: String,
+  val displayName: String,
+  val isRemovable: Boolean,
+  val isUsb: Boolean,
+)
+
 data class StorageRoot(
   val path: String,
   val displayName: String,
+  val kind: StorageKind = StorageKind.INTERNAL,
+  val totalBytes: Long? = null,
+  val availableBytes: Long? = null,
+  val isSaf: Boolean = false,
+  val treeUriString: String? = null,
+  val rootDocumentId: String? = null,
+  val accessNote: String? = null,
 )
 
 data class BreadcrumbNode(
   val path: String,
   val displayName: String,
+  val isSaf: Boolean = false,
+  val safTreeUri: String? = null,
+  val safDocumentId: String? = null,
 )
 
 data class StorageItem(
@@ -23,6 +46,9 @@ data class StorageItem(
   val sizeBytes: Long?,
   val lastModifiedMillis: Long?,
   val isDirectory: Boolean,
+  val isSaf: Boolean = false,
+  val safTreeUri: String? = null,
+  val safDocumentId: String? = null,
 )
 
 data class FileDetailsInfo(
@@ -43,12 +69,20 @@ data class TrashedEntry(
   val extension: String?,
   val sizeBytes: Long?,
   val trashedAtMillis: Long,
+  val wasSaf: Boolean = false,
+  val originalSafTreeUri: String? = null,
+  val originalSafParentDocId: String? = null,
 )
 
 data class BatchOperationResult(
   val succeededCount: Int,
   val failedReasons: List<String>,
 )
+
+enum class TransferMode {
+  MOVE,
+  COPY,
+}
 
 enum class MoveConflictResolution {
   ASK,
@@ -62,6 +96,25 @@ sealed interface MoveResult {
   data class Conflict(val existingFileName: String, val suggestedRename: String) : MoveResult
 
   data class Failure(val reason: String) : MoveResult
+}
+
+sealed interface RenameResult {
+  data class Success(val renamedItem: StorageItem) : RenameResult
+
+  data class Failure(val reason: String) : RenameResult
+}
+
+sealed interface CreateEntryResult {
+  data class Success(val createdItem: StorageItem) : CreateEntryResult
+
+  data class Failure(val reason: String) : CreateEntryResult
+}
+
+enum class ViewerType {
+  IMAGE,
+  VIDEO,
+  AUDIO,
+  TEXT,
 }
 
 enum class FileCategory {
@@ -107,11 +160,64 @@ data class AppSettings(
 
 object FileFormatUtils {
 
+  private val IMAGE_VIEWER_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")
+  private val VIDEO_VIEWER_EXTENSIONS = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v")
+  private val AUDIO_VIEWER_EXTENSIONS = setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus")
+  private val TEXT_VIEWER_EXTENSIONS = setOf("txt", "md", "json", "xml", "csv")
+
+  fun detectViewerType(item: StorageItem): ViewerType? {
+    if (item.isDirectory) return null
+    val ext = item.extension?.lowercase(Locale.ROOT).orEmpty()
+    val mime = item.mimeType.lowercase(Locale.ROOT)
+    return when {
+      ext in IMAGE_VIEWER_EXTENSIONS ||
+        mime in setOf("image/png", "image/jpeg", "image/webp", "image/gif") -> ViewerType.IMAGE
+      ext in VIDEO_VIEWER_EXTENSIONS || mime.startsWith("video/") -> ViewerType.VIDEO
+      ext in AUDIO_VIEWER_EXTENSIONS || mime.startsWith("audio/") -> ViewerType.AUDIO
+      ext in TEXT_VIEWER_EXTENSIONS ||
+        mime in
+          setOf(
+            "text/plain",
+            "text/markdown",
+            "application/json",
+            "text/xml",
+            "application/xml",
+            "text/csv",
+            "text/comma-separated-values",
+          ) -> ViewerType.TEXT
+      else -> null
+    }
+  }
+
   fun extractExtension(displayName: String, isDirectory: Boolean): String? {
     if (isDirectory) return null
     val lastDot = displayName.lastIndexOf('.')
     if (lastDot <= 0 || lastDot == displayName.length - 1) return null
     return displayName.substring(lastDot + 1).lowercase(Locale.ROOT)
+  }
+
+  fun splitStemAndExtension(displayName: String, isDirectory: Boolean): Pair<String, String> {
+    if (isDirectory) return displayName to ""
+    val lastDot = displayName.lastIndexOf('.')
+    if (lastDot <= 0 || lastDot == displayName.length - 1) return displayName to ""
+    return displayName.substring(0, lastDot) to displayName.substring(lastDot + 1)
+  }
+
+  fun buildFileName(stem: String, extension: String?): String {
+    val cleanStem = stem.trim()
+    val cleanExt = extension?.trim()?.trimStart('.')?.lowercase(Locale.ROOT).orEmpty()
+    return if (cleanExt.isEmpty()) cleanStem else "$cleanStem.$cleanExt"
+  }
+
+  fun validateEntryName(name: String): String? {
+    val trimmed = name.trim()
+    return when {
+      trimmed.isEmpty() -> "名前を入力してください"
+      trimmed == "." || trimmed == ".." -> "「.」や「..」は名前に使用できません"
+      trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000') ->
+        "名前に「/」「\\」などの記号は使用できません"
+      else -> null
+    }
   }
 
   fun formatDisplayName(

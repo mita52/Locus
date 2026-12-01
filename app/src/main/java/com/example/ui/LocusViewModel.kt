@@ -6,16 +6,23 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.BreadcrumbNode
+import com.example.data.CreateEntryResult
 import com.example.data.FileDetailsInfo
+import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
 import com.example.data.FileViewMode
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
+import com.example.data.RenameResult
 import com.example.data.SettingsRepository
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
+import com.example.data.TextEncodingUtils
+import com.example.data.TransferMode
 import com.example.data.TrashedEntry
+import com.example.data.UnmountedExternalVolume
+import com.example.data.ViewerType
 import java.io.File
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,12 +39,44 @@ enum class MainTab {
   CONVERT,
 }
 
+sealed interface ActiveViewerState {
+  val primaryItem: StorageItem
+
+  data class ImageViewer(
+    val items: List<StorageItem>,
+    val initialIndex: Int,
+  ) : ActiveViewerState {
+    override val primaryItem: StorageItem
+      get() = items.getOrElse(initialIndex) { items.first() }
+  }
+
+  data class VideoViewer(
+    override val primaryItem: StorageItem,
+  ) : ActiveViewerState
+
+  data class AudioViewer(
+    override val primaryItem: StorageItem,
+  ) : ActiveViewerState
+
+  data class TextViewer(
+    override val primaryItem: StorageItem,
+    val content: String = "",
+    val rawBytes: ByteArray = ByteArray(0),
+    val detectedCharsetName: String = "UTF-8",
+    val isLoading: Boolean = true,
+    val isTruncated: Boolean = false,
+    val errorMessage: String? = null,
+    val isSaving: Boolean = false,
+  ) : ActiveViewerState
+}
+
 data class MoveConflictState(
   val existingFileName: String,
   val suggestedRename: String,
 )
 
 data class MovePickerUiState(
+  val mode: TransferMode = TransferMode.MOVE,
   val sourceFiles: List<StorageItem>,
   val sourceFolderName: String,
   val pickerRoot: StorageRoot,
@@ -59,11 +98,21 @@ data class MovePickerUiState(
   val isInvalidTarget: Boolean
     get() {
       val targetPath = currentTargetNode.path
-      val allSameParent = sourceFiles.isNotEmpty() && sourceFiles.all { it.parentPath == targetPath }
+      val allSameParent =
+        mode == TransferMode.MOVE &&
+          sourceFiles.isNotEmpty() &&
+          sourceFiles.all { it.parentPath == targetPath }
       val intoSelfOrDescendant =
         sourceFiles.any { item ->
-          item.isDirectory &&
-            (targetPath == item.path || targetPath.startsWith("${item.path}${File.separator}"))
+          if (!item.isDirectory) {
+            false
+          } else if (targetPath == item.path) {
+            true
+          } else if (!item.isSaf && !currentTargetNode.isSaf) {
+            targetPath.startsWith("${item.path}${File.separator}")
+          } else {
+            pickerBreadcrumbs.any { it.path == item.path }
+          }
         }
       return allSameParent || intoSelfOrDescendant
     }
@@ -79,6 +128,8 @@ data class LocusUiState(
   val hasPermission: Boolean = false,
   val permissionDeniedNotice: Boolean = false,
   val storageRoots: List<StorageRoot> = emptyList(),
+  val unmountedExternalVolumes: List<UnmountedExternalVolume> = emptyList(),
+  val isStorageSelectorOpen: Boolean = false,
   val activeRoot: StorageRoot? = null,
   val breadcrumbs: List<BreadcrumbNode> = emptyList(),
   val allItems: List<StorageItem> = emptyList(),
@@ -93,7 +144,10 @@ data class LocusUiState(
   val selectedFileDetails: FileDetailsInfo? = null,
   val isLoadingDetails: Boolean = false,
   val contextMenuFile: StorageItem? = null,
-  // Move picker
+  // Rename & Create dialogs
+  val renameTarget: StorageItem? = null,
+  val isCreateDialogOpen: Boolean = false,
+  // Transfer picker (Move / Copy)
   val movePickerState: MovePickerUiState? = null,
   // File Management tab state
   val categoryCounts: Map<ManagementCategory, Int> = emptyMap(),
@@ -109,6 +163,8 @@ data class LocusUiState(
   val selectedTrashIds: Set<String> = emptySet(),
   val isLoadingTrash: Boolean = false,
   val pendingPermanentDelete: List<TrashedEntry>? = null,
+  // Active in-app viewer
+  val activeViewer: ActiveViewerState? = null,
 ) {
   val currentFolderNode: BreadcrumbNode?
     get() = breadcrumbs.lastOrNull()
@@ -121,12 +177,27 @@ data class LocusUiState(
 
   val isTrashSelectionMode: Boolean
     get() = selectedTrashIds.isNotEmpty()
+
+  val singleSelectedItem: StorageItem?
+    get() {
+      if (selectedItemPaths.size != 1) return null
+      val targetPath = selectedItemPaths.first()
+      val pool =
+        if (selectedTab == MainTab.FILE_MANAGEMENT && selectedCategory != null) {
+          categoryItems
+        } else {
+          allItems
+        }
+      return pool.firstOrNull { it.path == targetPath }
+    }
 }
 
 sealed interface LocusEvent {
   data class ShowSnackbar(val message: String, val isError: Boolean = false) : LocusEvent
 
-  data class OpenFile(val item: StorageItem) : LocusEvent
+  data class OpenExternalApp(val item: StorageItem, val forceChooser: Boolean = true) : LocusEvent
+
+  data class ShareFile(val item: StorageItem) : LocusEvent
 }
 
 class LocusViewModel(
@@ -193,38 +264,57 @@ class LocusViewModel(
     viewModelScope.launch { settingsRepository.setShowExtensions(show) }
   }
 
-  // --- Permissions & Storage Roots ---
+  // --- Permissions & External Storage Roots ---
 
   fun refreshAccessStatus() {
     val granted = repository.hasAllFilesAccess()
-    if (!granted) {
+    viewModelScope.launch {
+      val roots = repository.getStorageRoots()
+      val unmounted = repository.getUnmountedExternalVolumes()
+      val hasAnyAccess = granted || roots.isNotEmpty()
+
+      if (!hasAnyAccess) {
+        _uiState.update {
+          it.copy(
+            hasPermission = false,
+            storageRoots = emptyList(),
+            unmountedExternalVolumes = unmounted,
+            activeRoot = null,
+            breadcrumbs = emptyList(),
+            allItems = emptyList(),
+            filteredItems = emptyList(),
+            selectedItemPaths = emptySet(),
+            isLoading = false,
+            selectedFileDetails = null,
+            contextMenuFile = null,
+            movePickerState = null,
+          )
+        }
+        return@launch
+      }
+
+      val wasAlreadyActive = _uiState.value.activeRoot != null
       _uiState.update {
         it.copy(
-          hasPermission = false,
-          storageRoots = emptyList(),
-          activeRoot = null,
-          breadcrumbs = emptyList(),
-          allItems = emptyList(),
-          filteredItems = emptyList(),
-          selectedItemPaths = emptySet(),
-          isLoading = false,
-          selectedFileDetails = null,
-          contextMenuFile = null,
-          movePickerState = null,
+          hasPermission = granted,
+          permissionDeniedNotice = false,
+          storageRoots = roots,
+          unmountedExternalVolumes = unmounted,
         )
       }
-      return
-    }
 
-    val wasAlreadyGranted = _uiState.value.hasPermission && _uiState.value.activeRoot != null
-    _uiState.update { it.copy(hasPermission = true, permissionDeniedNotice = false) }
-    if (wasAlreadyGranted) {
-      retryCurrentFolder()
-    } else {
-      loadStorageRoots()
-    }
-    if (_uiState.value.selectedTab == MainTab.FILE_MANAGEMENT) {
-      loadCategorySummary()
+      val currentActive = _uiState.value.activeRoot
+      if (wasAlreadyActive && currentActive != null && roots.any { it.path == currentActive.path }) {
+        val refreshedRoot = roots.first { it.path == currentActive.path }
+        _uiState.update { it.copy(activeRoot = refreshedRoot) }
+        retryCurrentFolder()
+      } else if (roots.isNotEmpty()) {
+        selectRootInternal(roots.first())
+      }
+
+      if (_uiState.value.selectedTab == MainTab.FILE_MANAGEMENT) {
+        loadCategorySummary()
+      }
     }
   }
 
@@ -238,32 +328,87 @@ class LocusViewModel(
     }
   }
 
-  private fun loadStorageRoots() {
+  fun openStorageSelector() {
     viewModelScope.launch {
-      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
       val roots = repository.getStorageRoots()
-      if (roots.isEmpty()) {
-        _uiState.update {
-          it.copy(
-            storageRoots = emptyList(),
-            activeRoot = null,
-            breadcrumbs = emptyList(),
-            allItems = emptyList(),
-            filteredItems = emptyList(),
-            isLoading = false,
-            errorMessage = "利用可能なストレージが見つかりませんでした",
-          )
-        }
-      } else {
-        val currentActive = _uiState.value.activeRoot
-        val targetRoot = roots.firstOrNull { it.path == currentActive?.path } ?: roots.first()
-        _uiState.update { it.copy(storageRoots = roots) }
-        selectRootInternal(targetRoot)
+      val unmounted = repository.getUnmountedExternalVolumes()
+      _uiState.update {
+        it.copy(
+          storageRoots = roots,
+          unmountedExternalVolumes = unmounted,
+          isStorageSelectorOpen = true,
+          contextMenuFile = null,
+        )
       }
     }
   }
 
+  fun closeStorageSelector() {
+    _uiState.update { it.copy(isStorageSelectorOpen = false) }
+  }
+
+  fun onSafTreeSelected(treeUriString: String) {
+    viewModelScope.launch {
+      repository
+        .persistSafTree(treeUriString)
+        .onSuccess { addedRoot ->
+          val roots = repository.getStorageRoots()
+          val unmounted = repository.getUnmountedExternalVolumes()
+          _uiState.update {
+            it.copy(
+              storageRoots = roots,
+              unmountedExternalVolumes = unmounted,
+              isStorageSelectorOpen = false,
+              selectedTab = MainTab.MAIN_STORAGE,
+            )
+          }
+          selectRootInternal(addedRoot)
+          _events.emit(LocusEvent.ShowSnackbar("「${addedRoot.displayName}」を追加しました"))
+        }
+        .onFailure { err ->
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "外部ストレージの追加に失敗しました: ${err.localizedMessage ?: "権限を取得できませんでした"}",
+              isError = true,
+            ),
+          )
+        }
+    }
+  }
+
+  fun releaseSafStorage(root: StorageRoot) {
+    val treeUri = root.treeUriString ?: return
+    viewModelScope.launch {
+      repository.releaseSafTree(treeUri)
+      val roots = repository.getStorageRoots()
+      val unmounted = repository.getUnmountedExternalVolumes()
+      val switchingAway = _uiState.value.activeRoot?.path == root.path
+      _uiState.update {
+        it.copy(
+          storageRoots = roots,
+          unmountedExternalVolumes = unmounted,
+        )
+      }
+      if (switchingAway) {
+        if (roots.isNotEmpty()) {
+          selectRootInternal(roots.first())
+        } else {
+          _uiState.update {
+            it.copy(
+              activeRoot = null,
+              breadcrumbs = emptyList(),
+              allItems = emptyList(),
+              filteredItems = emptyList(),
+            )
+          }
+        }
+      }
+      _events.emit(LocusEvent.ShowSnackbar("外部ストレージの接続を解除しました"))
+    }
+  }
+
   fun switchRoot(root: StorageRoot) {
+    _uiState.update { it.copy(isStorageSelectorOpen = false, selectedTab = MainTab.MAIN_STORAGE) }
     if (_uiState.value.activeRoot?.path == root.path && _uiState.value.breadcrumbs.size == 1) {
       return
     }
@@ -271,7 +416,14 @@ class LocusViewModel(
   }
 
   private suspend fun selectRootInternal(root: StorageRoot) {
-    val rootNode = BreadcrumbNode(path = root.path, displayName = root.displayName)
+    val rootNode =
+      BreadcrumbNode(
+        path = root.path,
+        displayName = root.displayName,
+        isSaf = root.isSaf,
+        safTreeUri = root.treeUriString,
+        safDocumentId = root.rootDocumentId,
+      )
     _uiState.update {
       it.copy(
         activeRoot = root,
@@ -289,7 +441,14 @@ class LocusViewModel(
 
   fun openFolder(folder: StorageItem) {
     if (!folder.isDirectory) return
-    val newNode = BreadcrumbNode(path = folder.path, displayName = folder.displayName)
+    val newNode =
+      BreadcrumbNode(
+        path = folder.path,
+        displayName = folder.displayName,
+        isSaf = folder.isSaf,
+        safTreeUri = folder.safTreeUri,
+        safDocumentId = folder.safDocumentId,
+      )
     _uiState.update { state ->
       state.copy(
         breadcrumbs = state.breadcrumbs + newNode,
@@ -321,6 +480,10 @@ class LocusViewModel(
 
   fun navigateUp(): Boolean {
     val state = _uiState.value
+    if (state.activeViewer != null) {
+      closeViewer()
+      return true
+    }
     if (state.isSelectionMode) {
       clearSelection()
       return true
@@ -333,7 +496,7 @@ class LocusViewModel(
   fun retryCurrentFolder() {
     val currentPath = _uiState.value.currentFolderNode?.path
     if (currentPath == null) {
-      loadStorageRoots()
+      refreshAccessStatus()
       return
     }
     viewModelScope.launch { loadFolderContents(currentPath) }
@@ -392,42 +555,195 @@ class LocusViewModel(
   }
 
   fun moveSelectedItems() {
-    val state = _uiState.value
-    val pool =
-      if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
-        state.categoryItems
-      } else {
-        state.allItems
-      }
-    val selected = pool.filter { it.path in state.selectedItemPaths }
+    val selected = currentSelectedItems()
     if (selected.isEmpty()) return
-    startMoveFlow(selected)
+    startTransferFlow(selected, TransferMode.MOVE)
+  }
+
+  fun copySelectedItems() {
+    val selected = currentSelectedItems()
+    if (selected.isEmpty()) return
+    startTransferFlow(selected, TransferMode.COPY)
   }
 
   fun trashSelectedItems() {
-    val state = _uiState.value
-    val pool =
-      if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
-        state.categoryItems
-      } else {
-        state.allItems
-      }
-    val selected = pool.filter { it.path in state.selectedItemPaths }
+    val selected = currentSelectedItems()
     if (selected.isEmpty()) return
     moveItemsToTrash(selected)
   }
 
-  // --- Opening Files & File Details & Context Menu ---
+  private fun currentSelectedItems(): List<StorageItem> {
+    val state = _uiState.value
+    val pool =
+      if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
+        state.categoryItems
+      } else {
+        state.allItems
+      }
+    return pool.filter { it.path in state.selectedItemPaths }
+  }
+
+  // --- Opening Files (In-App Viewer vs External App), Sharing, Details, Rename, Create ---
 
   fun requestOpenFile(item: StorageItem) {
     if (item.isDirectory) {
       openFolder(item)
       return
     }
-    viewModelScope.launch {
-      _uiState.update { it.copy(contextMenuFile = null) }
-      _events.emit(LocusEvent.OpenFile(item))
+    _uiState.update { it.copy(contextMenuFile = null) }
+
+    val viewerType = FileFormatUtils.detectViewerType(item)
+    if (viewerType == null) {
+      viewModelScope.launch { _events.emit(LocusEvent.OpenExternalApp(item, forceChooser = false)) }
+      return
     }
+
+    when (viewerType) {
+      ViewerType.IMAGE -> {
+        val state = _uiState.value
+        val pool =
+          if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
+            state.filteredCategoryItems
+          } else {
+            state.filteredItems
+          }
+        val imageItems =
+          pool
+            .filter { FileFormatUtils.detectViewerType(it) == ViewerType.IMAGE }
+            .ifEmpty { listOf(item) }
+        val index = imageItems.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+        _uiState.update {
+          it.copy(activeViewer = ActiveViewerState.ImageViewer(imageItems, index))
+        }
+      }
+      ViewerType.VIDEO -> {
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(item)) }
+      }
+      ViewerType.AUDIO -> {
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.AudioViewer(item)) }
+      }
+      ViewerType.TEXT -> {
+        openTextViewer(item)
+      }
+    }
+  }
+
+  private fun openTextViewer(item: StorageItem) {
+    _uiState.update {
+      it.copy(
+        activeViewer = ActiveViewerState.TextViewer(primaryItem = item, isLoading = true),
+      )
+    }
+    viewModelScope.launch {
+      val maxBytes = 1024 * 1024 // 1 MB safe threshold
+      repository
+        .readFileBytes(item, maxBytes)
+        .onSuccess { (bytes, truncated) ->
+          val (decoded, charsetName) = TextEncodingUtils.detectCharsetAndDecode(bytes)
+          _uiState.update { state ->
+            val current = state.activeViewer as? ActiveViewerState.TextViewer
+            if (current?.primaryItem?.path == item.path) {
+              state.copy(
+                activeViewer =
+                  current.copy(
+                    content = decoded,
+                    rawBytes = bytes,
+                    detectedCharsetName = charsetName,
+                    isLoading = false,
+                    isTruncated = truncated,
+                    errorMessage = null,
+                  ),
+              )
+            } else {
+              state
+            }
+          }
+        }
+        .onFailure { err ->
+          _uiState.update { state ->
+            val current = state.activeViewer as? ActiveViewerState.TextViewer
+            if (current?.primaryItem?.path == item.path) {
+              state.copy(
+                activeViewer =
+                  current.copy(
+                    isLoading = false,
+                    errorMessage = err.localizedMessage ?: "ファイルを読み込めませんでした",
+                  ),
+              )
+            } else {
+              state
+            }
+          }
+        }
+    }
+  }
+
+  fun changeTextViewerCharset(charsetName: String) {
+    _uiState.update { state ->
+      val current = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
+      val reDecoded = TextEncodingUtils.decodeWithCharset(current.rawBytes, charsetName)
+      state.copy(
+        activeViewer = current.copy(content = reDecoded, detectedCharsetName = charsetName),
+      )
+    }
+  }
+
+  fun saveTextViewerContent(newText: String) {
+    val current = _uiState.value.activeViewer as? ActiveViewerState.TextViewer ?: return
+    if (current.isTruncated || current.isSaving) return
+
+    viewModelScope.launch {
+      _uiState.update { state ->
+        val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
+        state.copy(activeViewer = tv.copy(isSaving = true))
+      }
+      val bytes = TextEncodingUtils.encodeWithCharset(newText, current.detectedCharsetName)
+      repository
+        .writeFileBytes(current.primaryItem, bytes)
+        .onSuccess {
+          _uiState.update { state ->
+            val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
+            state.copy(
+              activeViewer =
+                tv.copy(
+                  content = newText,
+                  rawBytes = bytes,
+                  isSaving = false,
+                ),
+            )
+          }
+          refreshCurrentListing()
+          _events.emit(LocusEvent.ShowSnackbar("ファイルを保存しました"))
+        }
+        .onFailure { err ->
+          _uiState.update { state ->
+            val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
+            state.copy(activeViewer = tv.copy(isSaving = false))
+          }
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "保存に失敗しました: ${err.localizedMessage ?: "書き込みエラー"}",
+              isError = true,
+            ),
+          )
+        }
+    }
+  }
+
+  fun closeViewer() {
+    _uiState.update { it.copy(activeViewer = null) }
+  }
+
+  fun openWithExternalApp(item: StorageItem) {
+    if (item.isDirectory) return
+    _uiState.update { it.copy(contextMenuFile = null) }
+    viewModelScope.launch { _events.emit(LocusEvent.OpenExternalApp(item, forceChooser = true)) }
+  }
+
+  fun shareItem(item: StorageItem) {
+    if (item.isDirectory) return
+    _uiState.update { it.copy(contextMenuFile = null) }
+    viewModelScope.launch { _events.emit(LocusEvent.ShareFile(item)) }
   }
 
   fun openFileDetails(item: StorageItem) {
@@ -456,12 +772,64 @@ class LocusViewModel(
   }
 
   fun showContextMenu(item: StorageItem) {
-    if (item.isDirectory) return
     _uiState.update { it.copy(contextMenuFile = item) }
   }
 
   fun dismissContextMenu() {
     _uiState.update { it.copy(contextMenuFile = null) }
+  }
+
+  // --- Rename ---
+
+  fun openRenameDialog(item: StorageItem) {
+    _uiState.update { it.copy(renameTarget = item, contextMenuFile = null) }
+  }
+
+  fun dismissRenameDialog() {
+    _uiState.update { it.copy(renameTarget = null) }
+  }
+
+  fun confirmRename(newName: String) {
+    val target = _uiState.value.renameTarget ?: return
+    _uiState.update { it.copy(renameTarget = null, selectedItemPaths = emptySet()) }
+    viewModelScope.launch {
+      when (val result = repository.renameItem(target, newName)) {
+        is RenameResult.Success -> {
+          refreshCurrentListing()
+          _events.emit(LocusEvent.ShowSnackbar("「${result.renamedItem.displayName}」に変更しました"))
+        }
+        is RenameResult.Failure -> {
+          _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+        }
+      }
+    }
+  }
+
+  // --- Create New File / Folder ---
+
+  fun openCreateDialog() {
+    if (_uiState.value.currentFolderNode == null) return
+    _uiState.update { it.copy(isCreateDialogOpen = true, contextMenuFile = null) }
+  }
+
+  fun dismissCreateDialog() {
+    _uiState.update { it.copy(isCreateDialogOpen = false) }
+  }
+
+  fun createNewEntry(name: String, isDirectory: Boolean) {
+    val currentFolder = _uiState.value.currentFolderNode ?: return
+    _uiState.update { it.copy(isCreateDialogOpen = false) }
+    viewModelScope.launch {
+      when (val result = repository.createEntry(currentFolder, name, isDirectory)) {
+        is CreateEntryResult.Success -> {
+          refreshCurrentListing()
+          _events.emit(LocusEvent.ShowSnackbar("「${result.createdItem.displayName}」を作成しました"))
+        }
+        is CreateEntryResult.Failure -> {
+          _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+        }
+      }
+    }
   }
 
   // --- Trash Actions ---
@@ -471,16 +839,7 @@ class LocusViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(contextMenuFile = null, selectedItemPaths = emptySet()) }
       val result = repository.moveToTrash(items)
-
-      // Refresh visible lists
-      if (_uiState.value.selectedTab == MainTab.MAIN_STORAGE) {
-        retryCurrentFolder()
-      } else {
-        _uiState.value.selectedCategory?.let { cat ->
-          if (cat == ManagementCategory.TRASH) loadTrashItems() else loadCategoryFiles(cat)
-        }
-        loadCategorySummary()
-      }
+      refreshCurrentListing()
 
       val msg =
         when {
@@ -696,13 +1055,17 @@ class LocusViewModel(
     }
   }
 
-  // --- Move Picker & Batch Move Execution ---
+  // --- Transfer Picker & Execution (Move / Copy, Cross-Storage) ---
 
   fun startMoveFlow(item: StorageItem) {
-    startMoveFlow(listOf(item))
+    startTransferFlow(listOf(item), TransferMode.MOVE)
   }
 
-  fun startMoveFlow(items: List<StorageItem>) {
+  fun startCopyFlow(item: StorageItem) {
+    startTransferFlow(listOf(item), TransferMode.COPY)
+  }
+
+  fun startTransferFlow(items: List<StorageItem>, mode: TransferMode) {
     if (items.isEmpty()) return
     val state = _uiState.value
     val root = state.activeRoot ?: state.storageRoots.firstOrNull() ?: return
@@ -716,13 +1079,23 @@ class LocusViewModel(
       initialFolderPath = state.breadcrumbs.last().path
       sourceFolderName = state.breadcrumbs.last().displayName
     } else {
-      initialBreadcrumbs = listOf(BreadcrumbNode(root.path, root.displayName))
+      initialBreadcrumbs =
+        listOf(
+          BreadcrumbNode(
+            path = root.path,
+            displayName = root.displayName,
+            isSaf = root.isSaf,
+            safTreeUri = root.treeUriString,
+            safDocumentId = root.rootDocumentId,
+          ),
+        )
       initialFolderPath = root.path
       sourceFolderName = File(items.first().parentPath).name.ifBlank { root.displayName }
     }
 
     val initialPickerState =
       MovePickerUiState(
+        mode = mode,
         sourceFiles = items,
         sourceFolderName = sourceFolderName,
         pickerRoot = root,
@@ -748,7 +1121,14 @@ class LocusViewModel(
   fun openPickerFolder(folder: StorageItem) {
     if (!folder.isDirectory) return
     val picker = _uiState.value.movePickerState ?: return
-    val nextNode = BreadcrumbNode(path = folder.path, displayName = folder.displayName)
+    val nextNode =
+      BreadcrumbNode(
+        path = folder.path,
+        displayName = folder.displayName,
+        isSaf = folder.isSaf,
+        safTreeUri = folder.safTreeUri,
+        safDocumentId = folder.safDocumentId,
+      )
     _uiState.update {
       it.copy(
         movePickerState =
@@ -783,7 +1163,14 @@ class LocusViewModel(
 
   fun switchPickerRoot(root: StorageRoot) {
     val picker = _uiState.value.movePickerState ?: return
-    val rootNode = BreadcrumbNode(path = root.path, displayName = root.displayName)
+    val rootNode =
+      BreadcrumbNode(
+        path = root.path,
+        displayName = root.displayName,
+        isSaf = root.isSaf,
+        safTreeUri = root.treeUriString,
+        safDocumentId = root.rootDocumentId,
+      )
     _uiState.update {
       it.copy(
         movePickerState =
@@ -832,6 +1219,7 @@ class LocusViewModel(
 
       val targetNode = picker.currentTargetNode
       val totalCount = picker.sourceFiles.size
+      val actionWord = if (picker.mode == TransferMode.COPY) "コピー" else "移動"
       var index = picker.currentQueueIndex
       var succeeded = picker.succeededCount
       val failures = picker.failedReasons.toMutableList()
@@ -843,10 +1231,10 @@ class LocusViewModel(
           if (index == picker.currentQueueIndex) resolution else MoveConflictResolution.ASK
 
         val result =
-          repository.moveFile(
+          repository.transferFile(
             item = currentItem,
-            targetDirectoryPath = targetNode.path,
-            targetFolderName = targetNode.displayName,
+            targetNode = targetNode,
+            mode = picker.mode,
             resolution = currentResolution,
             onProgress = { itemProgress ->
               val overall =
@@ -898,7 +1286,6 @@ class LocusViewModel(
         }
       }
 
-      // Queue finished
       _uiState.update {
         it.copy(
           movePickerState = null,
@@ -906,27 +1293,31 @@ class LocusViewModel(
         )
       }
 
-      if (_uiState.value.selectedTab == MainTab.MAIN_STORAGE) {
-        retryCurrentFolder()
-      } else {
-        _uiState.value.selectedCategory?.let { cat ->
-          if (cat != ManagementCategory.TRASH) loadCategoryFiles(cat)
-        }
-        loadCategorySummary()
-      }
+      refreshCurrentListing()
 
       val message =
         when {
           failures.isEmpty() && totalCount == 1 ->
-            "「$lastSuccessFileName」を「${targetNode.displayName}」へ移動しました"
+            "「$lastSuccessFileName」を「${targetNode.displayName}」へ${actionWord}しました"
           failures.isEmpty() ->
-            "$succeeded 件の項目を「${targetNode.displayName}」へ移動しました"
+            "$succeeded 件の項目を「${targetNode.displayName}」へ${actionWord}しました"
           succeeded > 0 ->
-            "$succeeded 件を移動しました（${failures.size} 件失敗）"
+            "$succeeded 件を${actionWord}しました（${failures.size} 件失敗）"
           else ->
-            "ファイルの移動に失敗しました: ${failures.firstOrNull().orEmpty()}"
+            "ファイルの${actionWord}に失敗しました: ${failures.firstOrNull().orEmpty()}"
         }
       _events.emit(LocusEvent.ShowSnackbar(message, isError = succeeded == 0))
+    }
+  }
+
+  private fun refreshCurrentListing() {
+    if (_uiState.value.selectedTab == MainTab.MAIN_STORAGE) {
+      retryCurrentFolder()
+    } else {
+      _uiState.value.selectedCategory?.let { cat ->
+        if (cat == ManagementCategory.TRASH) loadTrashItems() else loadCategoryFiles(cat)
+      }
+      loadCategorySummary()
     }
   }
 

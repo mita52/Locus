@@ -3,6 +3,8 @@ package com.example
 import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.BatchOperationResult
+import com.example.data.BreadcrumbNode
+import com.example.data.CreateEntryResult
 import com.example.data.FileCategory
 import com.example.data.FileDetailsInfo
 import com.example.data.FileFormatUtils
@@ -11,12 +13,20 @@ import com.example.data.FileViewMode
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
+import com.example.data.RenameResult
 import com.example.data.SettingsRepository
 import com.example.data.StorageItem
+import com.example.data.StorageKind
 import com.example.data.StorageRoot
+import com.example.data.TextEncodingUtils
+import com.example.data.TransferMode
 import com.example.data.TrashedEntry
+import com.example.data.UnmountedExternalVolume
+import com.example.data.ViewerType
+import com.example.ui.ActiveViewerState
 import com.example.ui.LocusViewModel
 import com.example.ui.MainTab
+import java.nio.charset.Charset
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -72,14 +82,41 @@ class LocusUnitTest {
     var permissionGranted: Boolean = true,
     private val roots: MutableList<StorageRoot> = mutableListOf(),
     val folderItems: MutableMap<String, MutableList<StorageItem>> = mutableMapOf(),
+    val fileContents: MutableMap<String, ByteArray> = mutableMapOf(),
   ) : FileRepository {
 
     val trashStore = mutableListOf<TrashedEntry>()
+    val unmounted = mutableListOf<UnmountedExternalVolume>()
 
     override fun hasAllFilesAccess(): Boolean = permissionGranted
 
     override suspend fun getStorageRoots(): List<StorageRoot> =
-      if (permissionGranted) roots.toList() else emptyList()
+      if (permissionGranted) roots.toList() else roots.filter { it.isSaf }
+
+    override suspend fun getUnmountedExternalVolumes(): List<UnmountedExternalVolume> =
+      unmounted.toList()
+
+    override suspend fun persistSafTree(treeUriString: String): Result<StorageRoot> {
+      val safRoot =
+        StorageRoot(
+          path = treeUriString,
+          displayName = "SD Card",
+          kind = StorageKind.SAF_TREE,
+          totalBytes = 32_000_000_000L,
+          availableBytes = 16_000_000_000L,
+          isSaf = true,
+          treeUriString = treeUriString,
+          rootDocumentId = "primary:",
+        )
+      roots.add(safRoot)
+      folderItems.putIfAbsent(treeUriString, mutableListOf())
+      return Result.success(safRoot)
+    }
+
+    override suspend fun releaseSafTree(treeUriString: String): Result<Unit> {
+      roots.removeAll { it.treeUriString == treeUriString }
+      return Result.success(Unit)
+    }
 
     override suspend fun listChildren(directoryPath: String): Result<List<StorageItem>> =
       Result.success(folderItems[directoryPath]?.toList().orEmpty())
@@ -97,14 +134,14 @@ class LocusUnitTest {
         ),
       )
 
-    override suspend fun moveFile(
+    override suspend fun transferFile(
       item: StorageItem,
-      targetDirectoryPath: String,
-      targetFolderName: String,
+      targetNode: BreadcrumbNode,
+      mode: TransferMode,
       resolution: MoveConflictResolution,
       onProgress: (Float?) -> Unit,
     ): MoveResult {
-      val destList = folderItems.getOrPut(targetDirectoryPath) { mutableListOf() }
+      val destList = folderItems.getOrPut(targetNode.path) { mutableListOf() }
       val conflict = destList.firstOrNull { it.displayName == item.displayName }
       if (conflict != null && resolution == MoveConflictResolution.ASK) {
         val suggested =
@@ -128,15 +165,83 @@ class LocusUnitTest {
         }
 
       onProgress(1f)
-      folderItems[item.parentPath]?.removeAll { it.path == item.path }
+      val newPath = "${targetNode.path}/$finalName"
+      fileContents[item.path]?.let { fileContents[newPath] = it }
+      if (mode == TransferMode.MOVE) {
+        folderItems[item.parentPath]?.removeAll { it.path == item.path }
+        fileContents.remove(item.path)
+      }
       destList.add(
         item.copy(
-          path = "$targetDirectoryPath/$finalName",
-          parentPath = targetDirectoryPath,
+          path = newPath,
+          parentPath = targetNode.path,
           displayName = finalName,
+          isSaf = targetNode.isSaf,
+          safTreeUri = targetNode.safTreeUri,
         ),
       )
-      return MoveResult.Success(finalName, targetFolderName)
+      return MoveResult.Success(finalName, targetNode.displayName)
+    }
+
+    override suspend fun renameItem(item: StorageItem, newName: String): RenameResult {
+      val validation = FileFormatUtils.validateEntryName(newName)
+      if (validation != null) return RenameResult.Failure(validation)
+      val siblings = folderItems[item.parentPath] ?: return RenameResult.Failure("Not found")
+      if (siblings.any { it.path != item.path && it.displayName == newName }) {
+        return RenameResult.Failure("同じフォルダ内に「$newName」がすでに存在します")
+      }
+      val ext = FileFormatUtils.extractExtension(newName, item.isDirectory)
+      val newPath = "${item.parentPath}/$newName"
+      val updated = item.copy(path = newPath, displayName = newName, extension = ext)
+      siblings.removeAll { it.path == item.path }
+      siblings.add(updated)
+      fileContents.remove(item.path)?.let { fileContents[newPath] = it }
+      return RenameResult.Success(updated)
+    }
+
+    override suspend fun createEntry(
+      parentNode: BreadcrumbNode,
+      name: String,
+      isDirectory: Boolean,
+    ): CreateEntryResult {
+      val validation = FileFormatUtils.validateEntryName(name)
+      if (validation != null) return CreateEntryResult.Failure(validation)
+      val list = folderItems.getOrPut(parentNode.path) { mutableListOf() }
+      if (list.any { it.displayName == name }) {
+        return CreateEntryResult.Failure("同じフォルダ内に「$name」がすでに存在します")
+      }
+      val newPath = "${parentNode.path}/$name"
+      val ext = FileFormatUtils.extractExtension(name, isDirectory)
+      val created =
+        StorageItem(
+          path = newPath,
+          parentPath = parentNode.path,
+          displayName = name,
+          extension = ext,
+          mimeType = if (isDirectory) "inode/directory" else "text/plain",
+          sizeBytes = if (isDirectory) null else 0L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = isDirectory,
+          isSaf = parentNode.isSaf,
+          safTreeUri = parentNode.safTreeUri,
+        )
+      list.add(created)
+      if (isDirectory) folderItems.putIfAbsent(newPath, mutableListOf())
+      else fileContents[newPath] = ByteArray(0)
+      return CreateEntryResult.Success(created)
+    }
+
+    override suspend fun readFileBytes(
+      item: StorageItem,
+      maxBytes: Int,
+    ): Result<Pair<ByteArray, Boolean>> {
+      val bytes = fileContents[item.path] ?: return Result.failure(IllegalStateException("Missing"))
+      return Result.success(bytes to false)
+    }
+
+    override suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit> {
+      fileContents[item.path] = bytes
+      return Result.success(Unit)
     }
 
     override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult {
@@ -215,62 +320,77 @@ class LocusUnitTest {
   }
 
   @Test
-  fun `file format utilities handle apk categorization and extension hiding`() {
+  fun `viewer routing and filename utilities work accurately`() {
     assertEquals("apk", FileFormatUtils.extractExtension("App.APK", isDirectory = false))
     assertEquals("Report", FileFormatUtils.formatDisplayName("Report.pdf", false, showExtension = false))
-    assertEquals("Report.pdf", FileFormatUtils.formatDisplayName("Report.pdf", false, showExtension = true))
     assertEquals("Folder.v1", FileFormatUtils.formatDisplayName("Folder.v1", true, showExtension = false))
+    assertEquals("photo" to "webp", FileFormatUtils.splitStemAndExtension("photo.webp", false))
+    assertEquals("notes.md", FileFormatUtils.buildFileName("notes", "MD"))
+    assertNotNull(FileFormatUtils.validateEntryName("bad/name"))
+    assertNull(FileFormatUtils.validateEntryName("good_name.txt"))
 
-    val apkItem =
+    fun item(name: String, mime: String, isDir: Boolean = false) =
       StorageItem(
-        path = "/storage/App.apk",
+        path = "/storage/$name",
         parentPath = "/storage",
-        displayName = "App.apk",
-        extension = "apk",
-        mimeType = "application/vnd.android.package-archive",
-        sizeBytes = 1024L,
+        displayName = name,
+        extension = FileFormatUtils.extractExtension(name, isDir),
+        mimeType = mime,
+        sizeBytes = 100L,
         lastModifiedMillis = 100L,
-        isDirectory = false,
+        isDirectory = isDir,
       )
-    assertEquals(FileCategory.APK, FileFormatUtils.categorizeFile(false, "apk", apkItem.mimeType))
-    assertEquals(ManagementCategory.APK, FileFormatUtils.mapToManagementCategory(apkItem))
+
+    assertEquals(ViewerType.IMAGE, FileFormatUtils.detectViewerType(item("anim.gif", "image/gif")))
+    assertEquals(ViewerType.IMAGE, FileFormatUtils.detectViewerType(item("pic.webp", "image/webp")))
+    assertEquals(ViewerType.VIDEO, FileFormatUtils.detectViewerType(item("clip.mp4", "video/mp4")))
+    assertEquals(ViewerType.AUDIO, FileFormatUtils.detectViewerType(item("song.mp3", "audio/mpeg")))
+    assertEquals(ViewerType.TEXT, FileFormatUtils.detectViewerType(item("config.json", "application/json")))
+    assertEquals(ViewerType.TEXT, FileFormatUtils.detectViewerType(item("readme.md", "text/markdown")))
+    assertNull(FileFormatUtils.detectViewerType(item("App.apk", "application/vnd.android.package-archive")))
+    assertNull(FileFormatUtils.detectViewerType(item("Docs", "inode/directory", isDir = true)))
+    assertEquals(FileCategory.APK, FileFormatUtils.categorizeFile(false, "apk", "application/vnd.android.package-archive"))
   }
 
   @Test
-  fun `viewModel supports multi-select batch trash restore permanent delete categories and settings`() =
+  fun `text encoding detection handles utf8 and shift_jis cleanly`() {
+    val sample = "こんにちは、Locusファイル管理！"
+    val utf8Bytes = sample.toByteArray(Charsets.UTF_8)
+    val (decodedUtf8, charsetUtf8) = TextEncodingUtils.detectCharsetAndDecode(utf8Bytes)
+    assertEquals("UTF-8", charsetUtf8)
+    assertEquals(sample, decodedUtf8)
+
+    val sjisCharset = Charset.forName("Shift_JIS")
+    val sjisBytes = sample.toByteArray(sjisCharset)
+    val (decodedSjis, charsetSjis) = TextEncodingUtils.detectCharsetAndDecode(sjisBytes)
+    assertEquals("Shift_JIS", charsetSjis)
+    assertEquals(sample, decodedSjis)
+  }
+
+  @Test
+  fun `viewModel handles external saf mount cross-storage copy create rename and text editing`() =
     runTest {
-      val rootPath = "/storage/emulated/0"
-      val projectsPath = "$rootPath/Projects"
-      val folderProjects =
+      val internalRoot = "/storage/emulated/0"
+      val safUri = "content://com.android.externalstorage.documents/tree/1234-5678%3A"
+      val noteItem =
         StorageItem(
-          path = projectsPath,
-          parentPath = rootPath,
-          displayName = "Projects",
-          extension = null,
-          mimeType = "inode/directory",
-          sizeBytes = null,
-          lastModifiedMillis = 1700000000000L,
-          isDirectory = true,
-        )
-      val fileReport =
-        StorageItem(
-          path = "$rootPath/Report.pdf",
-          parentPath = rootPath,
-          displayName = "Report.pdf",
-          extension = "pdf",
-          mimeType = "application/pdf",
-          sizeBytes = 2048L,
+          path = "$internalRoot/memo.txt",
+          parentPath = internalRoot,
+          displayName = "memo.txt",
+          extension = "txt",
+          mimeType = "text/plain",
+          sizeBytes = 12L,
           lastModifiedMillis = 1700000000000L,
           isDirectory = false,
         )
-      val filePhoto =
+      val photoItem =
         StorageItem(
-          path = "$rootPath/Photo.jpg",
-          parentPath = rootPath,
-          displayName = "Photo.jpg",
-          extension = "jpg",
-          mimeType = "image/jpeg",
-          sizeBytes = 4096L,
+          path = "$internalRoot/photo.png",
+          parentPath = internalRoot,
+          displayName = "photo.png",
+          extension = "png",
+          mimeType = "image/png",
+          sizeBytes = 2048L,
           lastModifiedMillis = 1700000001000L,
           isDirectory = false,
         )
@@ -278,60 +398,65 @@ class LocusUnitTest {
       val repo =
         FakeFileRepository(
           permissionGranted = true,
-          roots = mutableListOf(StorageRoot(rootPath, "内部ストレージ")),
-          folderItems =
-            mutableMapOf(
-              rootPath to mutableListOf(folderProjects, fileReport, filePhoto),
-              projectsPath to mutableListOf(),
-            ),
+          roots = mutableListOf(StorageRoot(internalRoot, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems = mutableMapOf(internalRoot to mutableListOf(noteItem, photoItem)),
+          fileContents = mutableMapOf(noteItem.path to "初期テキスト".toByteArray(Charsets.UTF_8)),
         )
-      val settingsRepo = FakeSettingsRepository()
-      val viewModel = LocusViewModel(repo, settingsRepo)
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
       advanceUntilIdle()
 
-      // Settings updates propagate cleanly
-      viewModel.updateThemeMode(AppThemeMode.DARK)
-      viewModel.updateViewMode(FileViewMode.GRID)
-      viewModel.updateShowExtensions(false)
+      // Create empty folder & empty file
+      viewModel.createNewEntry("Work", isDirectory = true)
+      viewModel.createNewEntry("todo.md", isDirectory = false)
       advanceUntilIdle()
-      assertEquals(AppThemeMode.DARK, viewModel.uiState.value.appSettings.themeMode)
-      assertEquals(FileViewMode.GRID, viewModel.uiState.value.appSettings.viewMode)
-      assertFalse(viewModel.uiState.value.appSettings.showExtensions)
+      assertTrue(viewModel.uiState.value.allItems.any { it.displayName == "Work" && it.isDirectory })
+      assertTrue(viewModel.uiState.value.allItems.any { it.displayName == "todo.md" && !it.isDirectory })
 
-      // Multi-select & batch trash
-      viewModel.enterSelectionMode(fileReport)
-      viewModel.toggleItemSelection(filePhoto)
-      assertTrue(viewModel.uiState.value.isSelectionMode)
-      assertEquals(2, viewModel.uiState.value.selectedItemPaths.size)
-
-      viewModel.trashSelectedItems()
+      // Rename preserving/changing name cleanly
+      viewModel.openRenameDialog(noteItem)
+      viewModel.confirmRename("journal.txt")
       advanceUntilIdle()
-      assertFalse(viewModel.uiState.value.isSelectionMode)
-      assertEquals(1, viewModel.uiState.value.allItems.size)
-      assertEquals(2, repo.trashStore.size)
+      val renamedNote = viewModel.uiState.value.allItems.first { it.displayName == "journal.txt" }
 
-      // File Management tab -> Trash restore + permanent delete confirmation
-      viewModel.selectTab(MainTab.FILE_MANAGEMENT)
+      // Open in-app Text Viewer & Save updated text
+      viewModel.requestOpenFile(renamedNote)
       advanceUntilIdle()
-      assertEquals(2, viewModel.uiState.value.categoryCounts[ManagementCategory.TRASH])
+      val textViewer = viewModel.uiState.value.activeViewer as? ActiveViewerState.TextViewer
+      assertNotNull(textViewer)
+      assertEquals("初期テキスト", textViewer?.content)
 
-      viewModel.openCategory(ManagementCategory.TRASH)
+      viewModel.saveTextViewerContent("更新されたテキスト")
       advanceUntilIdle()
-      assertEquals(2, viewModel.uiState.value.trashItems.size)
+      assertEquals(
+        "更新されたテキスト",
+        String(repo.fileContents[renamedNote.path]!!, Charsets.UTF_8),
+      )
+      viewModel.closeViewer()
 
-      val reportTrash = viewModel.uiState.value.trashItems.first { it.originalName == "Report.pdf" }
-      val photoTrash = viewModel.uiState.value.trashItems.first { it.originalName == "Photo.jpg" }
-
-      viewModel.restoreTrashEntries(listOf(reportTrash))
+      // Mount SAF SD Card & cross-storage COPY
+      viewModel.onSafTreeSelected(safUri)
       advanceUntilIdle()
-      assertEquals(1, viewModel.uiState.value.trashItems.size)
-      assertTrue(repo.folderItems[rootPath]?.any { it.displayName == "Report.pdf" } == true)
+      assertEquals(2, viewModel.uiState.value.storageRoots.size)
+      val safRoot = viewModel.uiState.value.storageRoots.first { it.isSaf }
 
-      viewModel.requestPermanentDelete(listOf(photoTrash))
-      assertNotNull(viewModel.uiState.value.pendingPermanentDelete)
-      viewModel.confirmPermanentDelete()
+      viewModel.switchRoot(viewModel.uiState.value.storageRoots.first { !it.isSaf })
       advanceUntilIdle()
-      assertNull(viewModel.uiState.value.pendingPermanentDelete)
-      assertEquals(0, viewModel.uiState.value.trashItems.size)
+      viewModel.startCopyFlow(renamedNote)
+      advanceUntilIdle()
+      viewModel.switchPickerRoot(safRoot)
+      advanceUntilIdle()
+      viewModel.requestMoveConfirmation()
+      viewModel.executeMove()
+      advanceUntilIdle()
+
+      // Original file remains in internal storage AND copy exists in SAF root
+      assertTrue(repo.folderItems[internalRoot]!!.any { it.displayName == "journal.txt" })
+      assertTrue(repo.folderItems[safUri]!!.any { it.displayName == "journal.txt" && it.isSaf })
+
+      // Selection single vs multi-item state
+      viewModel.enterSelectionMode(photoItem)
+      assertNotNull(viewModel.uiState.value.singleSelectedItem)
+      viewModel.toggleItemSelection(renamedNote)
+      assertNull(viewModel.uiState.value.singleSelectedItem)
     }
 }

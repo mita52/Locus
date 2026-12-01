@@ -26,12 +26,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,7 +59,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,6 +95,7 @@ import com.example.ui.components.StorageCategoryBadge
 @Composable
 fun FileManagementScreen(
   uiState: LocusUiState,
+  onOpenStorageSelector: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onCloseCategory: () -> Unit,
   onRefreshSummary: () -> Unit,
@@ -102,7 +106,11 @@ fun FileManagementScreen(
   onOpenFileDetails: (StorageItem) -> Unit,
   onShowContextMenu: (StorageItem) -> Unit,
   onDismissContextMenu: () -> Unit,
+  onStartCopy: (StorageItem) -> Unit,
+  onOpenRename: (StorageItem) -> Unit,
   onStartMove: (StorageItem) -> Unit,
+  onOpenWithExternal: (StorageItem) -> Unit,
+  onShareItem: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
   onTrashItemClick: (TrashedEntry) -> Unit,
   onTrashItemLongClick: (TrashedEntry) -> Unit,
@@ -115,8 +123,8 @@ fun FileManagementScreen(
 
   BackHandler(enabled = selectedCategory != null) {
     when {
-      uiState.isSelectionMode -> Unit // Handled at top shell
-      uiState.isTrashSelectionMode -> Unit // Handled at top shell
+      uiState.isSelectionMode -> Unit
+      uiState.isTrashSelectionMode -> Unit
       else -> onCloseCategory()
     }
   }
@@ -129,6 +137,7 @@ fun FileManagementScreen(
     if (category == null) {
       CategoryOverviewGrid(
         uiState = uiState,
+        onOpenStorageSelector = onOpenStorageSelector,
         onOpenCategory = onOpenCategory,
         onRefreshSummary = onRefreshSummary,
       )
@@ -153,7 +162,11 @@ fun FileManagementScreen(
         onOpenFileDetails = onOpenFileDetails,
         onShowContextMenu = onShowContextMenu,
         onDismissContextMenu = onDismissContextMenu,
+        onStartCopy = onStartCopy,
+        onOpenRename = onOpenRename,
         onStartMove = onStartMove,
+        onOpenWithExternal = onOpenWithExternal,
+        onShareItem = onShareItem,
         onMoveToTrash = onMoveToTrash,
       )
     }
@@ -172,6 +185,7 @@ fun FileManagementScreen(
 @Composable
 private fun CategoryOverviewGrid(
   uiState: LocusUiState,
+  onOpenStorageSelector: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onRefreshSummary: () -> Unit,
 ) {
@@ -222,6 +236,74 @@ private fun CategoryOverviewGrid(
       verticalArrangement = Arrangement.spacedBy(12.dp),
       modifier = Modifier.fillMaxSize().testTag("category_grid"),
     ) {
+      item(span = { GridItemSpan(maxLineSpan) }, key = "external_storage_banner") {
+        val externalCount = uiState.storageRoots.count { it.isSaf || it.path != uiState.storageRoots.firstOrNull()?.path }
+        val unmountedCount = uiState.unmountedExternalVolumes.size
+        val summaryText =
+          buildString {
+            append("${uiState.storageRoots.size} 件のストレージが利用可能")
+            if (externalCount > 0) append("（外部 $externalCount 件）")
+            if (unmountedCount > 0) append(" • 未許可メディア $unmountedCount 件")
+          }
+
+        Surface(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(18.dp))
+              .clickable(onClick = onOpenStorageSelector)
+              .testTag("manage_storages_card"),
+          shape = RoundedCornerShape(18.dp),
+          color = colors.surfaceContainerLow,
+          border = BorderStroke(0.5.dp, colors.outlineVariant),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+              modifier =
+                Modifier.size(44.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(colors.primaryContainer),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector =
+                  if (externalCount > 0 || unmountedCount > 0) {
+                    Icons.Rounded.SdStorage
+                  } else {
+                    Icons.Rounded.Storage
+                  },
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.storage_manage_action),
+                style = typography.titleSmall,
+                color = colors.onSurface,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = summaryText,
+                style = typography.bodySmall,
+                color = if (unmountedCount > 0) colors.primary else colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+              contentDescription = null,
+              tint = colors.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
       items(categories, key = { it.name }) { category ->
         val count = uiState.categoryCounts[category] ?: 0
         CategoryCard(
@@ -316,7 +398,11 @@ private fun CategoryFilesScreen(
   onOpenFileDetails: (StorageItem) -> Unit,
   onShowContextMenu: (StorageItem) -> Unit,
   onDismissContextMenu: () -> Unit,
+  onStartCopy: (StorageItem) -> Unit,
+  onOpenRename: (StorageItem) -> Unit,
   onStartMove: (StorageItem) -> Unit,
+  onOpenWithExternal: (StorageItem) -> Unit,
+  onShareItem: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -417,10 +503,13 @@ private fun CategoryFilesScreen(
                 onLongClick = { onFileLongClick(item) },
                 onMoreClick = { onShowContextMenu(item) },
                 onDismissContextMenu = onDismissContextMenu,
-                onActionOpenWith = { onFileClick(item) },
-                onActionViewDetails = { onOpenFileDetails(item) },
+                onActionCopy = { onStartCopy(item) },
+                onActionRename = { onOpenRename(item) },
                 onActionMove = { onStartMove(item) },
                 onActionMoveToTrash = { onMoveToTrash(item) },
+                onActionOpenWith = { onOpenWithExternal(item) },
+                onActionViewDetails = { onOpenFileDetails(item) },
+                onActionShare = { onShareItem(item) },
                 modifier = Modifier.animateItem(),
               )
             }
@@ -448,10 +537,13 @@ private fun CategoryFilesScreen(
                 onLongClick = { onFileLongClick(item) },
                 onMoreClick = { onShowContextMenu(item) },
                 onDismissContextMenu = onDismissContextMenu,
-                onActionOpenWith = { onFileClick(item) },
-                onActionViewDetails = { onOpenFileDetails(item) },
+                onActionCopy = { onStartCopy(item) },
+                onActionRename = { onOpenRename(item) },
                 onActionMove = { onStartMove(item) },
                 onActionMoveToTrash = { onMoveToTrash(item) },
+                onActionOpenWith = { onOpenWithExternal(item) },
+                onActionViewDetails = { onOpenFileDetails(item) },
+                onActionShare = { onShareItem(item) },
                 showDivider = index < uiState.filteredCategoryItems.lastIndex,
                 modifier = Modifier.animateItem(),
               )

@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -32,6 +33,7 @@ import com.example.ui.LocusViewModel
 import com.example.ui.LocusViewModelFactory
 import com.example.ui.screens.LocusBrowserScreen
 import com.example.ui.theme.LocusTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,6 +46,7 @@ class MainActivity : ComponentActivity() {
     setContent {
       val context = LocalContext.current
       val lifecycleOwner = LocalLifecycleOwner.current
+      val coroutineScope = rememberCoroutineScope()
       val viewModel: LocusViewModel =
         viewModel(factory = LocusViewModelFactory(repository, settingsRepository))
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,6 +74,15 @@ class MainActivity : ComponentActivity() {
           viewModel.refreshAccessStatus()
         }
 
+      val safTreeLauncher =
+        rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocumentTree(),
+        ) { uri ->
+          if (uri != null) {
+            viewModel.onSafTreeSelected(uri.toString())
+          }
+        }
+
       DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
           if (event == Lifecycle.Event.ON_RESUME) {
@@ -87,8 +99,30 @@ class MainActivity : ComponentActivity() {
             is LocusEvent.ShowSnackbar -> {
               snackbarHostState.showSnackbar(message = event.message)
             }
-            is LocusEvent.OpenFile -> {
-              when (val res = FileOpener.openWithSystemApp(context, event.item)) {
+            is LocusEvent.OpenExternalApp -> {
+              when (
+                val res =
+                  FileOpener.openWithSystemApp(
+                    context = context,
+                    item = event.item,
+                    forceChooser = event.forceChooser,
+                  )
+              ) {
+                FileOpener.OpenResult.Launched -> Unit
+                is FileOpener.OpenResult.NoHandler -> {
+                  snackbarHostState.showSnackbar(
+                    context.getString(R.string.open_file_no_app, res.mimeType),
+                  )
+                }
+                is FileOpener.OpenResult.Error -> {
+                  snackbarHostState.showSnackbar(
+                    context.getString(R.string.open_file_error, res.message),
+                  )
+                }
+              }
+            }
+            is LocusEvent.ShareFile -> {
+              when (val res = FileOpener.shareItem(context, event.item)) {
                 FileOpener.OpenResult.Launched -> Unit
                 is FileOpener.OpenResult.NoHandler -> {
                   snackbarHostState.showSnackbar(
@@ -140,25 +174,39 @@ class MainActivity : ComponentActivity() {
           onSelectViewMode = viewModel::updateViewMode,
           onToggleShowExtensions = viewModel::updateShowExtensions,
           onRequestAllFilesPermission = requestAllFilesPermission,
+          onOpenStorageSelector = viewModel::openStorageSelector,
+          onCloseStorageSelector = viewModel::closeStorageSelector,
           onSwitchRoot = viewModel::switchRoot,
+          onLaunchSafTreePicker = { safTreeLauncher.launch(null) },
+          onReleaseSafRoot = viewModel::releaseSafStorage,
           onNavigateUp = { viewModel.navigateUp() },
           onNavigateBreadcrumb = viewModel::navigateToBreadcrumb,
           onSearchQueryChange = viewModel::onSearchQueryChange,
           onFolderClick = viewModel::openFolder,
           onFileClick = viewModel::requestOpenFile,
           onFileDetailsClick = viewModel::openFileDetails,
+          onOpenWithExternal = viewModel::openWithExternalApp,
+          onShareItem = viewModel::shareItem,
           onEnterSelectionMode = viewModel::enterSelectionMode,
           onToggleItemSelection = viewModel::toggleItemSelection,
           onToggleSelectAllItems = viewModel::toggleSelectAllCurrentItems,
           onClearSelection = viewModel::clearSelection,
           onMoveSelectedItems = viewModel::moveSelectedItems,
+          onCopySelectedItems = viewModel::copySelectedItems,
           onTrashSelectedItems = viewModel::trashSelectedItems,
           onMoveToTrash = { item -> viewModel.moveItemsToTrash(listOf(item)) },
           onShowContextMenu = viewModel::showContextMenu,
           onDismissContextMenu = viewModel::dismissContextMenu,
+          onStartCopy = viewModel::startCopyFlow,
+          onOpenRename = viewModel::openRenameDialog,
+          onConfirmRename = viewModel::confirmRename,
+          onDismissRename = viewModel::dismissRenameDialog,
+          onOpenCreateDialog = viewModel::openCreateDialog,
+          onConfirmCreateEntry = viewModel::createNewEntry,
+          onDismissCreateDialog = viewModel::dismissCreateDialog,
           onRetry = viewModel::retryCurrentFolder,
           onDismissDetails = viewModel::dismissFileDetails,
-          onStartMove = { item -> viewModel.startMoveFlow(item) },
+          onStartMove = viewModel::startMoveFlow,
           onDismissMoveFlow = viewModel::dismissMoveFlow,
           onSwitchPickerRoot = viewModel::switchPickerRoot,
           onOpenPickerFolder = viewModel::openPickerFolder,
@@ -179,6 +227,14 @@ class MainActivity : ComponentActivity() {
           onRequestPermanentDelete = viewModel::requestPermanentDelete,
           onConfirmPermanentDelete = viewModel::confirmPermanentDelete,
           onDismissPermanentDelete = viewModel::dismissPermanentDeleteDialog,
+          onCloseViewer = viewModel::closeViewer,
+          onChangeTextViewerCharset = viewModel::changeTextViewerCharset,
+          onSaveTextViewerContent = viewModel::saveTextViewerContent,
+          onShowCopiedNotice = {
+            coroutineScope.launch {
+              snackbarHostState.showSnackbar(context.getString(R.string.viewer_text_copied))
+            }
+          },
         )
       }
     }

@@ -21,9 +21,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,6 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,10 +71,13 @@ fun FileListRow(
   onLongClick: () -> Unit,
   onMoreClick: () -> Unit,
   onDismissContextMenu: () -> Unit,
-  onActionOpenWith: () -> Unit,
-  onActionViewDetails: () -> Unit,
+  onActionCopy: () -> Unit,
+  onActionRename: () -> Unit,
   onActionMove: () -> Unit,
   onActionMoveToTrash: () -> Unit,
+  onActionOpenWith: () -> Unit,
+  onActionViewDetails: () -> Unit,
+  onActionShare: () -> Unit,
   showDivider: Boolean,
   modifier: Modifier = Modifier,
 ) {
@@ -158,23 +171,25 @@ fun FileListRow(
       }
 
       if (!isSelectionMode) {
+        FileOverflowMenuButton(
+          item = item,
+          expanded = isContextMenuExpanded,
+          onOpenMenu = onMoreClick,
+          onDismiss = onDismissContextMenu,
+          onActionCopy = onActionCopy,
+          onActionRename = onActionRename,
+          onActionMove = onActionMove,
+          onActionMoveToTrash = onActionMoveToTrash,
+          onActionOpenWith = onActionOpenWith,
+          onActionViewDetails = onActionViewDetails,
+          onActionShare = onActionShare,
+        )
         if (item.isDirectory) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = colors.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
-        } else {
-          FileOverflowMenuButton(
-            item = item,
-            expanded = isContextMenuExpanded,
-            onOpenMenu = onMoreClick,
-            onDismiss = onDismissContextMenu,
-            onActionOpenWith = onActionOpenWith,
-            onActionViewDetails = onActionViewDetails,
-            onActionMove = onActionMove,
-            onActionMoveToTrash = onActionMoveToTrash,
+            modifier = Modifier.size(18.dp),
           )
         }
       }
@@ -202,10 +217,13 @@ fun FileGridCard(
   onLongClick: () -> Unit,
   onMoreClick: () -> Unit,
   onDismissContextMenu: () -> Unit,
-  onActionOpenWith: () -> Unit,
-  onActionViewDetails: () -> Unit,
+  onActionCopy: () -> Unit,
+  onActionRename: () -> Unit,
   onActionMove: () -> Unit,
   onActionMoveToTrash: () -> Unit,
+  onActionOpenWith: () -> Unit,
+  onActionViewDetails: () -> Unit,
+  onActionShare: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val haptics = LocalHapticFeedback.current
@@ -245,16 +263,19 @@ fun FileGridCard(
 
         if (isSelectionMode) {
           SelectionIndicator(isSelected = isSelected)
-        } else if (!item.isDirectory) {
+        } else {
           FileOverflowMenuButton(
             item = item,
             expanded = isContextMenuExpanded,
             onOpenMenu = onMoreClick,
             onDismiss = onDismissContextMenu,
-            onActionOpenWith = onActionOpenWith,
-            onActionViewDetails = onActionViewDetails,
+            onActionCopy = onActionCopy,
+            onActionRename = onActionRename,
             onActionMove = onActionMove,
             onActionMoveToTrash = onActionMoveToTrash,
+            onActionOpenWith = onActionOpenWith,
+            onActionViewDetails = onActionViewDetails,
+            onActionShare = onActionShare,
           )
         }
       }
@@ -338,12 +359,17 @@ private fun FileOverflowMenuButton(
   expanded: Boolean,
   onOpenMenu: () -> Unit,
   onDismiss: () -> Unit,
-  onActionOpenWith: () -> Unit,
-  onActionViewDetails: () -> Unit,
+  onActionCopy: () -> Unit,
+  onActionRename: () -> Unit,
   onActionMove: () -> Unit,
   onActionMoveToTrash: () -> Unit,
+  onActionOpenWith: () -> Unit,
+  onActionViewDetails: () -> Unit,
+  onActionShare: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  var othersExpanded by remember(expanded) { mutableStateOf(false) }
+
   Box {
     IconButton(
       onClick = onOpenMenu,
@@ -362,16 +388,16 @@ private fun FileOverflowMenuButton(
       onDismissRequest = onDismiss,
     ) {
       DropdownMenuItem(
-        text = { Text(stringResource(R.string.action_open_with)) },
-        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
-        onClick = onActionOpenWith,
-        modifier = Modifier.testTag("context_open_${item.displayName}"),
+        text = { Text(stringResource(R.string.action_copy)) },
+        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+        onClick = onActionCopy,
+        modifier = Modifier.testTag("context_copy_${item.displayName}"),
       )
       DropdownMenuItem(
-        text = { Text(stringResource(R.string.action_view_details)) },
-        leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-        onClick = onActionViewDetails,
-        modifier = Modifier.testTag("context_details_${item.displayName}"),
+        text = { Text(stringResource(R.string.action_rename)) },
+        leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+        onClick = onActionRename,
+        modifier = Modifier.testTag("context_rename_${item.displayName}"),
       )
       DropdownMenuItem(
         text = { Text(stringResource(R.string.action_move)) },
@@ -381,6 +407,41 @@ private fun FileOverflowMenuButton(
         onClick = onActionMove,
         modifier = Modifier.testTag("context_move_${item.displayName}"),
       )
+      if (!item.isDirectory) {
+        DropdownMenuItem(
+          text = { Text(stringResource(R.string.action_others)) },
+          leadingIcon = { Icon(Icons.Rounded.MoreHoriz, contentDescription = null) },
+          trailingIcon = {
+            Icon(
+              imageVector = if (othersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+              contentDescription = null,
+            )
+          },
+          onClick = { othersExpanded = !othersExpanded },
+          modifier = Modifier.testTag("context_others_${item.displayName}"),
+        )
+        if (othersExpanded) {
+          DropdownMenuItem(
+            text = { Text(stringResource(R.string.action_open_with)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+            onClick = onActionOpenWith,
+            modifier = Modifier.padding(start = 12.dp).testTag("context_open_${item.displayName}"),
+          )
+          DropdownMenuItem(
+            text = { Text(stringResource(R.string.action_view_details)) },
+            leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+            onClick = onActionViewDetails,
+            modifier = Modifier.padding(start = 12.dp).testTag("context_details_${item.displayName}"),
+          )
+          DropdownMenuItem(
+            text = { Text(stringResource(R.string.action_share)) },
+            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+            onClick = onActionShare,
+            modifier = Modifier.padding(start = 12.dp).testTag("context_share_${item.displayName}"),
+          )
+        }
+      }
+      HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
       DropdownMenuItem(
         text = {
           Text(

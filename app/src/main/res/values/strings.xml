@@ -131,4 +131,83 @@
 
     <!-- Feedback Messages -->
     <string name="load_error_generic">フォルダの読み込みに失敗しました: %1$s</string>
+
+    <!-- External Storage & Storage Selector -->
+    <string name="storage_selector_title">ストレージを選択</string>
+    <string name="storage_selector_subtitle">端末内ストレージや接続されたSDカード・USBストレージを切り替えられます。</string>
+    <string name="storage_add_external_button">SDカード / USBストレージを追加</string>
+    <string name="storage_add_external_desc">Androidのストレージ選択画面（SAF）から外部ストレージのフォルダを許可してアクセスします。</string>
+    <string name="storage_capacity_format">空き %1$s / 合計 %2$s</string>
+    <string name="storage_capacity_unavailable">容量情報を取得できません</string>
+    <string name="storage_kind_internal">内部ストレージ</string>
+    <string name="storage_kind_external_volume">外部ボリューム</string>
+    <string name="storage_kind_saf">外部ストレージ (SAF)</string>
+    <string name="storage_saf_restricted_hint">Androidの制限により、ルート直下やAndroid/data等のシステム保護領域にはアクセスできない場合があります。具体的なフォルダを選択して許可してください。</string>
+    <string name="storage_unmounted_section_title">許可が必要な外部メディア</string>
+    <string name="storage_unmounted_hint">検出されましたが、直接アクセスが制限されています。「追加」から許可してください。</string>
+    <string name="storage_release_permission">接続を解除</string>
+    <string name="storage_active_badge">表示中</string>
+    <string name="storage_added_snackbar">「%1$s」を追加しました</string>
+    <string name="storage_add_failed_snackbar">外部ストレージの追加に失敗しました: %1$s</string>
+    <string name="storage_removed_snackbar">外部ストレージの接続を解除しました</string>
+    <string name="storage_manage_action">ストレージ切替・追加</string>
+    <string name="storage_grant_short">許可</string>
+
+    <!-- Expanded Context Menu: Copy, Rename, Share, Others -->
+    <string name="action_copy">コピー</string>
+    <string name="action_copy_selected">コピー</string>
+    <string name="action_rename">名前変更</string>
+    <string name="action_others">その他</string>
+    <string name="action_share">共有</string>
+    <string name="open_with_chooser_title">アプリを選択して開く</string>
+    <string name="share_chooser_title">ファイルを共有</string>
+    <string name="copy_picker_title">コピー先フォルダを選択</string>
+    <string name="copy_source_label">コピー対象</string>
+    <string name="copy_confirm_title">コピーを実行しますか？</string>
+    <string name="copy_confirm_from">コピー元</string>
+    <string name="copy_confirm_to">コピー先</string>
+    <string name="action_execute_copy">コピーを実行</string>
+    <string name="copy_in_progress">ファイルをコピーしています…</string>
+    <string name="conflict_action_overwrite_copy">上書きしてコピー</string>
+
+    <!-- Rename Dialog -->
+    <string name="rename_dialog_title">名前を変更</string>
+    <string name="rename_stem_label">ファイル名</string>
+    <string name="rename_folder_label">フォルダ名</string>
+    <string name="rename_extension_label">拡張子</string>
+    <string name="rename_duplicate_warning">同じフォルダ内に「%1$s」がすでに存在します。</string>
+    <string name="rename_confirm_button">変更</string>
+    <string name="rename_success_format">「%1$s」に変更しました</string>
+
+    <!-- Create New File / Folder -->
+    <string name="cd_create_new">新規作成</string>
+    <string name="create_dialog_title">新規作成</string>
+    <string name="create_type_folder">空のフォルダ</string>
+    <string name="create_type_file">空のファイル</string>
+    <string name="create_name_label">名前</string>
+    <string name="create_extension_label">拡張子（例: txt, md, json）</string>
+    <string name="create_preview_format">作成される名前: %1$s</string>
+    <string name="create_confirm_button">作成</string>
+    <string name="create_success_format">「%1$s」を作成しました</string>
+
+    <!-- In-App Viewers & Editor -->
+    <string name="viewer_unsupported_open_external">外部アプリで開く</string>
+    <string name="viewer_image_counter_format">%1$d / %2$d</string>
+    <string name="viewer_zoom_reset">拡大率をリセット</string>
+    <string name="viewer_fullscreen_enter">全画面表示</string>
+    <string name="viewer_fullscreen_exit">全画面を終了</string>
+    <string name="viewer_play">再生</string>
+    <string name="viewer_pause">一時停止</string>
+    <string name="viewer_media_error">メディアを再生できませんでした: %1$s</string>
+    <string name="viewer_text_monospace">等幅フォント</string>
+    <string name="viewer_text_copy_all">全文コピー</string>
+    <string name="viewer_text_copied">テキストをコピーしました</string>
+    <string name="viewer_text_edit">編集</string>
+    <string name="viewer_text_save">保存</string>
+    <string name="viewer_text_discard">編集を破棄</string>
+    <string name="viewer_text_saved">ファイルを保存しました</string>
+    <string name="viewer_text_save_failed">保存に失敗しました: %1$s</string>
+    <string name="viewer_text_encoding_format">文字コード: %1$s</string>
+    <string name="viewer_text_large_truncated">ファイルサイズが大きいため先頭部分のみ表示しています（編集・保存は無効）</string>
+    <string name="viewer_text_empty">（空のファイルです）</string>
 </resources>

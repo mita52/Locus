@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -62,6 +63,7 @@ import com.example.R
 import com.example.data.MoveConflictResolution
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
+import com.example.data.TransferMode
 import com.example.ui.MoveConflictState
 import com.example.ui.MovePickerUiState
 
@@ -82,6 +84,7 @@ fun MoveDestinationSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val isCopy = state.mode == TransferMode.COPY
 
   val sourceSummary =
     if (state.sourceFiles.size == 1) {
@@ -122,16 +125,20 @@ fun MoveDestinationSheet(
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text =
-              if (state.showConfirmStep) {
-                stringResource(R.string.move_confirm_title)
-              } else {
-                stringResource(R.string.move_picker_title)
+              when {
+                state.showConfirmStep && isCopy -> stringResource(R.string.copy_confirm_title)
+                state.showConfirmStep -> stringResource(R.string.move_confirm_title)
+                isCopy -> stringResource(R.string.copy_picker_title)
+                else -> stringResource(R.string.move_picker_title)
               },
             style = typography.titleMedium,
             color = colors.onSurface,
           )
+          val sourceLabel =
+            if (isCopy) stringResource(R.string.copy_source_label)
+            else stringResource(R.string.move_source_label)
           Text(
-            text = "${stringResource(R.string.move_source_label)}: $sourceSummary",
+            text = "$sourceLabel: $sourceSummary",
             style = typography.bodySmall,
             color = colors.onSurfaceVariant,
             maxLines = 1,
@@ -149,11 +156,12 @@ fun MoveDestinationSheet(
       ) { (isMoving, showConfirm, _) ->
         when {
           isMoving -> {
-            MovingProgressSection(progress = state.moveProgress)
+            MovingProgressSection(isCopy = isCopy, progress = state.moveProgress)
           }
           showConfirm -> {
             MoveConfirmationSection(
               state = state,
+              isCopy = isCopy,
               sourceSummary = sourceSummary,
               onBack = onBackFromConfirm,
               onConfirmMove = { onExecuteMove(MoveConflictResolution.ASK) },
@@ -179,6 +187,7 @@ fun MoveDestinationSheet(
   if (conflict != null) {
     MoveConflictDialog(
       conflict = conflict,
+      isCopy = isCopy,
       onAutoRename = { onExecuteMove(MoveConflictResolution.AUTO_RENAME) },
       onOverwrite = { onExecuteMove(MoveConflictResolution.OVERWRITE) },
       onCancel = onDismissConflict,
@@ -387,6 +396,7 @@ private fun FolderPickerSection(
 @Composable
 private fun MoveConfirmationSection(
   state: MovePickerUiState,
+  isCopy: Boolean,
   sourceSummary: String,
   onBack: () -> Unit,
   onConfirmMove: () -> Unit,
@@ -403,7 +413,9 @@ private fun MoveConfirmationSection(
       Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column {
           Text(
-            text = stringResource(R.string.move_confirm_from),
+            text =
+              if (isCopy) stringResource(R.string.copy_confirm_from)
+              else stringResource(R.string.move_confirm_from),
             style = typography.labelSmall,
             color = colors.onSurfaceVariant,
           )
@@ -428,7 +440,9 @@ private fun MoveConfirmationSection(
 
         Column {
           Text(
-            text = stringResource(R.string.move_confirm_to),
+            text =
+              if (isCopy) stringResource(R.string.copy_confirm_to)
+              else stringResource(R.string.move_confirm_to),
             style = typography.labelSmall,
             color = colors.primary,
           )
@@ -467,19 +481,24 @@ private fun MoveConfirmationSection(
           ),
       ) {
         Icon(
-          imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+          imageVector =
+            if (isCopy) Icons.Outlined.ContentCopy else Icons.AutoMirrored.Rounded.DriveFileMove,
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Text(stringResource(R.string.action_execute_move))
+        Text(
+          text =
+            if (isCopy) stringResource(R.string.action_execute_copy)
+            else stringResource(R.string.action_execute_move),
+        )
       }
     }
   }
 }
 
 @Composable
-private fun MovingProgressSection(progress: Float?) {
+private fun MovingProgressSection(isCopy: Boolean, progress: Float?) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
@@ -488,7 +507,9 @@ private fun MovingProgressSection(progress: Float?) {
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     Text(
-      text = stringResource(R.string.move_in_progress),
+      text =
+        if (isCopy) stringResource(R.string.copy_in_progress)
+        else stringResource(R.string.move_in_progress),
       style = typography.titleSmall,
       color = colors.onSurface,
     )
@@ -519,6 +540,7 @@ private fun MovingProgressSection(progress: Float?) {
 @Composable
 private fun MoveConflictDialog(
   conflict: MoveConflictState,
+  isCopy: Boolean,
   onAutoRename: () -> Unit,
   onOverwrite: () -> Unit,
   onCancel: () -> Unit,
@@ -567,7 +589,11 @@ private fun MoveConflictDialog(
           shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
         ) {
-          Text(stringResource(R.string.conflict_action_overwrite))
+          Text(
+            text =
+              if (isCopy) stringResource(R.string.conflict_action_overwrite_copy)
+              else stringResource(R.string.conflict_action_overwrite),
+          )
         }
       }
     },

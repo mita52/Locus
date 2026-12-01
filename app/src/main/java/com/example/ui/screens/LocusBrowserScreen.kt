@@ -41,22 +41,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Transform
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Transform
@@ -65,6 +73,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -103,12 +112,20 @@ import com.example.data.MoveConflictResolution
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
 import com.example.data.TrashedEntry
+import com.example.ui.ActiveViewerState
 import com.example.ui.LocusUiState
 import com.example.ui.MainTab
+import com.example.ui.components.CreateEntryDialog
 import com.example.ui.components.FileDetailsBottomSheet
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
 import com.example.ui.components.MoveDestinationSheet
+import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.StorageSelectorSheet
+import com.example.ui.viewers.AudioPlayerScreen
+import com.example.ui.viewers.ImageViewerScreen
+import com.example.ui.viewers.TextViewerScreen
+import com.example.ui.viewers.VideoPlayerScreen
 
 @Composable
 fun LocusBrowserScreen(
@@ -121,22 +138,36 @@ fun LocusBrowserScreen(
   onSelectViewMode: (FileViewMode) -> Unit,
   onToggleShowExtensions: (Boolean) -> Unit,
   onRequestAllFilesPermission: () -> Unit,
+  onOpenStorageSelector: () -> Unit,
+  onCloseStorageSelector: () -> Unit,
   onSwitchRoot: (StorageRoot) -> Unit,
+  onLaunchSafTreePicker: () -> Unit,
+  onReleaseSafRoot: (StorageRoot) -> Unit,
   onNavigateUp: () -> Unit,
   onNavigateBreadcrumb: (Int) -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onFolderClick: (StorageItem) -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onFileDetailsClick: (StorageItem) -> Unit,
+  onOpenWithExternal: (StorageItem) -> Unit,
+  onShareItem: (StorageItem) -> Unit,
   onEnterSelectionMode: (StorageItem) -> Unit,
   onToggleItemSelection: (StorageItem) -> Unit,
   onToggleSelectAllItems: () -> Unit,
   onClearSelection: () -> Unit,
   onMoveSelectedItems: () -> Unit,
+  onCopySelectedItems: () -> Unit,
   onTrashSelectedItems: () -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
   onShowContextMenu: (StorageItem) -> Unit,
   onDismissContextMenu: () -> Unit,
+  onStartCopy: (StorageItem) -> Unit,
+  onOpenRename: (StorageItem) -> Unit,
+  onConfirmRename: (String) -> Unit,
+  onDismissRename: () -> Unit,
+  onOpenCreateDialog: () -> Unit,
+  onConfirmCreateEntry: (String, Boolean) -> Unit,
+  onDismissCreateDialog: () -> Unit,
   onRetry: () -> Unit,
   onDismissDetails: () -> Unit,
   onStartMove: (StorageItem) -> Unit,
@@ -160,6 +191,10 @@ fun LocusBrowserScreen(
   onRequestPermanentDelete: (List<TrashedEntry>) -> Unit,
   onConfirmPermanentDelete: () -> Unit,
   onDismissPermanentDelete: () -> Unit,
+  onCloseViewer: () -> Unit,
+  onChangeTextViewerCharset: (String) -> Unit,
+  onSaveTextViewerContent: (String) -> Unit,
+  onShowCopiedNotice: () -> Unit,
 ) {
   if (uiState.isSettingsOpen) {
     SettingsScreen(
@@ -172,7 +207,65 @@ fun LocusBrowserScreen(
     return
   }
 
-  // Handle Back cleanly for selection mode and folder hierarchy
+  val activeViewer = uiState.activeViewer
+  if (activeViewer != null) {
+    when (activeViewer) {
+      is ActiveViewerState.ImageViewer -> {
+        ImageViewerScreen(
+          items = activeViewer.items,
+          initialIndex = activeViewer.initialIndex,
+          onBack = onCloseViewer,
+          onOpenExternal = onOpenWithExternal,
+          onViewDetails = onFileDetailsClick,
+          onShare = onShareItem,
+        )
+      }
+      is ActiveViewerState.VideoViewer -> {
+        VideoPlayerScreen(
+          item = activeViewer.primaryItem,
+          onBack = onCloseViewer,
+          onOpenExternal = onOpenWithExternal,
+          onViewDetails = onFileDetailsClick,
+          onShare = onShareItem,
+        )
+      }
+      is ActiveViewerState.AudioViewer -> {
+        AudioPlayerScreen(
+          item = activeViewer.primaryItem,
+          onBack = onCloseViewer,
+          onOpenExternal = onOpenWithExternal,
+          onViewDetails = onFileDetailsClick,
+          onShare = onShareItem,
+        )
+      }
+      is ActiveViewerState.TextViewer -> {
+        TextViewerScreen(
+          state = activeViewer,
+          onBack = onCloseViewer,
+          onOpenExternal = onOpenWithExternal,
+          onViewDetails = onFileDetailsClick,
+          onShare = onShareItem,
+          onChangeCharset = onChangeTextViewerCharset,
+          onSaveContent = onSaveTextViewerContent,
+          onShowCopiedNotice = onShowCopiedNotice,
+        )
+      }
+    }
+
+    val details = uiState.selectedFileDetails
+    if (details != null) {
+      FileDetailsBottomSheet(
+        details = details,
+        onDismiss = onDismissDetails,
+        onMoveClick = {
+          onCloseViewer()
+          onStartMove(details.item)
+        },
+      )
+    }
+    return
+  }
+
   BackHandler(
     enabled =
       uiState.isSelectionMode ||
@@ -187,16 +280,38 @@ fun LocusBrowserScreen(
   }
 
   val colors = MaterialTheme.colorScheme
+  val canCreateHere =
+    uiState.selectedTab == MainTab.MAIN_STORAGE &&
+      !uiState.isSelectionMode &&
+      (uiState.hasPermission || uiState.storageRoots.isNotEmpty()) &&
+      uiState.currentFolderNode != null
 
   Scaffold(
     modifier = Modifier.fillMaxSize(),
     containerColor = colors.background,
     contentWindowInsets = WindowInsets.safeDrawing,
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    floatingActionButton = {
+      if (canCreateHere) {
+        FloatingActionButton(
+          onClick = onOpenCreateDialog,
+          containerColor = colors.primary,
+          contentColor = colors.onPrimary,
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier.testTag("create_new_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = stringResource(R.string.cd_create_new),
+          )
+        }
+      }
+    },
     bottomBar = {
       when {
         uiState.isSelectionMode -> {
           SelectionBatchBar(
+            onCopySelected = onCopySelectedItems,
             onMoveSelected = onMoveSelectedItems,
             onTrashSelected = onTrashSelectedItems,
           )
@@ -226,22 +341,44 @@ fun LocusBrowserScreen(
           uiState.isSelectionMode -> {
             SelectionTopBar(
               selectedCount = uiState.selectedItemPaths.size,
+              singleSelectedItem = uiState.singleSelectedItem,
               onExitSelection = onClearSelection,
               onToggleSelectAll = onToggleSelectAllItems,
+              onSingleRename = { item ->
+                onClearSelection()
+                onOpenRename(item)
+              },
+              onSingleOpenWith = { item ->
+                onClearSelection()
+                onOpenWithExternal(item)
+              },
+              onSingleDetails = { item ->
+                onClearSelection()
+                onFileDetailsClick(item)
+              },
+              onSingleShare = { item ->
+                onClearSelection()
+                onShareItem(item)
+              },
             )
           }
           uiState.isTrashSelectionMode -> {
             SelectionTopBar(
               selectedCount = uiState.selectedTrashIds.size,
+              singleSelectedItem = null,
               onExitSelection = onClearTrashSelection,
               onToggleSelectAll = onToggleSelectAllTrash,
+              onSingleRename = {},
+              onSingleOpenWith = {},
+              onSingleDetails = {},
+              onSingleShare = {},
             )
           }
           else -> {
             LocusTopHeader(
               uiState = uiState,
               onRefresh = onRetry,
-              onSwitchRoot = onSwitchRoot,
+              onOpenStorageSelector = onOpenStorageSelector,
               onNavigateUp = onNavigateUp,
               onOpenSettings = onOpenSettings,
             )
@@ -259,15 +396,20 @@ fun LocusBrowserScreen(
               MainStorageContent(
                 uiState = uiState,
                 onRequestAllFilesPermission = onRequestAllFilesPermission,
+                onOpenStorageSelector = onOpenStorageSelector,
                 onNavigateBreadcrumb = onNavigateBreadcrumb,
                 onSearchQueryChange = onSearchQueryChange,
                 onFolderClick = onFolderClick,
                 onFileClick = onFileClick,
                 onFileDetailsClick = onFileDetailsClick,
+                onOpenWithExternal = onOpenWithExternal,
+                onShareItem = onShareItem,
                 onEnterSelectionMode = onEnterSelectionMode,
                 onToggleItemSelection = onToggleItemSelection,
                 onShowContextMenu = onShowContextMenu,
                 onDismissContextMenu = onDismissContextMenu,
+                onStartCopy = onStartCopy,
+                onOpenRename = onOpenRename,
                 onStartMove = onStartMove,
                 onMoveToTrash = onMoveToTrash,
                 onRetry = onRetry,
@@ -276,6 +418,7 @@ fun LocusBrowserScreen(
             MainTab.FILE_MANAGEMENT -> {
               FileManagementScreen(
                 uiState = uiState,
+                onOpenStorageSelector = onOpenStorageSelector,
                 onOpenCategory = onOpenCategory,
                 onCloseCategory = onCloseCategory,
                 onRefreshSummary = onRefreshCategorySummary,
@@ -286,7 +429,11 @@ fun LocusBrowserScreen(
                 onOpenFileDetails = onFileDetailsClick,
                 onShowContextMenu = onShowContextMenu,
                 onDismissContextMenu = onDismissContextMenu,
+                onStartCopy = onStartCopy,
+                onOpenRename = onOpenRename,
                 onStartMove = onStartMove,
+                onOpenWithExternal = onOpenWithExternal,
+                onShareItem = onShareItem,
                 onMoveToTrash = onMoveToTrash,
                 onTrashItemClick = { entry -> onToggleTrashSelection(entry) },
                 onTrashItemLongClick = { entry -> onEnterTrashSelection(entry) },
@@ -303,6 +450,43 @@ fun LocusBrowserScreen(
         }
       }
     }
+  }
+
+  if (uiState.isStorageSelectorOpen) {
+    StorageSelectorSheet(
+      storageRoots = uiState.storageRoots,
+      activeRoot = uiState.activeRoot,
+      unmountedVolumes = uiState.unmountedExternalVolumes,
+      onSelectRoot = onSwitchRoot,
+      onAddExternalSaf = onLaunchSafTreePicker,
+      onReleaseSafRoot = onReleaseSafRoot,
+      onDismiss = onCloseStorageSelector,
+    )
+  }
+
+  val renameTarget = uiState.renameTarget
+  if (renameTarget != null) {
+    val existingNames =
+      remember(uiState.allItems, uiState.categoryItems, uiState.selectedTab) {
+        val pool =
+          if (uiState.selectedTab == MainTab.FILE_MANAGEMENT) uiState.categoryItems else uiState.allItems
+        pool.filter { it.parentPath == renameTarget.parentPath }.map { it.displayName }.toSet()
+      }
+    RenameItemDialog(
+      item = renameTarget,
+      existingNamesInFolder = existingNames,
+      onConfirmRename = onConfirmRename,
+      onDismiss = onDismissRename,
+    )
+  }
+
+  if (uiState.isCreateDialogOpen) {
+    val existingNames = remember(uiState.allItems) { uiState.allItems.map { it.displayName }.toSet() }
+    CreateEntryDialog(
+      existingNamesInFolder = existingNames,
+      onConfirmCreate = onConfirmCreateEntry,
+      onDismiss = onDismissCreateDialog,
+    )
   }
 
   val details = uiState.selectedFileDetails
@@ -335,13 +519,12 @@ fun LocusBrowserScreen(
 private fun LocusTopHeader(
   uiState: LocusUiState,
   onRefresh: () -> Unit,
-  onSwitchRoot: (StorageRoot) -> Unit,
+  onOpenStorageSelector: () -> Unit,
   onNavigateUp: () -> Unit,
   onOpenSettings: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  var rootMenuExpanded by remember { mutableStateOf(false) }
 
   Row(
     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -375,59 +558,40 @@ private fun LocusTopHeader(
         color = colors.onBackground,
       )
       val activeRoot = uiState.activeRoot
-      if (uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.hasPermission && activeRoot != null) {
-        Box {
-          Row(
-            modifier =
-              Modifier.clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = uiState.storageRoots.size > 1) { rootMenuExpanded = true }
-                .padding(vertical = 2.dp, horizontal = 2.dp)
-                .testTag("root_switcher_button"),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Storage,
-              contentDescription = stringResource(R.string.cd_switch_storage),
-              tint = colors.primary,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = activeRoot.displayName,
-              style = typography.labelMedium,
-              color = colors.primary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            if (uiState.storageRoots.size > 1) {
-              Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(16.dp),
-              )
-            }
-          }
-
-          DropdownMenu(
-            expanded = rootMenuExpanded,
-            onDismissRequest = { rootMenuExpanded = false },
-          ) {
-            uiState.storageRoots.forEach { root ->
-              DropdownMenuItem(
-                text = { Text(root.displayName) },
-                onClick = {
-                  rootMenuExpanded = false
-                  onSwitchRoot(root)
-                },
-              )
-            }
-          }
+      if (uiState.selectedTab == MainTab.MAIN_STORAGE && activeRoot != null) {
+        Row(
+          modifier =
+            Modifier.clip(RoundedCornerShape(8.dp))
+              .clickable(onClick = onOpenStorageSelector)
+              .padding(vertical = 2.dp, horizontal = 2.dp)
+              .testTag("root_switcher_button"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = if (activeRoot.isSaf) Icons.Rounded.SdStorage else Icons.Rounded.Storage,
+            contentDescription = stringResource(R.string.cd_switch_storage),
+            tint = colors.primary,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = activeRoot.displayName,
+            style = typography.labelMedium,
+            color = colors.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Icon(
+            imageVector = Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(16.dp),
+          )
         }
       }
     }
 
-    if (uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.hasPermission) {
+    if (uiState.selectedTab == MainTab.MAIN_STORAGE && (uiState.hasPermission || uiState.storageRoots.isNotEmpty())) {
       IconButton(
         onClick = onRefresh,
         modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_button"),
@@ -456,11 +620,17 @@ private fun LocusTopHeader(
 @Composable
 private fun SelectionTopBar(
   selectedCount: Int,
+  singleSelectedItem: StorageItem?,
   onExitSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
+  onSingleRename: (StorageItem) -> Unit,
+  onSingleOpenWith: (StorageItem) -> Unit,
+  onSingleDetails: (StorageItem) -> Unit,
+  onSingleShare: (StorageItem) -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  var moreExpanded by remember { mutableStateOf(false) }
 
   Surface(
     color = colors.surfaceContainerLow,
@@ -499,12 +669,67 @@ private fun SelectionTopBar(
         Spacer(modifier = Modifier.width(6.dp))
         Text(stringResource(R.string.action_select_all))
       }
+
+      if (singleSelectedItem != null) {
+        Box {
+          IconButton(
+            onClick = { moreExpanded = true },
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("selection_single_more"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.MoreVert,
+              contentDescription = stringResource(R.string.cd_more_actions),
+              tint = colors.onSurface,
+            )
+          }
+          DropdownMenu(
+            expanded = moreExpanded,
+            onDismissRequest = { moreExpanded = false },
+          ) {
+            DropdownMenuItem(
+              text = { Text(stringResource(R.string.action_rename)) },
+              leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+              onClick = {
+                moreExpanded = false
+                onSingleRename(singleSelectedItem)
+              },
+            )
+            if (!singleSelectedItem.isDirectory) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_open_with)) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                onClick = {
+                  moreExpanded = false
+                  onSingleOpenWith(singleSelectedItem)
+                },
+              )
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_view_details)) },
+                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                onClick = {
+                  moreExpanded = false
+                  onSingleDetails(singleSelectedItem)
+                },
+              )
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_share)) },
+                leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                onClick = {
+                  moreExpanded = false
+                  onSingleShare(singleSelectedItem)
+                },
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
 
 @Composable
 private fun SelectionBatchBar(
+  onCopySelected: () -> Unit,
   onMoveSelected: () -> Unit,
   onTrashSelected: () -> Unit,
 ) {
@@ -519,27 +744,44 @@ private fun SelectionBatchBar(
       modifier =
         Modifier.fillMaxWidth()
           .navigationBarsPadding()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+          .padding(horizontal = 12.dp, vertical = 12.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+      OutlinedButton(
+        onClick = onCopySelected,
+        modifier = Modifier.weight(1f).height(48.dp).testTag("batch_copy_button"),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.ContentCopy,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(R.string.action_copy_selected), maxLines = 1)
+      }
+
       OutlinedButton(
         onClick = onMoveSelected,
         modifier = Modifier.weight(1f).height(48.dp).testTag("batch_move_button"),
         shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp),
       ) {
         Icon(
           imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(stringResource(R.string.action_move_selected))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(R.string.action_move_selected), maxLines = 1)
       }
 
       Button(
         onClick = onTrashSelected,
         modifier = Modifier.weight(1f).height(48.dp).testTag("batch_trash_button"),
         shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp),
         colors =
           ButtonDefaults.buttonColors(
             containerColor = colors.error,
@@ -551,8 +793,8 @@ private fun SelectionBatchBar(
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(stringResource(R.string.action_trash_selected))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(R.string.action_trash_selected), maxLines = 1)
       }
     }
   }
@@ -675,25 +917,31 @@ private fun LocusBottomNavigationBar(
 private fun MainStorageContent(
   uiState: LocusUiState,
   onRequestAllFilesPermission: () -> Unit,
+  onOpenStorageSelector: () -> Unit,
   onNavigateBreadcrumb: (Int) -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onFolderClick: (StorageItem) -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onFileDetailsClick: (StorageItem) -> Unit,
+  onOpenWithExternal: (StorageItem) -> Unit,
+  onShareItem: (StorageItem) -> Unit,
   onEnterSelectionMode: (StorageItem) -> Unit,
   onToggleItemSelection: (StorageItem) -> Unit,
   onShowContextMenu: (StorageItem) -> Unit,
   onDismissContextMenu: () -> Unit,
+  onStartCopy: (StorageItem) -> Unit,
+  onOpenRename: (StorageItem) -> Unit,
   onStartMove: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
   onRetry: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
 
-  if (!uiState.hasPermission && !uiState.isLoading) {
+  if (!uiState.hasPermission && uiState.storageRoots.isEmpty() && !uiState.isLoading) {
     PermissionOnboardingState(
       showDeniedHint = uiState.permissionDeniedNotice,
       onRequestPermission = onRequestAllFilesPermission,
+      onOpenStorageSelector = onOpenStorageSelector,
       modifier = Modifier.fillMaxSize(),
     )
     return
@@ -749,7 +997,7 @@ private fun MainStorageContent(
           uiState.appSettings.viewMode == FileViewMode.GRID -> {
             LazyVerticalGrid(
               columns = GridCells.Adaptive(minSize = 156.dp),
-              contentPadding = PaddingValues(12.dp),
+              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.fillMaxSize().testTag("file_grid"),
@@ -778,10 +1026,13 @@ private fun MainStorageContent(
                   },
                   onMoreClick = { onShowContextMenu(item) },
                   onDismissContextMenu = onDismissContextMenu,
-                  onActionOpenWith = { onFileClick(item) },
-                  onActionViewDetails = { onFileDetailsClick(item) },
+                  onActionCopy = { onStartCopy(item) },
+                  onActionRename = { onOpenRename(item) },
                   onActionMove = { onStartMove(item) },
                   onActionMoveToTrash = { onMoveToTrash(item) },
+                  onActionOpenWith = { onOpenWithExternal(item) },
+                  onActionViewDetails = { onFileDetailsClick(item) },
+                  onActionShare = { onShareItem(item) },
                   modifier = Modifier.animateItem(),
                 )
               }
@@ -790,7 +1041,7 @@ private fun MainStorageContent(
           else -> {
             LazyColumn(
               modifier = Modifier.fillMaxSize().testTag("file_list"),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
             ) {
               itemsIndexed(
                 items = uiState.filteredItems,
@@ -819,10 +1070,13 @@ private fun MainStorageContent(
                   },
                   onMoreClick = { onShowContextMenu(item) },
                   onDismissContextMenu = onDismissContextMenu,
-                  onActionOpenWith = { onFileClick(item) },
-                  onActionViewDetails = { onFileDetailsClick(item) },
+                  onActionCopy = { onStartCopy(item) },
+                  onActionRename = { onOpenRename(item) },
                   onActionMove = { onStartMove(item) },
                   onActionMoveToTrash = { onMoveToTrash(item) },
+                  onActionOpenWith = { onOpenWithExternal(item) },
+                  onActionViewDetails = { onFileDetailsClick(item) },
+                  onActionShare = { onShareItem(item) },
                   showDivider = index < uiState.filteredItems.lastIndex,
                   modifier = Modifier.animateItem(),
                 )
@@ -954,6 +1208,7 @@ private fun BreadcrumbStrip(
 private fun PermissionOnboardingState(
   showDeniedHint: Boolean,
   onRequestPermission: () -> Unit,
+  onOpenStorageSelector: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -995,11 +1250,11 @@ private fun PermissionOnboardingState(
       textAlign = TextAlign.Center,
     )
 
-    Spacer(modifier = Modifier.height(28.dp))
+    Spacer(modifier = Modifier.height(24.dp))
 
     Button(
       onClick = onRequestPermission,
-      modifier = Modifier.height(52.dp).testTag("grant_permission_button"),
+      modifier = Modifier.fillMaxWidth().height(52.dp).testTag("grant_permission_button"),
       shape = RoundedCornerShape(14.dp),
       colors =
         ButtonDefaults.buttonColors(
@@ -1017,6 +1272,22 @@ private fun PermissionOnboardingState(
         text = stringResource(R.string.action_grant_all_files),
         style = typography.labelLarge,
       )
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    OutlinedButton(
+      onClick = onOpenStorageSelector,
+      modifier = Modifier.fillMaxWidth().height(48.dp).testTag("onboarding_saf_button"),
+      shape = RoundedCornerShape(14.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.SdStorage,
+        contentDescription = null,
+        modifier = Modifier.size(18.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(stringResource(R.string.storage_add_external_button))
     }
   }
 }
