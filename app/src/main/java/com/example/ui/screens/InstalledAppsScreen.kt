@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -62,13 +67,16 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
 import com.example.data.InstalledAppInfo
+import com.example.data.ManagementCategory
 import com.example.ui.LocusUiState
 import com.example.ui.components.InstalledAppIconBadge
 
@@ -175,65 +183,80 @@ fun InstalledAppsScreen(
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      when {
-        uiState.isLoadingInstalledApps -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+      val appsViewMode = uiState.appSettings.viewModeForCategory(ManagementCategory.APPS)
+      val contentState =
+        when {
+          uiState.isLoadingInstalledApps -> "loading"
+          uiState.categoryErrorMessage != null -> "error"
+          uiState.filteredInstalledApps.isEmpty() -> "empty"
+          appsViewMode == FileViewMode.GRID -> "grid"
+          else -> "list"
+        }
+      AnimatedContent(
+        targetState = contentState,
+        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+        label = "InstalledAppsContentTransition",
+      ) { state ->
+        when (state) {
+          "loading" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+            }
           }
-        }
-        uiState.categoryErrorMessage != null -> {
-          Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(
-              text = uiState.categoryErrorMessage,
-              style = typography.bodyMedium,
-              color = colors.error,
-              textAlign = TextAlign.Center,
-            )
-          }
-        }
-        uiState.filteredInstalledApps.isEmpty() -> {
-          AppsEmptyState(
-            isSearch = uiState.categorySearchQuery.isNotBlank(),
-          )
-        }
-        uiState.appSettings.viewMode == FileViewMode.GRID -> {
-          LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            contentPadding = PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize().testTag("installed_apps_grid"),
-          ) {
-            items(uiState.filteredInstalledApps, key = { it.packageName }) { app ->
-              InstalledAppGridCard(
-                app = app,
-                onClick = { onLaunchApp(app) },
-                onLaunch = { onLaunchApp(app) },
-                onOpenSystemSettings = { onOpenAppSystemSettings(app) },
-                onOpenDetails = { onOpenAppDetails(app) },
-                modifier = Modifier.animateItem(),
+          "error" -> {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+              Text(
+                text = uiState.categoryErrorMessage.orEmpty(),
+                style = typography.bodyMedium,
+                color = colors.error,
+                textAlign = TextAlign.Center,
               )
             }
           }
-        }
-        else -> {
-          LazyColumn(
-            modifier = Modifier.fillMaxSize().testTag("installed_apps_list"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          ) {
-            itemsIndexed(
-              items = uiState.filteredInstalledApps,
-              key = { _, app -> app.packageName },
-            ) { index, app ->
-              InstalledAppListRow(
-                app = app,
-                onClick = { onLaunchApp(app) },
-                onLaunch = { onLaunchApp(app) },
-                onOpenSystemSettings = { onOpenAppSystemSettings(app) },
-                onOpenDetails = { onOpenAppDetails(app) },
-                showDivider = index < uiState.filteredInstalledApps.lastIndex,
-                modifier = Modifier.animateItem(),
-              )
+          "empty" -> {
+            AppsEmptyState(
+              isSearch = uiState.categorySearchQuery.isNotBlank(),
+            )
+          }
+          "grid" -> {
+            LazyVerticalGrid(
+              columns = GridCells.Adaptive(minSize = 156.dp),
+              contentPadding = PaddingValues(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxSize().testTag("installed_apps_grid"),
+            ) {
+              items(uiState.filteredInstalledApps, key = { it.packageName }) { app ->
+                InstalledAppGridCard(
+                  app = app,
+                  onClick = { onLaunchApp(app) },
+                  onLaunch = { onLaunchApp(app) },
+                  onOpenSystemSettings = { onOpenAppSystemSettings(app) },
+                  onOpenDetails = { onOpenAppDetails(app) },
+                  modifier = Modifier.animateItem(),
+                )
+              }
+            }
+          }
+          else -> {
+            LazyColumn(
+              modifier = Modifier.fillMaxSize().testTag("installed_apps_list"),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+              itemsIndexed(
+                items = uiState.filteredInstalledApps,
+                key = { _, app -> app.packageName },
+              ) { index, app ->
+                InstalledAppListRow(
+                  app = app,
+                  onClick = { onLaunchApp(app) },
+                  onLaunch = { onLaunchApp(app) },
+                  onOpenSystemSettings = { onOpenAppSystemSettings(app) },
+                  onOpenDetails = { onOpenAppDetails(app) },
+                  showDivider = index < uiState.filteredInstalledApps.lastIndex,
+                  modifier = Modifier.animateItem(),
+                )
+              }
             }
           }
         }
@@ -407,8 +430,9 @@ private fun InstalledAppGridCard(
         )
         .testTag("installed_app_grid_${app.packageName}"),
     shape = RoundedCornerShape(16.dp),
-    color = colors.surfaceContainerLow,
-    border = BorderStroke(0.5.dp, colors.outlineVariant),
+    color = colors.surfaceContainer,
+    tonalElevation = 1.dp,
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.8f)),
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
       Row(
@@ -419,7 +443,7 @@ private fun InstalledAppGridCard(
         InstalledAppIconBadge(
           packageName = app.packageName,
           appName = app.appName,
-          containerSize = 46.dp,
+          containerSize = 52.dp,
         )
         AppOverflowMenu(
           app = app,
@@ -436,9 +460,10 @@ private fun InstalledAppGridCard(
 
       Text(
         text = app.appName,
-        style = typography.titleSmall,
+        style = typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp),
         color = colors.onSurface,
-        maxLines = 1,
+        maxLines = 2,
+        minLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
 

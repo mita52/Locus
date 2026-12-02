@@ -69,8 +69,12 @@ import com.example.data.VideoQualityPreset
 @Composable
 fun SettingsScreen(
   settings: AppSettings,
+  backHandlerEnabled: Boolean = true,
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectViewMode: (FileViewMode) -> Unit,
+  onSelectImageCategoryViewMode: (FileViewMode) -> Unit = {},
+  onSelectVideoCategoryViewMode: (FileViewMode) -> Unit = {},
+  onSelectOtherCategoryViewMode: (FileViewMode) -> Unit = {},
   onToggleShowExtensions: (Boolean) -> Unit,
   onToggleShowSystemApps: (Boolean) -> Unit,
   onToggleVideoLoop: (Boolean) -> Unit = {},
@@ -99,7 +103,7 @@ fun SettingsScreen(
       return@AnimatedContent
     }
 
-    BackHandler { onBack() }
+    BackHandler(enabled = backHandlerEnabled) { onBack() }
 
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -204,43 +208,50 @@ fun SettingsScreen(
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
               Spacer(modifier = Modifier.height(18.dp))
 
-              // File list view mode
-              Text(
-                text = stringResource(R.string.settings_view_mode_label),
-                style = typography.titleSmall,
-                color = colors.onSurface,
+              // Main Storage view mode
+              ViewModeSegmentedSelector(
+                label = stringResource(R.string.settings_view_mode_label),
+                selectedMode = settings.viewMode,
+                onSelectMode = onSelectViewMode,
+                testTagPrefix = "view_mode_option",
               )
-              Spacer(modifier = Modifier.height(10.dp))
-              val viewOptions =
-                listOf(
-                  Triple(
-                    FileViewMode.LIST,
-                    stringResource(R.string.settings_view_list),
-                    Icons.Outlined.ViewList,
-                  ),
-                  Triple(
-                    FileViewMode.GRID,
-                    stringResource(R.string.settings_view_grid),
-                    Icons.Outlined.GridView,
-                  ),
-                )
-              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                viewOptions.forEachIndexed { index, (mode, label, icon) ->
-                  SegmentedButton(
-                    selected = settings.viewMode == mode,
-                    onClick = { onSelectViewMode(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = viewOptions.size),
-                    icon = {
-                      SegmentedButtonDefaults.Icon(active = settings.viewMode == mode) {
-                        Icon(imageVector = icon, contentDescription = null)
-                      }
-                    },
-                    modifier = Modifier.testTag("view_mode_option_${mode.name}"),
-                  ) {
-                    Text(label, style = typography.bodyMedium)
-                  }
-                }
-              }
+
+              Spacer(modifier = Modifier.height(16.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // File Management: Images view mode (default GRID)
+              ViewModeSegmentedSelector(
+                label = stringResource(R.string.settings_view_mode_image_label),
+                selectedMode = settings.imageCategoryViewMode,
+                onSelectMode = onSelectImageCategoryViewMode,
+                testTagPrefix = "image_view_mode_option",
+              )
+
+              Spacer(modifier = Modifier.height(16.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // File Management: Videos view mode (default GRID)
+              ViewModeSegmentedSelector(
+                label = stringResource(R.string.settings_view_mode_video_label),
+                selectedMode = settings.videoCategoryViewMode,
+                onSelectMode = onSelectVideoCategoryViewMode,
+                testTagPrefix = "video_view_mode_option",
+              )
+
+              Spacer(modifier = Modifier.height(16.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // File Management: Other categories view mode (default LIST)
+              ViewModeSegmentedSelector(
+                label = stringResource(R.string.settings_view_mode_other_label),
+                description = stringResource(R.string.settings_view_mode_other_desc),
+                selectedMode = settings.otherCategoryViewMode,
+                onSelectMode = onSelectOtherCategoryViewMode,
+                testTagPrefix = "other_view_mode_option",
+              )
 
               Spacer(modifier = Modifier.height(18.dp))
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
@@ -502,7 +513,7 @@ fun SettingsScreen(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
                 AboutInfoRow(
                   label = stringResource(R.string.settings_version_label),
-                  value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                  value = BuildConfig.VERSION_NAME,
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
                 AboutInfoRow(
@@ -558,6 +569,63 @@ fun SettingsScreen(
         }
       }
     }
+    }
+  }
+}
+
+@Composable
+private fun ViewModeSegmentedSelector(
+  label: String,
+  selectedMode: FileViewMode,
+  onSelectMode: (FileViewMode) -> Unit,
+  testTagPrefix: String,
+  description: String? = null,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Text(
+    text = label,
+    style = typography.titleSmall,
+    color = colors.onSurface,
+  )
+  if (!description.isNullOrBlank()) {
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+      text = description,
+      style = typography.bodySmall,
+      color = colors.onSurfaceVariant,
+    )
+  }
+  Spacer(modifier = Modifier.height(10.dp))
+  val viewOptions =
+    listOf(
+      Triple(
+        FileViewMode.LIST,
+        stringResource(R.string.settings_view_list),
+        Icons.Outlined.ViewList,
+      ),
+      Triple(
+        FileViewMode.GRID,
+        stringResource(R.string.settings_view_grid),
+        Icons.Outlined.GridView,
+      ),
+    )
+  SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+    viewOptions.forEachIndexed { index, (mode, optionLabel, icon) ->
+      SegmentedButton(
+        selected = selectedMode == mode,
+        onClick = { onSelectMode(mode) },
+        shape = SegmentedButtonDefaults.itemShape(index = index, count = viewOptions.size),
+        icon = {
+          SegmentedButtonDefaults.Icon(active = selectedMode == mode) {
+            Icon(imageVector = icon, contentDescription = null)
+          }
+        },
+        modifier = Modifier.testTag("${testTagPrefix}_${mode.name}"),
+      ) {
+        Text(optionLabel, style = typography.bodyMedium, maxLines = 1)
+      }
     }
   }
 }

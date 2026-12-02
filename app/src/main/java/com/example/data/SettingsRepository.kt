@@ -21,6 +21,12 @@ interface SettingsRepository {
 
   suspend fun setViewMode(mode: FileViewMode)
 
+  suspend fun setImageCategoryViewMode(mode: FileViewMode)
+
+  suspend fun setVideoCategoryViewMode(mode: FileViewMode)
+
+  suspend fun setOtherCategoryViewMode(mode: FileViewMode)
+
   suspend fun setShowExtensions(show: Boolean)
 
   suspend fun setShowSystemApps(show: Boolean)
@@ -39,6 +45,9 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
   private object Keys {
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val VIEW_MODE = stringPreferencesKey("view_mode")
+    val IMAGE_CATEGORY_VIEW_MODE = stringPreferencesKey("image_category_view_mode")
+    val VIDEO_CATEGORY_VIEW_MODE = stringPreferencesKey("video_category_view_mode")
+    val OTHER_CATEGORY_VIEW_MODE = stringPreferencesKey("other_category_view_mode")
     val SHOW_EXTENSIONS = booleanPreferencesKey("show_extensions")
     val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
     val VIDEO_LOOP_ENABLED = booleanPreferencesKey("video_loop_enabled")
@@ -55,6 +64,18 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         } ?: AppThemeMode.SYSTEM
       val view =
         prefs[Keys.VIEW_MODE]?.let { raw ->
+          runCatching { FileViewMode.valueOf(raw) }.getOrNull()
+        } ?: FileViewMode.LIST
+      val imageCategoryView =
+        prefs[Keys.IMAGE_CATEGORY_VIEW_MODE]?.let { raw ->
+          runCatching { FileViewMode.valueOf(raw) }.getOrNull()
+        } ?: FileViewMode.GRID
+      val videoCategoryView =
+        prefs[Keys.VIDEO_CATEGORY_VIEW_MODE]?.let { raw ->
+          runCatching { FileViewMode.valueOf(raw) }.getOrNull()
+        } ?: FileViewMode.GRID
+      val otherCategoryView =
+        prefs[Keys.OTHER_CATEGORY_VIEW_MODE]?.let { raw ->
           runCatching { FileViewMode.valueOf(raw) }.getOrNull()
         } ?: FileViewMode.LIST
       val showExt = prefs[Keys.SHOW_EXTENSIONS] ?: true
@@ -79,6 +100,9 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
       AppSettings(
         themeMode = theme,
         viewMode = view,
+        imageCategoryViewMode = imageCategoryView,
+        videoCategoryViewMode = videoCategoryView,
+        otherCategoryViewMode = otherCategoryView,
         showExtensions = showExt,
         showSystemApps = showSystemApps,
         videoLoopEnabled = videoLoopEnabled,
@@ -94,6 +118,24 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
   override suspend fun setViewMode(mode: FileViewMode) {
     context.locusSettingsDataStore.edit { prefs -> prefs[Keys.VIEW_MODE] = mode.name }
+  }
+
+  override suspend fun setImageCategoryViewMode(mode: FileViewMode) {
+    context.locusSettingsDataStore.edit { prefs ->
+      prefs[Keys.IMAGE_CATEGORY_VIEW_MODE] = mode.name
+    }
+  }
+
+  override suspend fun setVideoCategoryViewMode(mode: FileViewMode) {
+    context.locusSettingsDataStore.edit { prefs ->
+      prefs[Keys.VIDEO_CATEGORY_VIEW_MODE] = mode.name
+    }
+  }
+
+  override suspend fun setOtherCategoryViewMode(mode: FileViewMode) {
+    context.locusSettingsDataStore.edit { prefs ->
+      prefs[Keys.OTHER_CATEGORY_VIEW_MODE] = mode.name
+    }
   }
 
   override suspend fun setShowExtensions(show: Boolean) {

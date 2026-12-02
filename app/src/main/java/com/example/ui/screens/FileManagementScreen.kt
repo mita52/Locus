@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -139,7 +141,17 @@ fun FileManagementScreen(
 
   AnimatedContent(
     targetState = selectedCategory,
-    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+    transitionSpec = {
+      if (targetState != null && initialState == null) {
+        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))) togetherWith
+          (slideOutHorizontally(tween(220)) { -it / 6 } + fadeOut(tween(180)))
+      } else if (targetState == null && initialState != null) {
+        (slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(220))) togetherWith
+          (slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(180)))
+      } else {
+        fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+      }
+    },
     label = "CategoryDetailTransition",
   ) { category ->
     if (category == null) {
@@ -464,109 +476,125 @@ private fun CategoryFilesScreen(
     )
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      when {
-        uiState.isLoadingCategoryItems -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+      val categoryViewMode = uiState.appSettings.viewModeForCategory(category)
+      val contentState =
+        when {
+          uiState.isLoadingCategoryItems -> "loading"
+          uiState.categoryErrorMessage != null -> "error"
+          uiState.filteredCategoryItems.isEmpty() -> "empty"
+          categoryViewMode == FileViewMode.GRID -> "grid"
+          else -> "list"
+        }
+
+      AnimatedContent(
+        targetState = contentState,
+        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+        label = "CategoryFilesContentTransition",
+      ) { state ->
+        when (state) {
+          "loading" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+            }
           }
-        }
-        uiState.categoryErrorMessage != null -> {
-          Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(
-              text = uiState.categoryErrorMessage,
-              style = typography.bodyMedium,
-              color = colors.error,
-              textAlign = TextAlign.Center,
-            )
-          }
-        }
-        uiState.filteredCategoryItems.isEmpty() -> {
-          CategoryEmptyState(
-            title =
-              stringResource(
-                if (uiState.categorySearchQuery.isNotBlank()) {
-                  R.string.empty_search_title
-                } else {
-                  R.string.category_empty_title
-                },
-              ),
-            subtitle =
-              stringResource(
-                if (uiState.categorySearchQuery.isNotBlank()) {
-                  R.string.empty_search_subtitle
-                } else {
-                  R.string.category_empty_subtitle
-                },
-              ),
-            icon = Icons.Outlined.InsertDriveFile,
-          )
-        }
-        uiState.appSettings.viewMode == FileViewMode.GRID -> {
-          LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            contentPadding = PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize(),
-          ) {
-            items(uiState.filteredCategoryItems, key = { it.path }) { item ->
-              val isSelected = item.path in uiState.selectedItemPaths
-              FileGridCard(
-                item = item,
-                showExtension = uiState.appSettings.showExtensions,
-                isSelectionMode = uiState.isSelectionMode,
-                isSelected = isSelected,
-                isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
-                onClick = {
-                  if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
-                },
-                onLongClick = { onFileLongClick(item) },
-                onMoreClick = { onShowContextMenu(item) },
-                onDismissContextMenu = onDismissContextMenu,
-                onActionCopy = { onStartCopy(item) },
-                onActionRename = { onOpenRename(item) },
-                onActionMove = { onStartMove(item) },
-                onActionMoveToTrash = { onMoveToTrash(item) },
-                onActionOpenWith = { onOpenWithExternal(item) },
-                onActionViewDetails = { onOpenFileDetails(item) },
-                onActionShare = { onShareItem(item) },
-                modifier = Modifier.animateItem(),
+          "error" -> {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+              Text(
+                text = uiState.categoryErrorMessage.orEmpty(),
+                style = typography.bodyMedium,
+                color = colors.error,
+                textAlign = TextAlign.Center,
               )
             }
           }
-        }
-        else -> {
-          LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-          ) {
-            itemsIndexed(
-              items = uiState.filteredCategoryItems,
-              key = { _, item -> item.path },
-            ) { index, item ->
-              val isSelected = item.path in uiState.selectedItemPaths
-              FileListRow(
-                item = item,
-                showExtension = uiState.appSettings.showExtensions,
-                isSelectionMode = uiState.isSelectionMode,
-                isSelected = isSelected,
-                isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
-                onClick = {
-                  if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
-                },
-                onLongClick = { onFileLongClick(item) },
-                onMoreClick = { onShowContextMenu(item) },
-                onDismissContextMenu = onDismissContextMenu,
-                onActionCopy = { onStartCopy(item) },
-                onActionRename = { onOpenRename(item) },
-                onActionMove = { onStartMove(item) },
-                onActionMoveToTrash = { onMoveToTrash(item) },
-                onActionOpenWith = { onOpenWithExternal(item) },
-                onActionViewDetails = { onOpenFileDetails(item) },
-                onActionShare = { onShareItem(item) },
-                showDivider = index < uiState.filteredCategoryItems.lastIndex,
-                modifier = Modifier.animateItem(),
-              )
+          "empty" -> {
+            CategoryEmptyState(
+              title =
+                stringResource(
+                  if (uiState.categorySearchQuery.isNotBlank()) {
+                    R.string.empty_search_title
+                  } else {
+                    R.string.category_empty_title
+                  },
+                ),
+              subtitle =
+                stringResource(
+                  if (uiState.categorySearchQuery.isNotBlank()) {
+                    R.string.empty_search_subtitle
+                  } else {
+                    R.string.category_empty_subtitle
+                  },
+                ),
+              icon = Icons.Outlined.InsertDriveFile,
+            )
+          }
+          "grid" -> {
+            LazyVerticalGrid(
+              columns = GridCells.Adaptive(minSize = 156.dp),
+              contentPadding = PaddingValues(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxSize().testTag("category_file_grid"),
+            ) {
+              items(uiState.filteredCategoryItems, key = { it.path }) { item ->
+                val isSelected = item.path in uiState.selectedItemPaths
+                FileGridCard(
+                  item = item,
+                  showExtension = uiState.appSettings.showExtensions,
+                  isSelectionMode = uiState.isSelectionMode,
+                  isSelected = isSelected,
+                  isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
+                  onClick = {
+                    if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
+                  },
+                  onLongClick = { onFileLongClick(item) },
+                  onMoreClick = { onShowContextMenu(item) },
+                  onDismissContextMenu = onDismissContextMenu,
+                  onActionCopy = { onStartCopy(item) },
+                  onActionRename = { onOpenRename(item) },
+                  onActionMove = { onStartMove(item) },
+                  onActionMoveToTrash = { onMoveToTrash(item) },
+                  onActionOpenWith = { onOpenWithExternal(item) },
+                  onActionViewDetails = { onOpenFileDetails(item) },
+                  onActionShare = { onShareItem(item) },
+                  modifier = Modifier.animateItem(),
+                )
+              }
+            }
+          }
+          else -> {
+            LazyColumn(
+              modifier = Modifier.fillMaxSize().testTag("category_file_list"),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              itemsIndexed(
+                items = uiState.filteredCategoryItems,
+                key = { _, item -> item.path },
+              ) { index, item ->
+                val isSelected = item.path in uiState.selectedItemPaths
+                FileListRow(
+                  item = item,
+                  showExtension = uiState.appSettings.showExtensions,
+                  isSelectionMode = uiState.isSelectionMode,
+                  isSelected = isSelected,
+                  isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
+                  onClick = {
+                    if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
+                  },
+                  onLongClick = { onFileLongClick(item) },
+                  onMoreClick = { onShowContextMenu(item) },
+                  onDismissContextMenu = onDismissContextMenu,
+                  onActionCopy = { onStartCopy(item) },
+                  onActionRename = { onOpenRename(item) },
+                  onActionMove = { onStartMove(item) },
+                  onActionMoveToTrash = { onMoveToTrash(item) },
+                  onActionOpenWith = { onOpenWithExternal(item) },
+                  onActionViewDetails = { onOpenFileDetails(item) },
+                  onActionShare = { onShareItem(item) },
+                  showDivider = index < uiState.filteredCategoryItems.lastIndex,
+                  modifier = Modifier.animateItem(),
+                )
+              }
             }
           }
         }
@@ -616,40 +644,52 @@ private fun TrashListScreen(
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      when {
-        uiState.isLoadingTrash -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+      val trashState =
+        when {
+          uiState.isLoadingTrash -> "loading"
+          uiState.trashItems.isEmpty() -> "empty"
+          else -> "list"
+        }
+      AnimatedContent(
+        targetState = trashState,
+        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+        label = "TrashContentTransition",
+      ) { state ->
+        when (state) {
+          "loading" -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+            }
           }
-        }
-        uiState.trashItems.isEmpty() -> {
-          CategoryEmptyState(
-            title = stringResource(R.string.trash_empty_title),
-            subtitle = stringResource(R.string.trash_empty_subtitle),
-            icon = Icons.Outlined.DeleteOutline,
-          )
-        }
-        else -> {
-          LazyColumn(
-            modifier = Modifier.fillMaxSize().testTag("trash_list"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-          ) {
-            itemsIndexed(
-              items = uiState.trashItems,
-              key = { _, entry -> entry.id },
-            ) { index, entry ->
-              TrashItemRow(
-                entry = entry,
-                showExtension = uiState.appSettings.showExtensions,
-                isSelectionMode = uiState.isTrashSelectionMode,
-                isSelected = entry.id in uiState.selectedTrashIds,
-                onClick = { onTrashItemClick(entry) },
-                onLongClick = { onTrashItemLongClick(entry) },
-                onRestore = { onRestoreTrash(listOf(entry)) },
-                onPermanentDelete = { onRequestPermanentDelete(listOf(entry)) },
-                showDivider = index < uiState.trashItems.lastIndex,
-                modifier = Modifier.animateItem(),
-              )
+          "empty" -> {
+            CategoryEmptyState(
+              title = stringResource(R.string.trash_empty_title),
+              subtitle = stringResource(R.string.trash_empty_subtitle),
+              icon = Icons.Outlined.DeleteOutline,
+            )
+          }
+          else -> {
+            LazyColumn(
+              modifier = Modifier.fillMaxSize().testTag("trash_list"),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              itemsIndexed(
+                items = uiState.trashItems,
+                key = { _, entry -> entry.id },
+              ) { index, entry ->
+                TrashItemRow(
+                  entry = entry,
+                  showExtension = uiState.appSettings.showExtensions,
+                  isSelectionMode = uiState.isTrashSelectionMode,
+                  isSelected = entry.id in uiState.selectedTrashIds,
+                  onClick = { onTrashItemClick(entry) },
+                  onLongClick = { onTrashItemLongClick(entry) },
+                  onRestore = { onRestoreTrash(listOf(entry)) },
+                  onPermanentDelete = { onRequestPermanentDelete(listOf(entry)) },
+                  showDivider = index < uiState.trashItems.lastIndex,
+                  modifier = Modifier.animateItem(),
+                )
+              }
             }
           }
         }

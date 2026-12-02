@@ -7,6 +7,7 @@ import com.example.data.BreadcrumbNode
 import com.example.data.CreateEntryResult
 import com.example.data.FileCategory
 import com.example.data.FileDetailsInfo
+import com.example.data.FileExtraMetadata
 import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
 import com.example.data.FileThumbnailLoader
@@ -27,13 +28,19 @@ import com.example.data.UnmountedExternalVolume
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
 import com.example.data.ViewerType
+import com.example.data.ZipArchiveHelper
+import com.example.media.AudioPlaybackStateHolder
 import com.example.ui.ActiveViewerState
 import com.example.ui.LocusViewModel
 import com.example.ui.MainTab
 import com.example.ui.viewers.computeSeekTargetMs
 import com.example.ui.viewers.formatPlaybackSpeed
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.Charset
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -77,6 +84,18 @@ class LocusUnitTest {
 
     override suspend fun setViewMode(mode: FileViewMode) {
       state.value = state.value.copy(viewMode = mode)
+    }
+
+    override suspend fun setImageCategoryViewMode(mode: FileViewMode) {
+      state.value = state.value.copy(imageCategoryViewMode = mode)
+    }
+
+    override suspend fun setVideoCategoryViewMode(mode: FileViewMode) {
+      state.value = state.value.copy(videoCategoryViewMode = mode)
+    }
+
+    override suspend fun setOtherCategoryViewMode(mode: FileViewMode) {
+      state.value = state.value.copy(otherCategoryViewMode = mode)
     }
 
     override suspend fun setShowExtensions(show: Boolean) {
@@ -386,6 +405,8 @@ class LocusUnitTest {
     assertEquals(ViewerType.AUDIO, FileFormatUtils.detectViewerType(item("song.mp3", "audio/mpeg")))
     assertEquals(ViewerType.TEXT, FileFormatUtils.detectViewerType(item("config.json", "application/json")))
     assertEquals(ViewerType.TEXT, FileFormatUtils.detectViewerType(item("readme.md", "text/markdown")))
+    assertEquals(ViewerType.PDF, FileFormatUtils.detectViewerType(item("manual.pdf", "application/pdf")))
+    assertEquals(ViewerType.ZIP, FileFormatUtils.detectViewerType(item("archive.zip", "application/zip")))
     assertNull(FileFormatUtils.detectViewerType(item("App.apk", "application/vnd.android.package-archive")))
     assertNull(FileFormatUtils.detectViewerType(item("Docs", "inode/directory", isDir = true)))
     assertEquals(FileCategory.APK, FileFormatUtils.categorizeFile(false, "apk", "application/vnd.android.package-archive"))
@@ -612,4 +633,211 @@ class LocusUnitTest {
       assertEquals("1.25", formatPlaybackSpeed(1.25f))
       assertEquals("2.0", formatPlaybackSpeed(2.0f))
     }
+
+  @Test
+  fun `view mode defaults use grid for images and videos and update independently`() =
+    runTest {
+      val repo = FakeFileRepository(permissionGranted = true)
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      val initial = viewModel.uiState.value.appSettings
+      assertEquals(FileViewMode.LIST, initial.viewMode)
+      assertEquals(FileViewMode.GRID, initial.imageCategoryViewMode)
+      assertEquals(FileViewMode.GRID, initial.videoCategoryViewMode)
+      assertEquals(FileViewMode.LIST, initial.otherCategoryViewMode)
+      assertEquals(FileViewMode.GRID, initial.viewModeForCategory(ManagementCategory.IMAGES))
+      assertEquals(FileViewMode.GRID, initial.viewModeForCategory(ManagementCategory.VIDEOS))
+      assertEquals(FileViewMode.LIST, initial.viewModeForCategory(ManagementCategory.AUDIO))
+      assertEquals(FileViewMode.LIST, initial.viewModeForCategory(ManagementCategory.DOCUMENTS))
+      assertEquals(FileViewMode.LIST, initial.viewModeForCategory(ManagementCategory.APPS))
+      assertEquals(FileViewMode.LIST, initial.viewModeForCategory(ManagementCategory.RECENT))
+
+      viewModel.updateViewMode(FileViewMode.GRID)
+      viewModel.updateImageCategoryViewMode(FileViewMode.LIST)
+      viewModel.updateVideoCategoryViewMode(FileViewMode.LIST)
+      viewModel.updateOtherCategoryViewMode(FileViewMode.GRID)
+      advanceUntilIdle()
+
+      val updated = viewModel.uiState.value.appSettings
+      assertEquals(FileViewMode.GRID, updated.viewMode)
+      assertEquals(FileViewMode.LIST, updated.imageCategoryViewMode)
+      assertEquals(FileViewMode.LIST, updated.videoCategoryViewMode)
+      assertEquals(FileViewMode.GRID, updated.otherCategoryViewMode)
+      assertEquals(FileViewMode.LIST, updated.viewModeForCategory(ManagementCategory.IMAGES))
+      assertEquals(FileViewMode.LIST, updated.viewModeForCategory(ManagementCategory.VIDEOS))
+      assertEquals(FileViewMode.GRID, updated.viewModeForCategory(ManagementCategory.AUDIO))
+    }
+
+  @Test
+  fun `mainActivity manifest declares configChanges for rotation persistence`() {
+    val candidates =
+      listOf(
+        java.io.File("app/src/main/AndroidManifest.xml"),
+        java.io.File("src/main/AndroidManifest.xml"),
+      )
+    val manifestFile = candidates.firstOrNull { it.exists() }
+    assertNotNull("AndroidManifest.xml should exist", manifestFile)
+    val content = manifestFile!!.readText()
+    assertTrue(content.contains("android:configChanges=\"orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize\""))
+    assertTrue(content.contains("android.permission.FOREGROUND_SERVICE"))
+    assertTrue(content.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"))
+    assertTrue(content.contains("android.permission.POST_NOTIFICATIONS"))
+    assertTrue(content.contains("android:name=\".media.AudioPlaybackService\""))
+    assertTrue(content.contains("android:foregroundServiceType=\"mediaPlayback\""))
+    assertTrue(content.contains("androidx.media3.session.MediaSessionService"))
+  }
+
+  @Test
+  fun `file metadata formatters and rich metadata flag behave accurately`() {
+    assertEquals("03:45", FileFormatUtils.formatDurationMillis(225_000L))
+    assertEquals("1:01:05", FileFormatUtils.formatDurationMillis(3_665_000L))
+    assertNull(FileFormatUtils.formatDurationMillis(0L))
+    assertEquals("1920 × 1080 px", FileFormatUtils.formatResolution(1920, 1080))
+    assertNull(FileFormatUtils.formatResolution(0, 1080))
+    assertEquals("320 kbps", FileFormatUtils.formatBitrate(320_000L))
+    assertEquals("4.5 Mbps", FileFormatUtils.formatBitrate(4_500_000L))
+    assertEquals("48 kHz", FileFormatUtils.formatSampleRate(48_000))
+    assertEquals("44.1 kHz", FileFormatUtils.formatSampleRate(44_100))
+
+    assertFalse(FileExtraMetadata(isReadable = true, isWritable = true).hasRichMetadata)
+    assertTrue(FileExtraMetadata(widthPx = 1280, heightPx = 720).hasRichMetadata)
+    assertTrue(FileExtraMetadata(pageCount = 12).hasRichMetadata)
+    assertTrue(FileExtraMetadata(textEncoding = "UTF-8", lineCount = 42).hasRichMetadata)
+  }
+
+  @Test
+  fun `audioPlaybackStateHolder updates active track playing state and clears cleanly`() {
+    AudioPlaybackStateHolder.clear()
+    val track =
+      StorageItem(
+        path = "/storage/emulated/0/Music/track.mp3",
+        parentPath = "/storage/emulated/0/Music",
+        displayName = "track.mp3",
+        extension = "mp3",
+        mimeType = "audio/mpeg",
+        sizeBytes = 4_096_000L,
+        lastModifiedMillis = 1700000000000L,
+        isDirectory = false,
+      )
+
+    AudioPlaybackStateHolder.setActiveTrack(
+      item = track,
+      title = "Locus Theme",
+      artist = "mita52",
+      album = "Demo",
+      isPlaying = true,
+    )
+    val active = AudioPlaybackStateHolder.state.value
+    assertEquals(track, active.activeItem)
+    assertEquals("Locus Theme", active.title)
+    assertEquals("mita52", active.artist)
+    assertTrue(active.isPlaying)
+
+    AudioPlaybackStateHolder.updateIsPlaying(false)
+    assertFalse(AudioPlaybackStateHolder.state.value.isPlaying)
+
+    AudioPlaybackStateHolder.clear()
+    assertNull(AudioPlaybackStateHolder.state.value.activeItem)
+    assertFalse(AudioPlaybackStateHolder.state.value.isPlaying)
+  }
+
+  @Test
+  fun `viewModel opens pdf and zip files with in-app viewers`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val pdfItem =
+        StorageItem(
+          path = "$root/guide.pdf",
+          parentPath = root,
+          displayName = "guide.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 1024L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val zipItem =
+        StorageItem(
+          path = "$root/bundle.zip",
+          parentPath = root,
+          displayName = "bundle.zip",
+          extension = "zip",
+          mimeType = "application/zip",
+          sizeBytes = 2048L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems = mutableMapOf(root to mutableListOf(pdfItem, zipItem)),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      viewModel.requestOpenFile(pdfItem)
+      assertTrue(viewModel.uiState.value.activeViewer is ActiveViewerState.PdfViewer)
+      assertEquals(pdfItem, viewModel.uiState.value.activeViewer?.primaryItem)
+
+      viewModel.closeViewer()
+      assertNull(viewModel.uiState.value.activeViewer)
+
+      viewModel.requestOpenFile(zipItem)
+      assertTrue(viewModel.uiState.value.activeViewer is ActiveViewerState.ZipViewer)
+      assertEquals(zipItem, viewModel.uiState.value.activeViewer?.primaryItem)
+    }
+
+  @Test
+  fun `zipArchiveHelper reads nested zip hierarchy and entry contents without extraction`() {
+    val tempZip = File.createTempFile("locus_zip_test_", ".zip")
+    try {
+      ZipOutputStream(FileOutputStream(tempZip), Charsets.UTF_8).use { zos ->
+        // Write a nested file WITHOUT explicit parent directory entries
+        zos.putNextEntry(ZipEntry("docs/notes/hello.txt"))
+        zos.write("Locus ZIP閲覧テスト".toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+
+        zos.putNextEntry(ZipEntry("root.json"))
+        zos.write("{\"ok\":true}".toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+
+      val index = ZipArchiveHelper.loadLocalIndex(tempZip)
+      assertEquals(2, index.totalFolderCount) // synthesized "docs" and "docs/notes"
+      assertEquals(2, index.totalFileCount)
+
+      val rootEntries = index.entriesByParent[""].orEmpty()
+      assertEquals(2, rootEntries.size)
+      assertTrue(rootEntries[0].isDirectory)
+      assertEquals("docs", rootEntries[0].name)
+      assertEquals("root.json", rootEntries[1].name)
+
+      val docsChildren = index.entriesByParent["docs"].orEmpty()
+      assertEquals(1, docsChildren.size)
+      assertEquals("notes", docsChildren[0].name)
+
+      val notesChildren = index.entriesByParent["docs/notes"].orEmpty()
+      assertEquals(1, notesChildren.size)
+      val helloEntry = notesChildren[0]
+      assertEquals("hello.txt", helloEntry.name)
+
+      val readResult =
+        ZipArchiveHelper.readLocalEntryBytes(
+          file = tempZip,
+          rawEntryName = helloEntry.rawEntryName,
+          charsetName = index.charsetName,
+          maxBytes = 64 * 1024,
+        )
+      assertNotNull(readResult)
+      assertFalse(readResult!!.second)
+      assertEquals("Locus ZIP閲覧テスト", String(readResult.first, Charsets.UTF_8))
+
+      assertEquals("a/b.txt", ZipArchiveHelper.normalizeZipPath("/../a/./b.txt"))
+      assertEquals("-50%", ZipArchiveHelper.formatCompressionRatio(1000L, 500L))
+    } finally {
+      tempZip.delete()
+    }
+  }
 }

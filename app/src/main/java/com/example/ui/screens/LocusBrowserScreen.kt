@@ -6,6 +6,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -62,7 +64,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
@@ -74,6 +79,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,12 +103,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.BreadcrumbNode
@@ -115,6 +123,9 @@ import com.example.data.StorageRoot
 import com.example.data.TrashedEntry
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
+import com.example.media.AudioPlaybackService
+import com.example.media.AudioPlaybackState
+import com.example.media.AudioPlaybackStateHolder
 import com.example.ui.ActiveViewerState
 import com.example.ui.LocusUiState
 import com.example.ui.MainTab
@@ -127,8 +138,10 @@ import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.StorageSelectorSheet
 import com.example.ui.viewers.AudioPlayerScreen
 import com.example.ui.viewers.ImageViewerScreen
+import com.example.ui.viewers.PdfViewerScreen
 import com.example.ui.viewers.TextViewerScreen
 import com.example.ui.viewers.VideoPlayerScreen
+import com.example.ui.viewers.ZipViewerScreen
 
 @Composable
 fun LocusBrowserScreen(
@@ -139,6 +152,9 @@ fun LocusBrowserScreen(
   onCloseSettings: () -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectViewMode: (FileViewMode) -> Unit,
+  onSelectImageCategoryViewMode: (FileViewMode) -> Unit = {},
+  onSelectVideoCategoryViewMode: (FileViewMode) -> Unit = {},
+  onSelectOtherCategoryViewMode: (FileViewMode) -> Unit = {},
   onToggleShowExtensions: (Boolean) -> Unit,
   onToggleShowSystemApps: (Boolean) -> Unit,
   onToggleVideoLoop: (Boolean) -> Unit = {},
@@ -209,149 +225,244 @@ fun LocusBrowserScreen(
   onSaveTextViewerContent: (String) -> Unit,
   onShowCopiedNotice: () -> Unit,
 ) {
-  if (uiState.isSettingsOpen) {
-    SettingsScreen(
-      settings = uiState.appSettings,
-      onSelectThemeMode = onSelectThemeMode,
-      onSelectViewMode = onSelectViewMode,
-      onToggleShowExtensions = onToggleShowExtensions,
-      onToggleShowSystemApps = onToggleShowSystemApps,
-      onToggleVideoLoop = onToggleVideoLoop,
-      onSelectVideoSeekSeconds = onSelectVideoSeekSeconds,
-      onSelectVideoQuality = onSelectVideoQuality,
-      onSelectVideoOrientationMode = onSelectVideoOrientationMode,
-      onBack = onCloseSettings,
-    )
-    return
-  }
-
   val activeViewer = uiState.activeViewer
+  var lastActiveViewer by remember { mutableStateOf(activeViewer) }
   if (activeViewer != null) {
-    when (activeViewer) {
-      is ActiveViewerState.ImageViewer -> {
-        ImageViewerScreen(
-          items = activeViewer.items,
-          initialIndex = activeViewer.initialIndex,
-          onBack = onCloseViewer,
-          onOpenExternal = onOpenWithExternal,
-          onViewDetails = onFileDetailsClick,
-          onShare = onShareItem,
-        )
-      }
-      is ActiveViewerState.VideoViewer -> {
-        VideoPlayerScreen(
-          item = activeViewer.primaryItem,
-          appSettings = uiState.appSettings,
-          onToggleLoopSetting = onToggleVideoLoop,
-          onBack = onCloseViewer,
-          onOpenExternal = onOpenWithExternal,
-          onViewDetails = onFileDetailsClick,
-          onShare = onShareItem,
-        )
-      }
-      is ActiveViewerState.AudioViewer -> {
-        AudioPlayerScreen(
-          item = activeViewer.primaryItem,
-          onBack = onCloseViewer,
-          onOpenExternal = onOpenWithExternal,
-          onViewDetails = onFileDetailsClick,
-          onShare = onShareItem,
-        )
-      }
-      is ActiveViewerState.TextViewer -> {
-        TextViewerScreen(
-          state = activeViewer,
-          onBack = onCloseViewer,
-          onOpenExternal = onOpenWithExternal,
-          onViewDetails = onFileDetailsClick,
-          onShare = onShareItem,
-          onChangeCharset = onChangeTextViewerCharset,
-          onSaveContent = onSaveTextViewerContent,
-          onShowCopiedNotice = onShowCopiedNotice,
-        )
-      }
-    }
-
-    val details = uiState.selectedFileDetails
-    if (details != null) {
-      FileDetailsBottomSheet(
-        details = details,
-        onDismiss = onDismissDetails,
-        onMoveClick = {
-          onCloseViewer()
-          onStartMove(details.item)
-        },
-      )
-    }
-    return
+    lastActiveViewer = activeViewer
   }
 
-  BackHandler(
-    enabled =
-      uiState.isSelectionMode ||
-        uiState.isTrashSelectionMode ||
-        (uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.canNavigateUp),
-  ) {
+  val screenKey =
     when {
-      uiState.isSelectionMode -> onClearSelection()
-      uiState.isTrashSelectionMode -> onClearTrashSelection()
-      else -> onNavigateUp()
+      uiState.isSettingsOpen -> "settings"
+      activeViewer != null -> "viewer:${activeViewer::class.simpleName}:${activeViewer.primaryItem.path}"
+      else -> "browser"
     }
-  }
 
-  val colors = MaterialTheme.colorScheme
-  val canCreateHere =
-    uiState.selectedTab == MainTab.MAIN_STORAGE &&
-      !uiState.isSelectionMode &&
-      (uiState.hasPermission || uiState.storageRoots.isNotEmpty()) &&
-      uiState.currentFolderNode != null
-
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = colors.background,
-    contentWindowInsets = WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-    floatingActionButton = {
-      if (canCreateHere) {
-        FloatingActionButton(
-          onClick = onOpenCreateDialog,
-          containerColor = colors.primary,
-          contentColor = colors.onPrimary,
-          shape = RoundedCornerShape(16.dp),
-          modifier = Modifier.testTag("create_new_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Add,
-            contentDescription = stringResource(R.string.cd_create_new),
-          )
-        }
-      }
-    },
-    bottomBar = {
+  AnimatedContent(
+    targetState = screenKey,
+    transitionSpec = {
+      val goingToBrowser = targetState == "browser" && initialState != "browser"
+      val leavingBrowser = initialState == "browser" && targetState != "browser"
       when {
-        uiState.isSelectionMode -> {
-          SelectionBatchBar(
-            onCopySelected = onCopySelectedItems,
-            onMoveSelected = onMoveSelectedItems,
-            onTrashSelected = onTrashSelectedItems,
-          )
+        leavingBrowser ->
+          (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))) togetherWith
+            (slideOutHorizontally(tween(220)) { -it / 6 } + fadeOut(tween(180)))
+        goingToBrowser ->
+          (slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(220))) togetherWith
+            (slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(180)))
+        else -> fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+      }
+    },
+    label = "TopScreenTransition",
+  ) { currentKey ->
+    val isCurrentScreen = currentKey == screenKey
+    if (currentKey == "settings") {
+      SettingsScreen(
+        settings = uiState.appSettings,
+        backHandlerEnabled = isCurrentScreen,
+        onSelectThemeMode = onSelectThemeMode,
+        onSelectViewMode = onSelectViewMode,
+        onSelectImageCategoryViewMode = onSelectImageCategoryViewMode,
+        onSelectVideoCategoryViewMode = onSelectVideoCategoryViewMode,
+        onSelectOtherCategoryViewMode = onSelectOtherCategoryViewMode,
+        onToggleShowExtensions = onToggleShowExtensions,
+        onToggleShowSystemApps = onToggleShowSystemApps,
+        onToggleVideoLoop = onToggleVideoLoop,
+        onSelectVideoSeekSeconds = onSelectVideoSeekSeconds,
+        onSelectVideoQuality = onSelectVideoQuality,
+        onSelectVideoOrientationMode = onSelectVideoOrientationMode,
+        onBack = onCloseSettings,
+      )
+      return@AnimatedContent
+    }
+
+    if (currentKey.startsWith("viewer:")) {
+      val slotViewer = if (isCurrentScreen && activeViewer != null) activeViewer else lastActiveViewer
+      if (slotViewer != null) {
+        when (slotViewer) {
+          is ActiveViewerState.ImageViewer -> {
+            ImageViewerScreen(
+              items = slotViewer.items,
+              initialIndex = slotViewer.initialIndex,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+            )
+          }
+          is ActiveViewerState.VideoViewer -> {
+            VideoPlayerScreen(
+              item = slotViewer.primaryItem,
+              appSettings = uiState.appSettings,
+              isActive = isCurrentScreen,
+              onToggleLoopSetting = onToggleVideoLoop,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+            )
+          }
+          is ActiveViewerState.AudioViewer -> {
+            AudioPlayerScreen(
+              item = slotViewer.primaryItem,
+              isActive = isCurrentScreen,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+            )
+          }
+          is ActiveViewerState.TextViewer -> {
+            TextViewerScreen(
+              state = slotViewer,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+              onChangeCharset = onChangeTextViewerCharset,
+              onSaveContent = onSaveTextViewerContent,
+              onShowCopiedNotice = onShowCopiedNotice,
+            )
+          }
+          is ActiveViewerState.PdfViewer -> {
+            PdfViewerScreen(
+              item = slotViewer.primaryItem,
+              isActive = isCurrentScreen,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+            )
+          }
+          is ActiveViewerState.ZipViewer -> {
+            ZipViewerScreen(
+              item = slotViewer.primaryItem,
+              isActive = isCurrentScreen,
+              onBack = onCloseViewer,
+              onOpenExternal = onOpenWithExternal,
+              onViewDetails = onFileDetailsClick,
+              onShare = onShareItem,
+              onShowCopiedNotice = onShowCopiedNotice,
+            )
+          }
         }
-        uiState.isTrashSelectionMode -> {
-          val selectedEntries = uiState.trashItems.filter { it.id in uiState.selectedTrashIds }
-          TrashSelectionBatchBar(
-            onRestoreSelected = { onRestoreTrash(selectedEntries) },
-            onDeleteSelected = { onRequestPermanentDelete(selectedEntries) },
-          )
-        }
-        else -> {
-          LocusBottomNavigationBar(
-            selectedTab = uiState.selectedTab,
-            onSelectTab = onSelectTab,
+
+        val details = uiState.selectedFileDetails
+        if (isCurrentScreen && details != null) {
+          FileDetailsBottomSheet(
+            details = details,
+            onDismiss = onDismissDetails,
+            onMoveClick = {
+              onCloseViewer()
+              onStartMove(details.item)
+            },
           )
         }
       }
-    },
-  ) { innerPadding ->
+      return@AnimatedContent
+    }
+
+    BackHandler(
+      enabled =
+        isCurrentScreen &&
+          (uiState.isSelectionMode ||
+            uiState.isTrashSelectionMode ||
+            (uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.canNavigateUp)),
+    ) {
+      when {
+        uiState.isSelectionMode -> onClearSelection()
+        uiState.isTrashSelectionMode -> onClearTrashSelection()
+        else -> onNavigateUp()
+      }
+    }
+
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val audioPlaybackState by AudioPlaybackStateHolder.state.collectAsStateWithLifecycle()
+    val canCreateHere =
+      uiState.selectedTab == MainTab.MAIN_STORAGE &&
+        !uiState.isSelectionMode &&
+        (uiState.hasPermission || uiState.storageRoots.isNotEmpty()) &&
+        uiState.currentFolderNode != null
+
+    Scaffold(
+      modifier = Modifier.fillMaxSize(),
+      containerColor = colors.background,
+      contentWindowInsets = WindowInsets.safeDrawing,
+      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+      floatingActionButton = {
+        AnimatedVisibility(
+          visible = canCreateHere,
+          enter = scaleIn(tween(180)) + fadeIn(tween(180)),
+          exit = scaleOut(tween(140)) + fadeOut(tween(140)),
+        ) {
+          FloatingActionButton(
+            onClick = onOpenCreateDialog,
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.testTag("create_new_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = stringResource(R.string.cd_create_new),
+            )
+          }
+        }
+      },
+      bottomBar = {
+        val barMode =
+          when {
+            uiState.isSelectionMode -> "selection"
+            uiState.isTrashSelectionMode -> "trash"
+            else -> "nav"
+          }
+        AnimatedContent(
+          targetState = barMode,
+          transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+          label = "BottomBarTransition",
+        ) { mode ->
+          when (mode) {
+            "selection" -> {
+              SelectionBatchBar(
+                onCopySelected = onCopySelectedItems,
+                onMoveSelected = onMoveSelectedItems,
+                onTrashSelected = onTrashSelectedItems,
+              )
+            }
+            "trash" -> {
+              val selectedEntries = uiState.trashItems.filter { it.id in uiState.selectedTrashIds }
+              TrashSelectionBatchBar(
+                onRestoreSelected = { onRestoreTrash(selectedEntries) },
+                onDeleteSelected = { onRequestPermanentDelete(selectedEntries) },
+              )
+            }
+            else -> {
+              Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                  visible = audioPlaybackState.activeItem != null,
+                  enter = fadeIn(tween(180)),
+                  exit = fadeOut(tween(150)),
+                ) {
+                  audioPlaybackState.activeItem?.let { activeAudio ->
+                    MiniAudioPlayerBar(
+                      state = audioPlaybackState,
+                      onOpenPlayer = { onFileClick(activeAudio) },
+                      onTogglePlayPause = { AudioPlaybackService.togglePlayPause(context) },
+                      onStop = { AudioPlaybackService.stopPlayback(context) },
+                    )
+                  }
+                }
+                LocusBottomNavigationBar(
+                  selectedTab = uiState.selectedTab,
+                  onSelectTab = onSelectTab,
+                )
+              }
+            }
+          }
+        }
+      },
+    ) { innerPadding ->
     Box(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
@@ -478,7 +589,8 @@ fun LocusBrowserScreen(
     }
   }
 
-  if (uiState.isStorageSelectorOpen) {
+  if (screenKey == "browser") {
+    if (uiState.isStorageSelectorOpen) {
     StorageSelectorSheet(
       storageRoots = uiState.storageRoots,
       activeRoot = uiState.activeRoot,
@@ -538,6 +650,8 @@ fun LocusBrowserScreen(
       onExecuteMove = onExecuteMove,
       onDismissConflict = onDismissConflictDialog,
     )
+  }
+  }
   }
 }
 
@@ -940,6 +1054,100 @@ private fun LocusBottomNavigationBar(
 }
 
 @Composable
+private fun MiniAudioPlayerBar(
+  state: AudioPlaybackState,
+  onOpenPlayer: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onStop: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val activeItem = state.activeItem ?: return
+
+  Surface(
+    color = colors.surfaceContainerHigh,
+    tonalElevation = 3.dp,
+    modifier =
+      Modifier.fillMaxWidth()
+        .clickable(onClick = onOpenPlayer)
+        .testTag("mini_audio_player_bar"),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier.size(40.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(colors.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.GraphicEq,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = state.title ?: activeItem.displayName,
+            style = typography.labelLarge,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          val statusText =
+            stringResource(
+              if (state.isPlaying) {
+                R.string.audio_mini_player_playing
+              } else {
+                R.string.audio_mini_player_paused
+              },
+            )
+          val subtitle = listOfNotNull(state.artist, statusText).joinToString(" • ")
+          Text(
+            text = subtitle,
+            style = typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        IconButton(
+          onClick = onTogglePlayPause,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("mini_audio_play_pause"),
+        ) {
+          Icon(
+            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription =
+              stringResource(if (state.isPlaying) R.string.viewer_pause else R.string.viewer_play),
+            tint = colors.onSurface,
+          )
+        }
+
+        IconButton(
+          onClick = onStop,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("mini_audio_stop"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.audio_mini_player_stop),
+            tint = colors.onSurfaceVariant,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun MainStorageContent(
   uiState: LocusUiState,
   onRequestAllFilesPermission: () -> Unit,
@@ -1002,110 +1210,124 @@ private fun MainStorageContent(
         },
         label = "FolderNavigationTransition",
       ) { _ ->
-        when {
-          uiState.isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-              CircularProgressIndicator(
-                color = colors.primary,
-                strokeWidth = 2.5.dp,
-              )
-            }
+        val contentState =
+          when {
+            uiState.isLoading -> "loading"
+            uiState.errorMessage != null -> "error"
+            uiState.filteredItems.isEmpty() -> "empty"
+            uiState.appSettings.viewMode == FileViewMode.GRID -> "grid"
+            else -> "list"
           }
-          uiState.errorMessage != null -> {
-            FolderErrorState(
-              message = uiState.errorMessage,
-              onRetry = onRetry,
-            )
-          }
-          uiState.filteredItems.isEmpty() -> {
-            EmptyListState(isSearchActive = uiState.searchQuery.isNotBlank())
-          }
-          uiState.appSettings.viewMode == FileViewMode.GRID -> {
-            LazyVerticalGrid(
-              columns = GridCells.Adaptive(minSize = 156.dp),
-              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.fillMaxSize().testTag("file_grid"),
-            ) {
-              items(uiState.filteredItems, key = { it.path }) { item ->
-                val isSelected = item.path in uiState.selectedItemPaths
-                FileGridCard(
-                  item = item,
-                  showExtension = uiState.appSettings.showExtensions,
-                  isSelectionMode = uiState.isSelectionMode,
-                  isSelected = isSelected,
-                  isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
-                  onClick = {
-                    when {
-                      uiState.isSelectionMode -> onToggleItemSelection(item)
-                      item.isDirectory -> onFolderClick(item)
-                      else -> onFileClick(item)
-                    }
-                  },
-                  onLongClick = {
-                    if (uiState.isSelectionMode) {
-                      onToggleItemSelection(item)
-                    } else {
-                      onEnterSelectionMode(item)
-                    }
-                  },
-                  onMoreClick = { onShowContextMenu(item) },
-                  onDismissContextMenu = onDismissContextMenu,
-                  onActionCopy = { onStartCopy(item) },
-                  onActionRename = { onOpenRename(item) },
-                  onActionMove = { onStartMove(item) },
-                  onActionMoveToTrash = { onMoveToTrash(item) },
-                  onActionOpenWith = { onOpenWithExternal(item) },
-                  onActionViewDetails = { onFileDetailsClick(item) },
-                  onActionShare = { onShareItem(item) },
-                  modifier = Modifier.animateItem(),
+        AnimatedContent(
+          targetState = contentState,
+          transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+          label = "FolderContentModeTransition",
+        ) { state ->
+          when (state) {
+            "loading" -> {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                  color = colors.primary,
+                  strokeWidth = 2.5.dp,
                 )
               }
             }
-          }
-          else -> {
-            LazyColumn(
-              modifier = Modifier.fillMaxSize().testTag("file_list"),
-              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
-            ) {
-              itemsIndexed(
-                items = uiState.filteredItems,
-                key = { _, item -> item.path },
-              ) { index, item ->
-                val isSelected = item.path in uiState.selectedItemPaths
-                FileListRow(
-                  item = item,
-                  showExtension = uiState.appSettings.showExtensions,
-                  isSelectionMode = uiState.isSelectionMode,
-                  isSelected = isSelected,
-                  isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
-                  onClick = {
-                    when {
-                      uiState.isSelectionMode -> onToggleItemSelection(item)
-                      item.isDirectory -> onFolderClick(item)
-                      else -> onFileClick(item)
-                    }
-                  },
-                  onLongClick = {
-                    if (uiState.isSelectionMode) {
-                      onToggleItemSelection(item)
-                    } else {
-                      onEnterSelectionMode(item)
-                    }
-                  },
-                  onMoreClick = { onShowContextMenu(item) },
-                  onDismissContextMenu = onDismissContextMenu,
-                  onActionCopy = { onStartCopy(item) },
-                  onActionRename = { onOpenRename(item) },
-                  onActionMove = { onStartMove(item) },
-                  onActionMoveToTrash = { onMoveToTrash(item) },
-                  onActionOpenWith = { onOpenWithExternal(item) },
-                  onActionViewDetails = { onFileDetailsClick(item) },
-                  onActionShare = { onShareItem(item) },
-                  showDivider = index < uiState.filteredItems.lastIndex,
-                  modifier = Modifier.animateItem(),
-                )
+            "error" -> {
+              FolderErrorState(
+                message = uiState.errorMessage.orEmpty(),
+                onRetry = onRetry,
+              )
+            }
+            "empty" -> {
+              EmptyListState(isSearchActive = uiState.searchQuery.isNotBlank())
+            }
+            "grid" -> {
+              LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 156.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().testTag("file_grid"),
+              ) {
+                items(uiState.filteredItems, key = { it.path }) { item ->
+                  val isSelected = item.path in uiState.selectedItemPaths
+                  FileGridCard(
+                    item = item,
+                    showExtension = uiState.appSettings.showExtensions,
+                    isSelectionMode = uiState.isSelectionMode,
+                    isSelected = isSelected,
+                    isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
+                    onClick = {
+                      when {
+                        uiState.isSelectionMode -> onToggleItemSelection(item)
+                        item.isDirectory -> onFolderClick(item)
+                        else -> onFileClick(item)
+                      }
+                    },
+                    onLongClick = {
+                      if (uiState.isSelectionMode) {
+                        onToggleItemSelection(item)
+                      } else {
+                        onEnterSelectionMode(item)
+                      }
+                    },
+                    onMoreClick = { onShowContextMenu(item) },
+                    onDismissContextMenu = onDismissContextMenu,
+                    onActionCopy = { onStartCopy(item) },
+                    onActionRename = { onOpenRename(item) },
+                    onActionMove = { onStartMove(item) },
+                    onActionMoveToTrash = { onMoveToTrash(item) },
+                    onActionOpenWith = { onOpenWithExternal(item) },
+                    onActionViewDetails = { onFileDetailsClick(item) },
+                    onActionShare = { onShareItem(item) },
+                    modifier = Modifier.animateItem(),
+                  )
+                }
+              }
+            }
+            else -> {
+              LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("file_list"),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
+              ) {
+                itemsIndexed(
+                  items = uiState.filteredItems,
+                  key = { _, item -> item.path },
+                ) { index, item ->
+                  val isSelected = item.path in uiState.selectedItemPaths
+                  FileListRow(
+                    item = item,
+                    showExtension = uiState.appSettings.showExtensions,
+                    isSelectionMode = uiState.isSelectionMode,
+                    isSelected = isSelected,
+                    isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
+                    onClick = {
+                      when {
+                        uiState.isSelectionMode -> onToggleItemSelection(item)
+                        item.isDirectory -> onFolderClick(item)
+                        else -> onFileClick(item)
+                      }
+                    },
+                    onLongClick = {
+                      if (uiState.isSelectionMode) {
+                        onToggleItemSelection(item)
+                      } else {
+                        onEnterSelectionMode(item)
+                      }
+                    },
+                    onMoreClick = { onShowContextMenu(item) },
+                    onDismissContextMenu = onDismissContextMenu,
+                    onActionCopy = { onStartCopy(item) },
+                    onActionRename = { onOpenRename(item) },
+                    onActionMove = { onStartMove(item) },
+                    onActionMoveToTrash = { onMoveToTrash(item) },
+                    onActionOpenWith = { onOpenWithExternal(item) },
+                    onActionViewDetails = { onFileDetailsClick(item) },
+                    onActionShare = { onShareItem(item) },
+                    showDivider = index < uiState.filteredItems.lastIndex,
+                    modifier = Modifier.animateItem(),
+                  )
+                }
               }
             }
           }

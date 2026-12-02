@@ -51,11 +51,53 @@ data class StorageItem(
   val safDocumentId: String? = null,
 )
 
+data class FileExtraMetadata(
+  val childFolderCount: Int? = null,
+  val childFileCount: Int? = null,
+  val durationMillis: Long? = null,
+  val widthPx: Int? = null,
+  val heightPx: Int? = null,
+  val bitrateBps: Long? = null,
+  val sampleRateHz: Int? = null,
+  val mediaTitle: String? = null,
+  val mediaArtist: String? = null,
+  val mediaAlbum: String? = null,
+  val cameraMakeModel: String? = null,
+  val exposureSummary: String? = null,
+  val pageCount: Int? = null,
+  val textEncoding: String? = null,
+  val lineCount: Int? = null,
+  val apkPackageName: String? = null,
+  val apkVersionName: String? = null,
+  val isReadable: Boolean? = null,
+  val isWritable: Boolean? = null,
+) {
+  val hasRichMetadata: Boolean
+    get() =
+      childFolderCount != null ||
+        childFileCount != null ||
+        durationMillis != null ||
+        (widthPx != null && heightPx != null) ||
+        bitrateBps != null ||
+        sampleRateHz != null ||
+        !mediaTitle.isNullOrBlank() ||
+        !mediaArtist.isNullOrBlank() ||
+        !mediaAlbum.isNullOrBlank() ||
+        !cameraMakeModel.isNullOrBlank() ||
+        !exposureSummary.isNullOrBlank() ||
+        pageCount != null ||
+        !textEncoding.isNullOrBlank() ||
+        lineCount != null ||
+        !apkPackageName.isNullOrBlank() ||
+        !apkVersionName.isNullOrBlank()
+}
+
 data class FileDetailsInfo(
   val item: StorageItem,
   val locationPath: String,
   val createdMillis: Long?,
   val lastModifiedMillis: Long?,
+  val extraMetadata: FileExtraMetadata = FileExtraMetadata(),
 )
 
 data class TrashedEntry(
@@ -115,6 +157,8 @@ enum class ViewerType {
   VIDEO,
   AUDIO,
   TEXT,
+  PDF,
+  ZIP,
 }
 
 enum class FileCategory {
@@ -181,6 +225,9 @@ enum class VideoOrientationMode {
 data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   val viewMode: FileViewMode = FileViewMode.LIST,
+  val imageCategoryViewMode: FileViewMode = FileViewMode.GRID,
+  val videoCategoryViewMode: FileViewMode = FileViewMode.GRID,
+  val otherCategoryViewMode: FileViewMode = FileViewMode.LIST,
   val showExtensions: Boolean = true,
   val showSystemApps: Boolean = false,
   val videoLoopEnabled: Boolean = false,
@@ -188,6 +235,13 @@ data class AppSettings(
   val videoQuality: VideoQualityPreset = VideoQualityPreset.AUTO,
   val videoOrientationMode: VideoOrientationMode = VideoOrientationMode.AUTO,
 ) {
+  fun viewModeForCategory(category: ManagementCategory): FileViewMode =
+    when (category) {
+      ManagementCategory.IMAGES -> imageCategoryViewMode
+      ManagementCategory.VIDEOS -> videoCategoryViewMode
+      else -> otherCategoryViewMode
+    }
+
   companion object {
     const val DEFAULT_VIDEO_SEEK_SECONDS = 5
     val VIDEO_SEEK_SECONDS_OPTIONS = listOf(3, 5, 10, 15, 30)
@@ -211,6 +265,10 @@ object FileFormatUtils {
         mime in setOf("image/png", "image/jpeg", "image/webp", "image/gif") -> ViewerType.IMAGE
       ext in VIDEO_VIEWER_EXTENSIONS || mime.startsWith("video/") -> ViewerType.VIDEO
       ext in AUDIO_VIEWER_EXTENSIONS || mime.startsWith("audio/") -> ViewerType.AUDIO
+      ext == "pdf" || mime == "application/pdf" -> ViewerType.PDF
+      ext == "zip" ||
+        ext == "cbz" ||
+        mime in setOf("application/zip", "application/x-zip-compressed") -> ViewerType.ZIP
       ext in TEXT_VIEWER_EXTENSIONS ||
         mime in
           setOf(
@@ -303,6 +361,43 @@ object FileFormatUtils {
     if (millis == null || millis <= 0L) return null
     val formatter = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
     return formatter.format(Date(millis))
+  }
+
+  fun formatDurationMillis(millis: Long?): String? {
+    if (millis == null || millis <= 0L) return null
+    val totalSeconds = millis / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+      String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+      String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+  }
+
+  fun formatResolution(widthPx: Int?, heightPx: Int?): String? {
+    if (widthPx == null || heightPx == null || widthPx <= 0 || heightPx <= 0) return null
+    return "$widthPx × $heightPx px"
+  }
+
+  fun formatBitrate(bps: Long?): String? {
+    if (bps == null || bps <= 0L) return null
+    return if (bps >= 1_000_000L) {
+      String.format(Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+    } else {
+      "${(bps / 1_000L).coerceAtLeast(1L)} kbps"
+    }
+  }
+
+  fun formatSampleRate(hz: Int?): String? {
+    if (hz == null || hz <= 0) return null
+    val khz = hz / 1000.0
+    return if (hz % 1000 == 0) {
+      "${hz / 1000} kHz"
+    } else {
+      String.format(Locale.US, "%.1f kHz", khz)
+    }
   }
 
   fun categorizeFile(isDirectory: Boolean, extension: String?, mimeType: String?): FileCategory {

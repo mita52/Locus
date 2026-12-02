@@ -1,5 +1,14 @@
 package com.example.ui.viewers
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,51 +58,89 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.example.R
 import com.example.data.FileFormatUtils
 import com.example.data.FileOpener
 import com.example.data.StorageItem
+import com.example.media.AudioPlaybackService
+import com.example.media.AudioPlaybackStateHolder
 import com.example.ui.theme.LocusMonoFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private data class AudioTrackTagInfo(
+  val title: String? = null,
+  val artist: String? = null,
+  val album: String? = null,
+  val artworkBytes: ByteArray? = null,
+)
 
 @Composable
 fun AudioPlayerScreen(
   item: StorageItem,
+  isActive: Boolean = true,
   onBack: () -> Unit,
   onOpenExternal: (StorageItem) -> Unit,
   onViewDetails: (StorageItem) -> Unit,
   onShare: (StorageItem) -> Unit,
 ) {
   val context = LocalContext.current
-  val lifecycleOwner = LocalLifecycleOwner.current
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
   var isPlaying by remember { mutableStateOf(false) }
-  var currentPositionMs by remember { mutableLongStateOf(0L) }
-  var durationMs by remember { mutableLongStateOf(0L) }
+  var currentPositionMs by remember(item.path) { mutableLongStateOf(0L) }
+  var durationMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
   var isScrubbing by remember { mutableStateOf(false) }
   var scrubPositionMs by remember { mutableLongStateOf(0L) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
+  var trackTags by remember(item.path) { mutableStateOf<AudioTrackTagInfo?>(null) }
+  var controller by remember { mutableStateOf<MediaController?>(null) }
+  var notificationAsked by rememberSaveable { mutableStateOf(false) }
 
-  val mediaUri = remember(item.path) { FileOpener.resolveInternalPlaybackUri(item) }
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.RequestPermission(),
+    ) {}
 
-  val exoPlayer = remember(item.path) {
-    ExoPlayer.Builder(context).build().apply {
-      setMediaItem(MediaItem.fromUri(mediaUri))
-      prepare()
-      playWhenReady = true
+  LaunchedEffect(Unit) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationAsked) {
+      notificationAsked = true
+      val granted =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
     }
   }
 
-  DisposableEffect(exoPlayer) {
+  val mediaUri = remember(item.path) { FileOpener.resolveInternalPlaybackUri(item) }
+
+  LaunchedEffect(item.path) {
+    trackTags = withContext(Dispatchers.IO) { extractAudioTrackTags(context, item, mediaUri) }
+  }
+
+  val controllerFuture =
+    remember(context.applicationContext) {
+      val sessionToken =
+        SessionToken(
+          context.applicationContext,
+          ComponentName(context.applicationContext, AudioPlaybackService::class.java),
+        )
+      MediaController.Builder(context.applicationContext, sessionToken).buildAsync()
+    }
+
+  DisposableEffect(controllerFuture) {
+    var attachedController: MediaController? = null
     val listener =
       object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
@@ -100,7 +148,8 @@ fun AudioPlayerScreen(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-          val dur = exoPlayer.duration
+          val mc = attachedController ?: return
+          val dur = mc.duration
           if (dur > 0L) durationMs = dur
         }
 
@@ -108,39 +157,117 @@ fun AudioPlayerScreen(
           errorMessage = error.localizedMessage ?: "音声を再生できませんでした"
         }
       }
-    exoPlayer.addListener(listener)
+
+    controllerFuture.addListener(
+      {
+        runCatching { controllerFuture.get() }
+          .onSuccess { mc ->
+            attachedController = mc
+            controller = mc
+            mc.addListener(listener)
+            isPlaying = mc.isPlaying
+            val pos = mc.currentPosition.coerceAtLeast(0L)
+            if (mc.currentMediaItem?.mediaId == item.path && mc.playbackState != Player.STATE_IDLE) {
+              currentPositionMs = pos
+              val dur = mc.duration
+              if (dur > 0L) durationMs = dur
+            }
+          }
+          .onFailure { err ->
+            errorMessage = err.localizedMessage ?: "再生サービスに接続できませんでした"
+          }
+      },
+      ContextCompat.getMainExecutor(context),
+    )
+
     onDispose {
-      exoPlayer.removeListener(listener)
-      exoPlayer.release()
+      attachedController?.removeListener(listener)
+      controller = null
+      MediaController.releaseFuture(controllerFuture)
     }
   }
 
-  DisposableEffect(lifecycleOwner, exoPlayer) {
-    val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_PAUSE) {
-        exoPlayer.pause()
-      }
+  // Load track into AudioPlaybackService when controller & tags are ready, without interrupting same active track.
+  LaunchedEffect(controller, trackTags, item.path) {
+    val mc = controller ?: return@LaunchedEffect
+    val tags = trackTags ?: return@LaunchedEffect
+
+    val alreadyLoaded =
+      mc.currentMediaItem?.mediaId == item.path && mc.playbackState != Player.STATE_IDLE
+    if (alreadyLoaded) {
+      isPlaying = mc.isPlaying
+      currentPositionMs = mc.currentPosition.coerceAtLeast(0L)
+      val dur = mc.duration
+      if (dur > 0L) durationMs = dur
+      AudioPlaybackStateHolder.setActiveTrack(
+        item = item,
+        title = tags.title ?: item.displayName,
+        artist = tags.artist,
+        album = tags.album,
+        isPlaying = mc.isPlaying,
+      )
+      return@LaunchedEffect
     }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+
+    val resolvedTitle = tags.title ?: item.displayName
+    val metadataBuilder =
+      MediaMetadata.Builder()
+        .setTitle(resolvedTitle)
+        .apply {
+          tags.artist?.let { setArtist(it) }
+          tags.album?.let { setAlbumTitle(it) }
+          tags.artworkBytes?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+        }
+    val mediaItem =
+      MediaItem.Builder()
+        .setMediaId(item.path)
+        .setUri(mediaUri)
+        .setMediaMetadata(metadataBuilder.build())
+        .build()
+
+    mc.setMediaItem(mediaItem)
+    mc.prepare()
+    mc.playWhenReady = true
+    mc.play()
+    AudioPlaybackStateHolder.setActiveTrack(
+      item = item,
+      title = resolvedTitle,
+      artist = tags.artist,
+      album = tags.album,
+      isPlaying = true,
+    )
   }
 
-  LaunchedEffect(exoPlayer, isPlaying, isScrubbing) {
+  LaunchedEffect(controller, isPlaying, isScrubbing) {
+    val mc = controller ?: return@LaunchedEffect
     while (true) {
       if (!isScrubbing) {
-        currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val dur = exoPlayer.duration
+        val pos = mc.currentPosition.coerceAtLeast(0L)
+        currentPositionMs = pos
+        val dur = mc.duration
         if (dur > 0L) durationMs = dur
       }
       delay(250L)
     }
   }
 
+  val handleBack = {
+    val mc = controller
+    if (mc == null || (!mc.isPlaying && !mc.playWhenReady)) {
+      AudioPlaybackService.stopPlayback(context)
+    }
+    onBack()
+  }
+
   ViewerScaffold(
     title = item.displayName,
     subtitle = FileFormatUtils.formatFileSize(item.sizeBytes),
-    onBack = onBack,
-    onOpenExternal = { onOpenExternal(item) },
+    backHandlerEnabled = isActive,
+    onBack = handleBack,
+    onOpenExternal = {
+      AudioPlaybackService.stopPlayback(context)
+      onOpenExternal(item)
+    },
     onViewDetails = { onViewDetails(item) },
     onShare = { onShare(item) },
   ) { modifier ->
@@ -160,7 +287,10 @@ fun AudioPlayerScreen(
             textAlign = TextAlign.Center,
           )
           Button(
-            onClick = { onOpenExternal(item) },
+            onClick = {
+              AudioPlaybackService.stopPlayback(context)
+              onOpenExternal(item)
+            },
             shape = RoundedCornerShape(12.dp),
           ) {
             Text(stringResource(R.string.viewer_unsupported_open_external))
@@ -195,13 +325,27 @@ fun AudioPlayerScreen(
             Spacer(modifier = Modifier.height(22.dp))
 
             Text(
-              text = item.displayName,
+              text = trackTags?.title ?: item.displayName,
               style = typography.titleMedium,
               color = colors.onSurface,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
               textAlign = TextAlign.Center,
             )
+
+            val subtitleMeta =
+              listOfNotNull(trackTags?.artist, trackTags?.album).joinToString(" • ")
+            if (subtitleMeta.isNotBlank()) {
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = subtitleMeta,
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+              )
+            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -216,7 +360,21 @@ fun AudioPlayerScreen(
               color = colors.onSurfaceVariant,
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+              color = colors.primaryContainer.copy(alpha = 0.65f),
+              shape = RoundedCornerShape(999.dp),
+            ) {
+              Text(
+                text = stringResource(R.string.audio_background_active),
+                style = typography.labelSmall,
+                color = colors.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
 
             val activePos = if (isScrubbing) scrubPositionMs else currentPositionMs
             val maxDur = durationMs.coerceAtLeast(1L)
@@ -228,10 +386,11 @@ fun AudioPlayerScreen(
                 scrubPositionMs = value.toLong()
               },
               onValueChangeFinished = {
-                exoPlayer.seekTo(scrubPositionMs)
+                controller?.seekTo(scrubPositionMs)
                 currentPositionMs = scrubPositionMs
                 isScrubbing = false
               },
+              enabled = controller != null,
               valueRange = 0f..maxDur.toFloat(),
               modifier = Modifier.fillMaxWidth().testTag("audio_seek_slider"),
             )
@@ -260,8 +419,10 @@ fun AudioPlayerScreen(
             ) {
               IconButton(
                 onClick = {
-                  exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                  val mc = controller ?: return@IconButton
+                  mc.seekTo((mc.currentPosition - 10_000L).coerceAtLeast(0L))
                 },
+                enabled = controller != null,
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("audio_replay_button"),
               ) {
                 Icon(
@@ -274,13 +435,15 @@ fun AudioPlayerScreen(
 
               FilledIconButton(
                 onClick = {
-                  if (exoPlayer.isPlaying) {
-                    exoPlayer.pause()
+                  val mc = controller ?: return@FilledIconButton
+                  if (mc.isPlaying) {
+                    mc.pause()
                   } else {
-                    if (exoPlayer.playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
-                    exoPlayer.play()
+                    if (mc.playbackState == Player.STATE_ENDED) mc.seekTo(0L)
+                    mc.play()
                   }
                 },
+                enabled = controller != null,
                 shape = CircleShape,
                 colors =
                   IconButtonDefaults.filledIconButtonColors(
@@ -299,10 +462,12 @@ fun AudioPlayerScreen(
 
               IconButton(
                 onClick = {
-                  val target = exoPlayer.currentPosition + 10_000L
+                  val mc = controller ?: return@IconButton
+                  val target = mc.currentPosition + 10_000L
                   val clamped = if (durationMs > 0L) target.coerceAtMost(durationMs) else target
-                  exoPlayer.seekTo(clamped)
+                  mc.seekTo(clamped)
                 },
+                enabled = controller != null,
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("audio_forward_button"),
               ) {
                 Icon(
@@ -317,5 +482,30 @@ fun AudioPlayerScreen(
         }
       }
     }
+  }
+}
+
+private fun extractAudioTrackTags(
+  context: Context,
+  item: StorageItem,
+  mediaUri: Uri,
+): AudioTrackTagInfo {
+  val retriever = MediaMetadataRetriever()
+  return try {
+    if (item.isSaf) {
+      retriever.setDataSource(context, mediaUri)
+    } else {
+      retriever.setDataSource(item.path)
+    }
+    AudioTrackTagInfo(
+      title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() },
+      artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() },
+      album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotEmpty() },
+      artworkBytes = retriever.embeddedPicture,
+    )
+  } catch (_: Exception) {
+    AudioTrackTagInfo()
+  } finally {
+    runCatching { retriever.release() }
   }
 }

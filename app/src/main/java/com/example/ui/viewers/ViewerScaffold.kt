@@ -41,6 +41,7 @@ fun ViewerScaffold(
   title: String,
   subtitle: String? = null,
   hideTopBar: Boolean = false,
+  backHandlerEnabled: Boolean = true,
   onBack: () -> Unit,
   onOpenExternal: () -> Unit,
   onViewDetails: () -> Unit,
@@ -48,7 +49,7 @@ fun ViewerScaffold(
   extraActions: @Composable RowScope.() -> Unit = {},
   content: @Composable (Modifier) -> Unit,
 ) {
-  BackHandler { onBack() }
+  BackHandler(enabled = backHandlerEnabled) { onBack() }
 
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography

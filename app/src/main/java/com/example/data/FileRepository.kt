@@ -211,21 +211,25 @@ class AllFilesRepository(private val context: Context) : FileRepository {
       runCatching {
         if (item.isSaf) {
           val createdMillis = safHelper.queryExifCreatedMillis(item.path, item.mimeType)
+          val extra = FileMetadataExtractor.extractForSaf(context, item, safHelper)
           FileDetailsInfo(
             item = item,
             locationPath = item.parentPath,
             createdMillis = createdMillis,
             lastModifiedMillis = item.lastModifiedMillis,
+            extraMetadata = extra,
           )
         } else {
           val file = File(item.path)
           val locationPath = file.parent ?: item.parentPath
           val createdMillis = queryCreatedTimestampIfAvailable(file, item.mimeType)
+          val extra = FileMetadataExtractor.extractForLocal(context, item, file)
           FileDetailsInfo(
             item = item,
             locationPath = locationPath,
             createdMillis = createdMillis,
             lastModifiedMillis = item.lastModifiedMillis,
+            extraMetadata = extra,
           )
         }
       }

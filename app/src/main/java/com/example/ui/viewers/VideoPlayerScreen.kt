@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +93,7 @@ import com.example.data.FileOpener
 import com.example.data.StorageItem
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
+import com.example.media.AudioPlaybackService
 import com.example.ui.theme.LocusMonoFamily
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -100,6 +102,7 @@ import kotlinx.coroutines.delay
 fun VideoPlayerScreen(
   item: StorageItem,
   appSettings: AppSettings = AppSettings(),
+  isActive: Boolean = true,
   onToggleLoopSetting: (Boolean) -> Unit = {},
   onBack: () -> Unit,
   onOpenExternal: (StorageItem) -> Unit,
@@ -115,26 +118,37 @@ fun VideoPlayerScreen(
   val seekStepSeconds =
     appSettings.videoSeekSeconds.takeIf { it > 0 } ?: AppSettings.DEFAULT_VIDEO_SEEK_SECONDS
 
-  var isFullscreen by remember { mutableStateOf(false) }
-  var manualOrientationOverride by remember { mutableStateOf<VideoOrientationMode?>(null) }
+  var isFullscreen by rememberSaveable(item.path) { mutableStateOf(false) }
+  var manualOrientationName by rememberSaveable(item.path) { mutableStateOf<String?>(null) }
+  val manualOrientationOverride =
+    manualOrientationName?.let { raw ->
+      runCatching { VideoOrientationMode.valueOf(raw) }.getOrNull()
+    }
+
   var showControls by remember { mutableStateOf(true) }
   var isPlaying by remember { mutableStateOf(false) }
+  var shouldResumeAfterRecreate by rememberSaveable(item.path) { mutableStateOf(false) }
   var isBuffering by remember { mutableStateOf(true) }
-  var currentPositionMs by remember { mutableLongStateOf(0L) }
-  var durationMs by remember { mutableLongStateOf(0L) }
+  var savedPositionMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
+  var currentPositionMs by remember(item.path) { mutableLongStateOf(savedPositionMs) }
+  var durationMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
   var isScrubbing by remember { mutableStateOf(false) }
   var scrubPositionMs by remember { mutableLongStateOf(0L) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
 
-  var playbackSpeed by remember(item.path) { mutableFloatStateOf(1.0f) }
+  var playbackSpeed by rememberSaveable(item.path) { mutableFloatStateOf(1.0f) }
   var speedMenuExpanded by remember { mutableStateOf(false) }
-  var isLoopEnabled by remember(item.path) { mutableStateOf(appSettings.videoLoopEnabled) }
+  var isLoopEnabled by rememberSaveable(item.path) { mutableStateOf(appSettings.videoLoopEnabled) }
 
   var containerWidthPx by remember { mutableFloatStateOf(0f) }
   var seekFeedbackVisible by remember { mutableStateOf(false) }
   var seekFeedbackIsBackward by remember { mutableStateOf(false) }
   var seekFeedbackSeconds by remember { mutableIntStateOf(0) }
   var seekFeedbackEventId by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(item.path) {
+    AudioPlaybackService.stopPlayback(context)
+  }
 
   LaunchedEffect(appSettings.videoLoopEnabled) {
     isLoopEnabled = appSettings.videoLoopEnabled
@@ -145,8 +159,11 @@ fun VideoPlayerScreen(
   val exoPlayer = remember(item.path) {
     ExoPlayer.Builder(context).build().apply {
       setMediaItem(MediaItem.fromUri(mediaUri))
+      if (savedPositionMs > 0L) {
+        seekTo(savedPositionMs)
+      }
+      playWhenReady = shouldResumeAfterRecreate
       prepare()
-      playWhenReady = true
     }
   }
 
@@ -159,6 +176,7 @@ fun VideoPlayerScreen(
       )
     exoPlayer.seekTo(targetMs)
     currentPositionMs = targetMs
+    savedPositionMs = targetMs
     if (showOverlay) {
       val backward = deltaSeconds < 0
       val absSeconds = kotlin.math.abs(deltaSeconds)
@@ -194,11 +212,22 @@ fun VideoPlayerScreen(
     applyVideoQualityPreset(exoPlayer, appSettings.videoQuality)
   }
 
+  LaunchedEffect(exoPlayer, isActive) {
+    if (!isActive) {
+      savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+      exoPlayer.pause()
+    }
+  }
+
   DisposableEffect(exoPlayer) {
     val listener =
       object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
           isPlaying = playing
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+          shouldResumeAfterRecreate = playWhenReady
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -214,6 +243,7 @@ fun VideoPlayerScreen(
       }
     exoPlayer.addListener(listener)
     onDispose {
+      savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
       exoPlayer.removeListener(listener)
       exoPlayer.release()
     }
@@ -222,6 +252,7 @@ fun VideoPlayerScreen(
   DisposableEffect(lifecycleOwner, exoPlayer) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_PAUSE) {
+        savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         exoPlayer.pause()
       }
     }
@@ -238,30 +269,44 @@ fun VideoPlayerScreen(
         else -> VideoOrientationMode.AUTO
       }
 
-  // Handle fullscreen immersive mode and screen orientation cleanly
-  DisposableEffect(isFullscreen, effectiveOrientation) {
-    val activity = context as? Activity
-    val window = activity?.window
-    if (activity != null && window != null) {
-      val controller = WindowCompat.getInsetsController(window, window.decorView)
-      if (isFullscreen) {
-        controller.systemBarsBehavior =
-          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-      } else {
-        controller.show(WindowInsetsCompat.Type.systemBars())
-      }
-      activity.requestedOrientation =
-        when (effectiveOrientation) {
-          VideoOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-          VideoOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-          VideoOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
+  // Apply system bars & requested orientation without flickering back to UNSPECIFIED on toggles
+  LaunchedEffect(isActive, isFullscreen, effectiveOrientation) {
+    val activity = context as? Activity ?: return@LaunchedEffect
+    val window = activity.window ?: return@LaunchedEffect
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (!isActive) {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      return@LaunchedEffect
     }
+    if (isFullscreen) {
+      controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    val desiredOrientation =
+      when (effectiveOrientation) {
+        VideoOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        VideoOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        VideoOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      }
+    if (activity.requestedOrientation != desiredOrientation) {
+      activity.requestedOrientation = desiredOrientation
+    }
+  }
+
+  // Restore orientation and system bars only when truly leaving VideoPlayerScreen
+  DisposableEffect(Unit) {
+    val activity = context as? Activity
     onDispose {
-      if (activity != null && window != null) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.show(WindowInsetsCompat.Type.systemBars())
+      if (activity != null) {
+        val window = activity.window
+        if (window != null) {
+          WindowCompat.getInsetsController(window, window.decorView)
+            .show(WindowInsetsCompat.Type.systemBars())
+        }
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
       }
     }
@@ -270,7 +315,9 @@ fun VideoPlayerScreen(
   LaunchedEffect(exoPlayer, isPlaying, isScrubbing) {
     while (true) {
       if (!isScrubbing) {
-        currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        currentPositionMs = pos
+        savedPositionMs = pos
         val dur = exoPlayer.duration
         if (dur > 0L) durationMs = dur
       }
@@ -282,6 +329,7 @@ fun VideoPlayerScreen(
     title = item.displayName,
     subtitle = FileFormatUtils.formatFileSize(item.sizeBytes),
     hideTopBar = isFullscreen,
+    backHandlerEnabled = isActive,
     onBack = {
       if (isFullscreen) isFullscreen = false else onBack()
     },
@@ -373,7 +421,7 @@ fun VideoPlayerScreen(
 
         // Center Play / Pause button
         AnimatedVisibility(
-          visible = showControls,
+          visible = showControls && !isBuffering,
           enter = fadeIn(),
           exit = fadeOut(),
           modifier = Modifier.align(Alignment.Center),
@@ -386,8 +434,10 @@ fun VideoPlayerScreen(
             IconButton(
               onClick = {
                 if (exoPlayer.isPlaying) {
+                  shouldResumeAfterRecreate = false
                   exoPlayer.pause()
                 } else {
+                  shouldResumeAfterRecreate = true
                   if (exoPlayer.playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
                   exoPlayer.play()
                 }
@@ -593,11 +643,11 @@ fun VideoPlayerScreen(
                           effectiveOrientation == VideoOrientationMode.LANDSCAPE ||
                             (effectiveOrientation == VideoOrientationMode.AUTO &&
                               configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-                        manualOrientationOverride =
+                        manualOrientationName =
                           if (isCurrentlyLandscape) {
-                            VideoOrientationMode.PORTRAIT
+                            VideoOrientationMode.PORTRAIT.name
                           } else {
-                            VideoOrientationMode.LANDSCAPE
+                            VideoOrientationMode.LANDSCAPE.name
                           }
                       },
                       modifier =

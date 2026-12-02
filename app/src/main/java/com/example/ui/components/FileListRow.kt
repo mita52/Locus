@@ -53,8 +53,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FileFormatUtils
 import com.example.data.StorageItem
@@ -245,91 +247,110 @@ fun FileGridCard(
         )
         .testTag("file_grid_${item.displayName}"),
     shape = RoundedCornerShape(16.dp),
-    color = if (isSelected) colors.primaryContainer.copy(alpha = 0.35f) else colors.surfaceContainerLow,
+    color = if (isSelected) colors.primaryContainer.copy(alpha = 0.35f) else colors.surfaceContainer,
+    tonalElevation = if (isSelected) 2.dp else 1.dp,
     border =
       if (isSelected) {
         BorderStroke(1.5.dp, colors.primary)
       } else {
-        BorderStroke(0.5.dp, colors.outlineVariant)
+        BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.8f))
       },
   ) {
     Column(modifier = Modifier.padding(10.dp)) {
       StorageItemGridPreview(
         item = item,
-        height = 96.dp,
-        overlayTopEnd = {
+        height = 120.dp,
+        isSelected = isSelected,
+        overlayTopEnd =
           if (isSelectionMode) {
-            Box(
-              modifier =
-                Modifier.clip(CircleShape)
-                  .background(colors.surface.copy(alpha = 0.88f))
-                  .padding(3.dp),
-            ) {
-              SelectionIndicator(isSelected = isSelected)
+            {
+              Box(
+                modifier =
+                  Modifier.clip(CircleShape)
+                    .background(colors.surface.copy(alpha = 0.92f))
+                    .padding(3.dp),
+              ) {
+                SelectionIndicator(isSelected = isSelected)
+              }
             }
           } else {
-            Box(
-              modifier =
-                Modifier.clip(CircleShape)
-                  .background(colors.surface.copy(alpha = 0.82f)),
-            ) {
-              FileOverflowMenuButton(
-                item = item,
-                expanded = isContextMenuExpanded,
-                onOpenMenu = onMoreClick,
-                onDismiss = onDismissContextMenu,
-                onActionCopy = onActionCopy,
-                onActionRename = onActionRename,
-                onActionMove = onActionMove,
-                onActionMoveToTrash = onActionMoveToTrash,
-                onActionOpenWith = onActionOpenWith,
-                onActionViewDetails = onActionViewDetails,
-                onActionShare = onActionShare,
-              )
-            }
-          }
-        },
+            null
+          },
       )
 
       Spacer(modifier = Modifier.height(10.dp))
 
       Text(
         text = shownName,
-        style = typography.titleSmall,
+        style =
+          typography.titleSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 19.sp,
+          ),
         color = colors.onSurface,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         minLines = 2,
       )
 
-      Spacer(modifier = Modifier.height(6.dp))
+      Spacer(modifier = Modifier.height(4.dp))
 
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        if (item.isDirectory) {
-          Text(
-            text = stringResource(R.string.folder_label),
-            style = typography.labelSmall,
-            color = colors.primary,
-          )
-        } else {
-          if (showExtension && !item.extension.isNullOrBlank()) {
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (item.isDirectory) {
             Text(
-              text = item.extension.uppercase(),
-              style = typography.labelSmall,
-              color = colors.onSecondaryContainer,
+              text = stringResource(R.string.folder_label),
+              style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+              color = colors.primary,
               modifier =
-                Modifier.clip(RoundedCornerShape(5.dp))
-                  .background(colors.secondaryContainer)
-                  .padding(horizontal = 5.dp, vertical = 1.dp),
+                Modifier.clip(RoundedCornerShape(6.dp))
+                  .background(colors.primaryContainer.copy(alpha = 0.7f))
+                  .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          } else {
+            if (showExtension && !item.extension.isNullOrBlank()) {
+              Text(
+                text = item.extension.uppercase(),
+                style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSecondaryContainer,
+                maxLines = 1,
+                modifier =
+                  Modifier.clip(RoundedCornerShape(5.dp))
+                    .background(colors.secondaryContainer)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+            Text(
+              text = FileFormatUtils.formatFileSize(item.sizeBytes),
+              style = typography.labelSmall,
+              color = colors.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
-          Text(
-            text = FileFormatUtils.formatFileSize(item.sizeBytes),
-            style = typography.labelSmall,
-            color = colors.onSurfaceVariant,
+        }
+
+        if (!isSelectionMode) {
+          FileOverflowMenuButton(
+            item = item,
+            expanded = isContextMenuExpanded,
+            onOpenMenu = onMoreClick,
+            onDismiss = onDismissContextMenu,
+            onActionCopy = onActionCopy,
+            onActionRename = onActionRename,
+            onActionMove = onActionMove,
+            onActionMoveToTrash = onActionMoveToTrash,
+            onActionOpenWith = onActionOpenWith,
+            onActionViewDetails = onActionViewDetails,
+            onActionShare = onActionShare,
           )
         }
       }

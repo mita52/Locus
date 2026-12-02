@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -86,12 +87,28 @@ fun StorageItemBadge(
 fun StorageItemGridPreview(
   item: StorageItem,
   modifier: Modifier = Modifier,
-  height: Dp = 96.dp,
+  height: Dp = 120.dp,
+  isSelected: Boolean = false,
   overlayTopEnd: (@Composable () -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
   val category = FileFormatUtils.categorizeFile(item.isDirectory, item.extension, item.mimeType)
-  val thumbnail = rememberItemThumbnail(item = item, requestedDp = 128.dp)
+  val thumbnail = rememberItemThumbnail(item = item, requestedDp = 160.dp)
+  val (icon, badgeBgColor, tintColor) = resolveBadgeVisuals(category)
+
+  val containerBg =
+    when {
+      item.isDirectory -> colors.primaryContainer.copy(alpha = 0.62f)
+      thumbnail != null -> colors.surfaceContainerHighest
+      else -> colors.surfaceContainerHigh
+    }
+  val containerBorder =
+    when {
+      isSelected -> colors.primary.copy(alpha = 0.7f)
+      item.isDirectory -> colors.primary.copy(alpha = 0.25f)
+      else -> colors.outlineVariant.copy(alpha = 0.7f)
+    }
 
   Box(
     modifier =
@@ -99,14 +116,8 @@ fun StorageItemGridPreview(
         .fillMaxWidth()
         .height(height)
         .clip(RoundedCornerShape(12.dp))
-        .background(
-          if (item.isDirectory) {
-            colors.primaryContainer.copy(alpha = 0.55f)
-          } else {
-            colors.surfaceContainerHigh
-          },
-        )
-        .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+        .background(containerBg)
+        .border(0.75.dp, containerBorder, RoundedCornerShape(12.dp)),
     contentAlignment = Alignment.Center,
   ) {
     if (thumbnail != null) {
@@ -116,23 +127,50 @@ fun StorageItemGridPreview(
         category = category,
         modifier = Modifier.fillMaxSize(),
         cornerRadius = 12.dp,
-        playBadgeSize = 32.dp,
+        playBadgeSize = 36.dp,
         showPdfPill = true,
       )
     } else {
-      val (icon, _, tintColor) = resolveBadgeVisuals(category)
-      Icon(
-        imageVector = icon,
-        contentDescription =
-          stringResource(if (item.isDirectory) R.string.cd_folder_icon else R.string.cd_file_icon),
-        tint = tintColor,
-        modifier = Modifier.size(34.dp),
-      )
+      Box(
+        modifier =
+          Modifier.size(56.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+              if (item.isDirectory) {
+                colors.primary.copy(alpha = 0.14f)
+              } else {
+                badgeBgColor.copy(alpha = 0.9f)
+              },
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription =
+            stringResource(if (item.isDirectory) R.string.cd_folder_icon else R.string.cd_file_icon),
+          tint = tintColor,
+          modifier = Modifier.size(32.dp),
+        )
+      }
+
+      if (!item.isDirectory && !item.extension.isNullOrBlank()) {
+        Text(
+          text = item.extension.uppercase(Locale.ROOT),
+          style = typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = colors.onSecondaryContainer,
+          modifier =
+            Modifier.align(Alignment.BottomStart)
+              .padding(6.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(colors.secondaryContainer.copy(alpha = 0.92f))
+              .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
     }
 
     if (overlayTopEnd != null) {
       Box(
-        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
       ) {
         overlayTopEnd()
       }
@@ -256,12 +294,25 @@ private fun ThumbnailBox(
       modifier = Modifier.fillMaxSize(),
     )
 
+    if (category == FileCategory.VIDEO || (isPdf && showPdfPill)) {
+      Box(
+        modifier =
+          Modifier.fillMaxSize()
+            .background(
+              Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f)),
+              ),
+            ),
+      )
+    }
+
     if (category == FileCategory.VIDEO) {
       Box(
         modifier =
           Modifier.size(playBadgeSize)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.58f)),
+            .background(Color.Black.copy(alpha = 0.65f))
+            .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
@@ -275,17 +326,17 @@ private fun ThumbnailBox(
       Box(
         modifier =
           Modifier.align(Alignment.BottomEnd)
-            .padding(3.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFFD32F2F).copy(alpha = 0.9f))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(5.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0xFFD32F2F).copy(alpha = 0.94f))
+            .padding(horizontal = 5.dp, vertical = 2.dp),
       ) {
         Text(
           text = "PDF",
           color = Color.White,
-          fontSize = 8.sp,
+          fontSize = 9.sp,
           fontWeight = FontWeight.Bold,
-          lineHeight = 9.sp,
+          lineHeight = 10.sp,
         )
       }
     }

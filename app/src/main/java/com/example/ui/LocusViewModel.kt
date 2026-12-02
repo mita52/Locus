@@ -71,6 +71,14 @@ sealed interface ActiveViewerState {
     val errorMessage: String? = null,
     val isSaving: Boolean = false,
   ) : ActiveViewerState
+
+  data class PdfViewer(
+    override val primaryItem: StorageItem,
+  ) : ActiveViewerState
+
+  data class ZipViewer(
+    override val primaryItem: StorageItem,
+  ) : ActiveViewerState
 }
 
 data class MoveConflictState(
@@ -278,6 +286,18 @@ class LocusViewModel(
 
   fun updateViewMode(mode: FileViewMode) {
     viewModelScope.launch { settingsRepository.setViewMode(mode) }
+  }
+
+  fun updateImageCategoryViewMode(mode: FileViewMode) {
+    viewModelScope.launch { settingsRepository.setImageCategoryViewMode(mode) }
+  }
+
+  fun updateVideoCategoryViewMode(mode: FileViewMode) {
+    viewModelScope.launch { settingsRepository.setVideoCategoryViewMode(mode) }
+  }
+
+  fun updateOtherCategoryViewMode(mode: FileViewMode) {
+    viewModelScope.launch { settingsRepository.setOtherCategoryViewMode(mode) }
   }
 
   fun updateShowExtensions(show: Boolean) {
@@ -664,6 +684,12 @@ class LocusViewModel(
       }
       ViewerType.TEXT -> {
         openTextViewer(item)
+      }
+      ViewerType.PDF -> {
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.PdfViewer(item)) }
+      }
+      ViewerType.ZIP -> {
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.ZipViewer(item)) }
       }
     }
   }
