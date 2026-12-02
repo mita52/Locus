@@ -165,12 +165,35 @@ enum class FileViewMode {
   GRID,
 }
 
+enum class VideoQualityPreset {
+  AUTO,
+  HIGH_1080P,
+  STANDARD_720P,
+  LOW_480P,
+}
+
+enum class VideoOrientationMode {
+  AUTO,
+  PORTRAIT,
+  LANDSCAPE,
+}
+
 data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   val viewMode: FileViewMode = FileViewMode.LIST,
   val showExtensions: Boolean = true,
   val showSystemApps: Boolean = false,
-)
+  val videoLoopEnabled: Boolean = false,
+  val videoSeekSeconds: Int = DEFAULT_VIDEO_SEEK_SECONDS,
+  val videoQuality: VideoQualityPreset = VideoQualityPreset.AUTO,
+  val videoOrientationMode: VideoOrientationMode = VideoOrientationMode.AUTO,
+) {
+  companion object {
+    const val DEFAULT_VIDEO_SEEK_SECONDS = 5
+    val VIDEO_SEEK_SECONDS_OPTIONS = listOf(3, 5, 10, 15, 30)
+    val VIDEO_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+  }
+}
 
 object FileFormatUtils {
 

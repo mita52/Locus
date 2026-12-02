@@ -113,6 +113,8 @@ import com.example.data.MoveConflictResolution
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
 import com.example.data.TrashedEntry
+import com.example.data.VideoOrientationMode
+import com.example.data.VideoQualityPreset
 import com.example.ui.ActiveViewerState
 import com.example.ui.LocusUiState
 import com.example.ui.MainTab
@@ -139,6 +141,10 @@ fun LocusBrowserScreen(
   onSelectViewMode: (FileViewMode) -> Unit,
   onToggleShowExtensions: (Boolean) -> Unit,
   onToggleShowSystemApps: (Boolean) -> Unit,
+  onToggleVideoLoop: (Boolean) -> Unit = {},
+  onSelectVideoSeekSeconds: (Int) -> Unit = {},
+  onSelectVideoQuality: (VideoQualityPreset) -> Unit = {},
+  onSelectVideoOrientationMode: (VideoOrientationMode) -> Unit = {},
   onRequestAllFilesPermission: () -> Unit,
   onOpenStorageSelector: () -> Unit,
   onCloseStorageSelector: () -> Unit,
@@ -210,6 +216,10 @@ fun LocusBrowserScreen(
       onSelectViewMode = onSelectViewMode,
       onToggleShowExtensions = onToggleShowExtensions,
       onToggleShowSystemApps = onToggleShowSystemApps,
+      onToggleVideoLoop = onToggleVideoLoop,
+      onSelectVideoSeekSeconds = onSelectVideoSeekSeconds,
+      onSelectVideoQuality = onSelectVideoQuality,
+      onSelectVideoOrientationMode = onSelectVideoOrientationMode,
       onBack = onCloseSettings,
     )
     return
@@ -231,6 +241,8 @@ fun LocusBrowserScreen(
       is ActiveViewerState.VideoViewer -> {
         VideoPlayerScreen(
           item = activeViewer.primaryItem,
+          appSettings = uiState.appSettings,
+          onToggleLoopSetting = onToggleVideoLoop,
           onBack = onCloseViewer,
           onOpenExternal = onOpenWithExternal,
           onViewDetails = onFileDetailsClick,

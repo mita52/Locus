@@ -23,6 +23,8 @@ import com.example.data.TextEncodingUtils
 import com.example.data.TransferMode
 import com.example.data.TrashedEntry
 import com.example.data.UnmountedExternalVolume
+import com.example.data.VideoOrientationMode
+import com.example.data.VideoQualityPreset
 import com.example.data.ViewerType
 import java.io.File
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -284,6 +286,22 @@ class LocusViewModel(
 
   fun updateShowSystemApps(show: Boolean) {
     viewModelScope.launch { settingsRepository.setShowSystemApps(show) }
+  }
+
+  fun updateVideoLoopEnabled(enabled: Boolean) {
+    viewModelScope.launch { settingsRepository.setVideoLoopEnabled(enabled) }
+  }
+
+  fun updateVideoSeekSeconds(seconds: Int) {
+    viewModelScope.launch { settingsRepository.setVideoSeekSeconds(seconds) }
+  }
+
+  fun updateVideoQuality(quality: VideoQualityPreset) {
+    viewModelScope.launch { settingsRepository.setVideoQuality(quality) }
+  }
+
+  fun updateVideoOrientationMode(mode: VideoOrientationMode) {
+    viewModelScope.launch { settingsRepository.setVideoOrientationMode(mode) }
   }
 
   // --- Permissions & External Storage Roots ---

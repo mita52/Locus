@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -19,8 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ViewList
@@ -37,8 +48,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -47,6 +63,8 @@ import com.example.R
 import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.FileViewMode
+import com.example.data.VideoOrientationMode
+import com.example.data.VideoQualityPreset
 
 @Composable
 fun SettingsScreen(
@@ -55,12 +73,36 @@ fun SettingsScreen(
   onSelectViewMode: (FileViewMode) -> Unit,
   onToggleShowExtensions: (Boolean) -> Unit,
   onToggleShowSystemApps: (Boolean) -> Unit,
+  onToggleVideoLoop: (Boolean) -> Unit = {},
+  onSelectVideoSeekSeconds: (Int) -> Unit = {},
+  onSelectVideoQuality: (VideoQualityPreset) -> Unit = {},
+  onSelectVideoOrientationMode: (VideoOrientationMode) -> Unit = {},
   onBack: () -> Unit,
 ) {
-  BackHandler { onBack() }
+  var showAboutApp by rememberSaveable { mutableStateOf(false) }
 
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
+  AnimatedContent(
+    targetState = showAboutApp,
+    transitionSpec = {
+      if (targetState) {
+        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))) togetherWith
+          (slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180)))
+      } else {
+        (slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(220))) togetherWith
+          (slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180)))
+      }
+    },
+    label = "settings_about_transition",
+  ) { isAboutVisible ->
+    if (isAboutVisible) {
+      AboutAppScreen(onBack = { showAboutApp = false })
+      return@AnimatedContent
+    }
+
+    BackHandler { onBack() }
+
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
 
   Scaffold(
     modifier = Modifier.fillMaxSize(),
@@ -275,7 +317,7 @@ fun SettingsScreen(
           Spacer(modifier = Modifier.height(24.dp))
 
           Text(
-            text = stringResource(R.string.settings_section_about),
+            text = stringResource(R.string.settings_section_video),
             style = typography.labelMedium,
             color = colors.primary,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -286,25 +328,236 @@ fun SettingsScreen(
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-              AboutInfoRow(
-                label = stringResource(R.string.settings_app_name_label),
-                value = stringResource(R.string.app_name),
-              )
+            Column(modifier = Modifier.padding(16.dp)) {
+              // Loop playback toggle
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                  Text(
+                    text = stringResource(R.string.settings_video_loop_label),
+                    style = typography.titleSmall,
+                    color = colors.onSurface,
+                  )
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Text(
+                    text = stringResource(R.string.settings_video_loop_desc),
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.videoLoopEnabled,
+                  onCheckedChange = onToggleVideoLoop,
+                  modifier = Modifier.testTag("video_loop_switch"),
+                )
+              }
+
+              Spacer(modifier = Modifier.height(18.dp))
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-              AboutInfoRow(
-                label = stringResource(R.string.settings_version_label),
-                value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // Rewind / Forward step seconds
+              Text(
+                text = stringResource(R.string.settings_video_seek_seconds_label),
+                style = typography.titleSmall,
+                color = colors.onSurface,
               )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.settings_video_seek_seconds_desc),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                AppSettings.VIDEO_SEEK_SECONDS_OPTIONS.forEachIndexed { index, sec ->
+                  SegmentedButton(
+                    selected = settings.videoSeekSeconds == sec,
+                    onClick = { onSelectVideoSeekSeconds(sec) },
+                    shape =
+                      SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = AppSettings.VIDEO_SEEK_SECONDS_OPTIONS.size,
+                      ),
+                    icon = {},
+                    modifier = Modifier.testTag("video_seek_option_$sec"),
+                  ) {
+                    Text(
+                      text = stringResource(R.string.settings_video_seek_seconds_option_format, sec),
+                      style = typography.labelMedium,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+
+              Spacer(modifier = Modifier.height(18.dp))
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-              AboutInfoRow(
-                label = stringResource(R.string.settings_storage_mode_label),
-                value = stringResource(R.string.settings_storage_mode_value),
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // Playback quality preset
+              Text(
+                text = stringResource(R.string.settings_video_quality_label),
+                style = typography.titleSmall,
+                color = colors.onSurface,
               )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.settings_video_quality_desc),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              val qualityOptions =
+                listOf(
+                  VideoQualityPreset.AUTO to stringResource(R.string.settings_video_quality_auto),
+                  VideoQualityPreset.HIGH_1080P to stringResource(R.string.settings_video_quality_1080p),
+                  VideoQualityPreset.STANDARD_720P to stringResource(R.string.settings_video_quality_720p),
+                  VideoQualityPreset.LOW_480P to stringResource(R.string.settings_video_quality_480p),
+                )
+              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                qualityOptions.forEachIndexed { index, (preset, label) ->
+                  SegmentedButton(
+                    selected = settings.videoQuality == preset,
+                    onClick = { onSelectVideoQuality(preset) },
+                    shape =
+                      SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = qualityOptions.size,
+                      ),
+                    icon = {},
+                    modifier = Modifier.testTag("video_quality_option_${preset.name}"),
+                  ) {
+                    Text(label, style = typography.labelMedium, maxLines = 1)
+                  }
+                }
+              }
+
+              Spacer(modifier = Modifier.height(18.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // Screen orientation preference
+              Text(
+                text = stringResource(R.string.settings_video_orientation_label),
+                style = typography.titleSmall,
+                color = colors.onSurface,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.settings_video_orientation_desc),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              val orientationOptions =
+                listOf(
+                  VideoOrientationMode.AUTO to stringResource(R.string.settings_video_orientation_auto),
+                  VideoOrientationMode.PORTRAIT to stringResource(R.string.settings_video_orientation_portrait),
+                  VideoOrientationMode.LANDSCAPE to stringResource(R.string.settings_video_orientation_landscape),
+                )
+              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                orientationOptions.forEachIndexed { index, (mode, label) ->
+                  SegmentedButton(
+                    selected = settings.videoOrientationMode == mode,
+                    onClick = { onSelectVideoOrientationMode(mode) },
+                    shape =
+                      SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = orientationOptions.size,
+                      ),
+                    icon = {},
+                    modifier = Modifier.testTag("video_orientation_option_${mode.name}"),
+                  ) {
+                    Text(label, style = typography.bodySmall, maxLines = 1)
+                  }
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(24.dp))
+
+          Text(
+            text = stringResource(R.string.settings_section_about),
+            style = typography.labelMedium,
+            color = colors.primary,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+          )
+
+          Surface(
+            color = colors.surfaceContainerLow,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)),
+          ) {
+            Column(modifier = Modifier.padding(top = 6.dp)) {
+              Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                AboutInfoRow(
+                  label = stringResource(R.string.settings_app_name_label),
+                  value = stringResource(R.string.app_name),
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+                AboutInfoRow(
+                  label = stringResource(R.string.settings_version_label),
+                  value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+                AboutInfoRow(
+                  label = stringResource(R.string.settings_storage_mode_label),
+                  value = stringResource(R.string.settings_storage_mode_value),
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              }
+
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable { showAboutApp = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("settings_about_app_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  modifier = Modifier.weight(1f),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Spacer(modifier = Modifier.width(12.dp))
+                  Column {
+                    Text(
+                      text = stringResource(R.string.settings_about_app_button),
+                      style = typography.titleSmall,
+                      color = colors.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                      text = stringResource(R.string.settings_about_app_desc),
+                      style = typography.bodySmall,
+                      color = colors.onSurfaceVariant,
+                    )
+                  }
+                }
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                  contentDescription = stringResource(R.string.settings_about_app_button),
+                  tint = colors.onSurfaceVariant,
+                )
+              }
             }
           }
         }
       }
+    }
     }
   }
 }

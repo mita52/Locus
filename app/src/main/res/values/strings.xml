@@ -126,11 +126,46 @@
     <string name="settings_section_apps">ファイル管理・アプリ</string>
     <string name="settings_show_system_apps_label">システムアプリを表示</string>
     <string name="settings_show_system_apps_desc">「ファイル管理」のアプリ一覧にシステムアプリを含めます</string>
+    <string name="settings_section_video">動画プレーヤー</string>
+    <string name="settings_video_loop_label">ループ再生</string>
+    <string name="settings_video_loop_desc">動画の再生終了後に自動で最初から繰り返し再生します</string>
+    <string name="settings_video_seek_seconds_label">巻き戻し・早送りの秒数</string>
+    <string name="settings_video_seek_seconds_desc">左右のダブルタップやシークバー下部ボタンで移動する時間</string>
+    <string name="settings_video_seek_seconds_option_format">%1$d秒</string>
+    <string name="settings_video_quality_label">再生画質</string>
+    <string name="settings_video_quality_desc">複数トラックを含む動画や対応ストリームで解像度上限を適用します</string>
+    <string name="settings_video_quality_auto">自動</string>
+    <string name="settings_video_quality_1080p">1080p</string>
+    <string name="settings_video_quality_720p">720p</string>
+    <string name="settings_video_quality_480p">480p</string>
+    <string name="settings_video_orientation_label">画面の回転</string>
+    <string name="settings_video_orientation_desc">動画再生時の標準の画面向きを選択します</string>
+    <string name="settings_video_orientation_auto">自動</string>
+    <string name="settings_video_orientation_portrait">縦画面</string>
+    <string name="settings_video_orientation_landscape">横画面</string>
     <string name="settings_section_about">アプリ情報</string>
     <string name="settings_app_name_label">アプリ名</string>
     <string name="settings_version_label">バージョン</string>
     <string name="settings_storage_mode_label">ストレージ方式</string>
     <string name="settings_storage_mode_value">全ファイルアクセス管理</string>
+    <string name="settings_about_app_button">このアプリについて</string>
+    <string name="settings_about_app_desc">開発者情報・ライセンス・リンク</string>
+
+    <!-- About App Screen -->
+    <string name="about_title">このアプリについて</string>
+    <string name="about_section_developer">開発者情報</string>
+    <string name="about_cd_developer_icon">開発者アイコン</string>
+    <string name="about_label_developer">開発者</string>
+    <string name="about_value_developer">mita52</string>
+    <string name="about_label_app_name">アプリ名</string>
+    <string name="about_label_supported_os">対応OS</string>
+    <string name="about_value_supported_os">Android 7.0（API 24）以上</string>
+    <string name="about_label_license">ライセンス</string>
+    <string name="about_value_license">GNU General Public License v3.0</string>
+    <string name="about_section_links">リンク</string>
+    <string name="about_label_github_repo">GitHub リポジトリ</string>
+    <string name="about_github_repo_url">https://github.com/mita52/Locus</string>
+    <string name="about_link_open_error">リンクを開けませんでした</string>
 
     <!-- Feedback Messages -->
     <string name="load_error_generic">フォルダの読み込みに失敗しました: %1$s</string>
@@ -201,6 +236,17 @@
     <string name="viewer_fullscreen_exit">全画面を終了</string>
     <string name="viewer_play">再生</string>
     <string name="viewer_pause">一時停止</string>
+    <string name="viewer_rewind_cd">%1$d秒巻き戻し</string>
+    <string name="viewer_forward_cd">%1$d秒早送り</string>
+    <string name="viewer_seek_seconds_short_backward">-%1$ds</string>
+    <string name="viewer_seek_seconds_short_forward">+%1$ds</string>
+    <string name="viewer_seek_overlay_backward">-%1$d秒</string>
+    <string name="viewer_seek_overlay_forward">+%1$d秒</string>
+    <string name="viewer_loop_on">ループ再生オン</string>
+    <string name="viewer_loop_off">ループ再生オフ</string>
+    <string name="viewer_playback_speed">再生速度</string>
+    <string name="viewer_speed_format">%1$sx</string>
+    <string name="viewer_rotate_screen">画面を回転</string>
     <string name="viewer_media_error">メディアを再生できませんでした: %1$s</string>
     <string name="viewer_text_monospace">等幅フォント</string>
     <string name="viewer_text_copy_all">全文コピー</string>

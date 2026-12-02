@@ -24,10 +24,14 @@ import com.example.data.TextEncodingUtils
 import com.example.data.TransferMode
 import com.example.data.TrashedEntry
 import com.example.data.UnmountedExternalVolume
+import com.example.data.VideoOrientationMode
+import com.example.data.VideoQualityPreset
 import com.example.data.ViewerType
 import com.example.ui.ActiveViewerState
 import com.example.ui.LocusViewModel
 import com.example.ui.MainTab
+import com.example.ui.viewers.computeSeekTargetMs
+import com.example.ui.viewers.formatPlaybackSpeed
 import java.nio.charset.Charset
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +85,22 @@ class LocusUnitTest {
 
     override suspend fun setShowSystemApps(show: Boolean) {
       state.value = state.value.copy(showSystemApps = show)
+    }
+
+    override suspend fun setVideoLoopEnabled(enabled: Boolean) {
+      state.value = state.value.copy(videoLoopEnabled = enabled)
+    }
+
+    override suspend fun setVideoSeekSeconds(seconds: Int) {
+      state.value = state.value.copy(videoSeekSeconds = seconds)
+    }
+
+    override suspend fun setVideoQuality(quality: VideoQualityPreset) {
+      state.value = state.value.copy(videoQuality = quality)
+    }
+
+    override suspend fun setVideoOrientationMode(mode: VideoOrientationMode) {
+      state.value = state.value.copy(videoOrientationMode = mode)
     }
   }
 
@@ -555,5 +575,41 @@ class LocusUnitTest {
       assertTrue(FileThumbnailLoader.isThumbnailSupported(file("app.apk", "application/vnd.android.package-archive")))
       assertTrue(FileThumbnailLoader.isThumbnailSupported(file("notes.txt", "text/plain")))
       assertFalse(FileThumbnailLoader.isThumbnailSupported(file("Folder", "inode/directory", isDir = true)))
+    }
+
+  @Test
+  fun `video player settings defaults updates and seek helpers behave accurately`() =
+    runTest {
+      val repo = FakeFileRepository(permissionGranted = true)
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Verify defaults
+      val initial = viewModel.uiState.value.appSettings
+      assertFalse(initial.videoLoopEnabled)
+      assertEquals(5, initial.videoSeekSeconds)
+      assertEquals(VideoQualityPreset.AUTO, initial.videoQuality)
+      assertEquals(VideoOrientationMode.AUTO, initial.videoOrientationMode)
+
+      // Update settings
+      viewModel.updateVideoLoopEnabled(true)
+      viewModel.updateVideoSeekSeconds(10)
+      viewModel.updateVideoQuality(VideoQualityPreset.HIGH_1080P)
+      viewModel.updateVideoOrientationMode(VideoOrientationMode.LANDSCAPE)
+      advanceUntilIdle()
+
+      val updated = viewModel.uiState.value.appSettings
+      assertTrue(updated.videoLoopEnabled)
+      assertEquals(10, updated.videoSeekSeconds)
+      assertEquals(VideoQualityPreset.HIGH_1080P, updated.videoQuality)
+      assertEquals(VideoOrientationMode.LANDSCAPE, updated.videoOrientationMode)
+
+      // Verify seek target clamping and speed formatting
+      assertEquals(0L, computeSeekTargetMs(2_000L, -5_000L, 60_000L))
+      assertEquals(15_000L, computeSeekTargetMs(10_000L, 5_000L, 60_000L))
+      assertEquals(60_000L, computeSeekTargetMs(58_000L, 5_000L, 60_000L))
+      assertEquals("1.0", formatPlaybackSpeed(1.0f))
+      assertEquals("1.25", formatPlaybackSpeed(1.25f))
+      assertEquals("2.0", formatPlaybackSpeed(2.0f))
     }
 }

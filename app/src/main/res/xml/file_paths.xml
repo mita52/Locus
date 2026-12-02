@@ -3,13 +3,8 @@
     <external-path
         name="external_files"
         path="." />
-    <external-files-path
-        name="app_external_files"
-        path="." />
-    <files-path
-        name="app_internal_files"
-        path="." />
-    <root-path
-        name="root_storage"
-        path="." />
+    <cache-path
+        name="external_volume_share"
+        path="shared_external/" />
 </paths>
+

@@ -101,13 +101,19 @@ class MainActivity : ComponentActivity() {
               snackbarHostState.showSnackbar(message = event.message)
             }
             is LocusEvent.OpenExternalApp -> {
+              val resolvedUri = FileOpener.resolveShareableUri(context, event.item)
               when (
                 val res =
-                  FileOpener.openWithSystemApp(
-                    context = context,
-                    item = event.item,
-                    forceChooser = event.forceChooser,
-                  )
+                  if (resolvedUri == null && !event.item.isDirectory) {
+                    FileOpener.OpenResult.Error("ファイルが見つかりません")
+                  } else {
+                    FileOpener.openWithSystemApp(
+                      context = context,
+                      item = event.item,
+                      forceChooser = event.forceChooser,
+                      preResolvedUri = resolvedUri,
+                    )
+                  }
               ) {
                 FileOpener.OpenResult.Launched -> Unit
                 is FileOpener.OpenResult.NoHandler -> {
@@ -123,7 +129,19 @@ class MainActivity : ComponentActivity() {
               }
             }
             is LocusEvent.ShareFile -> {
-              when (val res = FileOpener.shareItem(context, event.item)) {
+              val resolvedUri = FileOpener.resolveShareableUri(context, event.item)
+              when (
+                val res =
+                  if (resolvedUri == null && !event.item.isDirectory) {
+                    FileOpener.OpenResult.Error("共有対象のファイルが見つかりません")
+                  } else {
+                    FileOpener.shareItem(
+                      context = context,
+                      item = event.item,
+                      preResolvedUri = resolvedUri,
+                    )
+                  }
+              ) {
                 FileOpener.OpenResult.Launched -> Unit
                 is FileOpener.OpenResult.NoHandler -> {
                   snackbarHostState.showSnackbar(
@@ -189,6 +207,10 @@ class MainActivity : ComponentActivity() {
           onSelectViewMode = viewModel::updateViewMode,
           onToggleShowExtensions = viewModel::updateShowExtensions,
           onToggleShowSystemApps = viewModel::updateShowSystemApps,
+          onToggleVideoLoop = viewModel::updateVideoLoopEnabled,
+          onSelectVideoSeekSeconds = viewModel::updateVideoSeekSeconds,
+          onSelectVideoQuality = viewModel::updateVideoQuality,
+          onSelectVideoOrientationMode = viewModel::updateVideoOrientationMode,
           onRequestAllFilesPermission = requestAllFilesPermission,
           onOpenStorageSelector = viewModel::openStorageSelector,
           onCloseStorageSelector = viewModel::closeStorageSelector,
