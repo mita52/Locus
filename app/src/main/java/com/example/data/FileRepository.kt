@@ -66,9 +66,11 @@ interface FileRepository {
 
   suspend fun permanentlyDeleteTrashItems(entries: List<TrashedEntry>): BatchOperationResult
 
-  suspend fun scanCategorySummary(): Result<Map<ManagementCategory, Int>>
+  suspend fun scanCategorySummary(includeSystemApps: Boolean): Result<Map<ManagementCategory, Int>>
 
   suspend fun scanCategoryFiles(category: ManagementCategory): Result<List<StorageItem>>
+
+  suspend fun listInstalledApps(includeSystemApps: Boolean): Result<List<InstalledAppInfo>>
 }
 
 class AllFilesRepository(private val context: Context) : FileRepository {
@@ -516,11 +518,15 @@ class AllFilesRepository(private val context: Context) : FileRepository {
   ): BatchOperationResult =
     withContext(Dispatchers.IO) { trashHelper.permanentlyDeleteTrashItems(entries) }
 
-  override suspend fun scanCategorySummary(): Result<Map<ManagementCategory, Int>> =
+  override suspend fun scanCategorySummary(
+    includeSystemApps: Boolean,
+  ): Result<Map<ManagementCategory, Int>> =
     withContext(Dispatchers.IO) {
       runCatching {
         val counts = ManagementCategory.entries.associateWith { 0 }.toMutableMap()
         counts[ManagementCategory.TRASH] = trashHelper.countTrashItems()
+        counts[ManagementCategory.APPS] =
+          InstalledAppsHelper.countInstalledApps(context, includeSystemApps)
 
         if (hasAllFilesAccess()) {
           val allFiles = scanAllAccessibleFiles()
@@ -537,6 +543,9 @@ class AllFilesRepository(private val context: Context) : FileRepository {
   override suspend fun scanCategoryFiles(category: ManagementCategory): Result<List<StorageItem>> =
     withContext(Dispatchers.IO) {
       runCatching {
+        if (category == ManagementCategory.APPS || category == ManagementCategory.TRASH) {
+          return@runCatching emptyList()
+        }
         if (!hasAllFilesAccess()) {
           throw SecurityException("全ファイルへのアクセス権限がありません")
         }
@@ -544,13 +553,19 @@ class AllFilesRepository(private val context: Context) : FileRepository {
         when (category) {
           ManagementCategory.RECENT ->
             allFiles.sortedByDescending { it.lastModifiedMillis ?: 0L }.take(100)
-          ManagementCategory.TRASH -> emptyList()
           else ->
             allFiles
               .filter { FileFormatUtils.mapToManagementCategory(it) == category }
               .sortedByDescending { it.lastModifiedMillis ?: 0L }
         }
       }
+    }
+
+  override suspend fun listInstalledApps(
+    includeSystemApps: Boolean,
+  ): Result<List<InstalledAppInfo>> =
+    withContext(Dispatchers.IO) {
+      runCatching { InstalledAppsHelper.listInstalledApps(context, includeSystemApps) }
     }
 
   private fun transferLocalToLocal(

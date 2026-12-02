@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_locus_mark"
+        android:drawable="@drawable/locus_cube_icon_1796188488183"
         android:gravity="center" />
 </layer-list>

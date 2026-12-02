@@ -107,6 +107,7 @@ import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.BreadcrumbNode
 import com.example.data.FileViewMode
+import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.StorageItem
@@ -137,6 +138,7 @@ fun LocusBrowserScreen(
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectViewMode: (FileViewMode) -> Unit,
   onToggleShowExtensions: (Boolean) -> Unit,
+  onToggleShowSystemApps: (Boolean) -> Unit,
   onRequestAllFilesPermission: () -> Unit,
   onOpenStorageSelector: () -> Unit,
   onCloseStorageSelector: () -> Unit,
@@ -182,7 +184,12 @@ fun LocusBrowserScreen(
   onOpenCategory: (ManagementCategory) -> Unit,
   onCloseCategory: () -> Unit,
   onRefreshCategorySummary: () -> Unit,
+  onRefreshInstalledApps: () -> Unit,
   onCategorySearchChange: (String) -> Unit,
+  onLaunchApp: (InstalledAppInfo) -> Unit,
+  onOpenAppSystemSettings: (InstalledAppInfo) -> Unit,
+  onOpenAppDetails: (InstalledAppInfo) -> Unit,
+  onDismissAppDetails: () -> Unit,
   onEnterTrashSelection: (TrashedEntry) -> Unit,
   onToggleTrashSelection: (TrashedEntry) -> Unit,
   onToggleSelectAllTrash: () -> Unit,
@@ -202,6 +209,7 @@ fun LocusBrowserScreen(
       onSelectThemeMode = onSelectThemeMode,
       onSelectViewMode = onSelectViewMode,
       onToggleShowExtensions = onToggleShowExtensions,
+      onToggleShowSystemApps = onToggleShowSystemApps,
       onBack = onCloseSettings,
     )
     return
@@ -419,9 +427,11 @@ fun LocusBrowserScreen(
               FileManagementScreen(
                 uiState = uiState,
                 onOpenStorageSelector = onOpenStorageSelector,
+                onOpenSettings = onOpenSettings,
                 onOpenCategory = onOpenCategory,
                 onCloseCategory = onCloseCategory,
                 onRefreshSummary = onRefreshCategorySummary,
+                onRefreshInstalledApps = onRefreshInstalledApps,
                 onCategorySearchChange = onCategorySearchChange,
                 onFileClick = onFileClick,
                 onFileLongClick = onEnterSelectionMode,
@@ -435,6 +445,10 @@ fun LocusBrowserScreen(
                 onOpenWithExternal = onOpenWithExternal,
                 onShareItem = onShareItem,
                 onMoveToTrash = onMoveToTrash,
+                onLaunchApp = onLaunchApp,
+                onOpenAppSystemSettings = onOpenAppSystemSettings,
+                onOpenAppDetails = onOpenAppDetails,
+                onDismissAppDetails = onDismissAppDetails,
                 onTrashItemClick = { entry -> onToggleTrashSelection(entry) },
                 onTrashItemLongClick = { entry -> onEnterTrashSelection(entry) },
                 onRestoreTrash = onRestoreTrash,
@@ -1094,6 +1108,7 @@ fun SearchBarInput(
   query: String,
   onQueryChange: (String) -> Unit,
   modifier: Modifier = Modifier,
+  placeholderText: String? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -1117,7 +1132,7 @@ fun SearchBarInput(
       Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
         if (query.isEmpty()) {
           Text(
-            text = stringResource(R.string.search_placeholder),
+            text = placeholderText ?: stringResource(R.string.search_placeholder),
             style = typography.bodyMedium,
             color = colors.onSurfaceVariant,
           )

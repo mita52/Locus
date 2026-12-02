@@ -11,6 +11,7 @@ import com.example.data.FileDetailsInfo
 import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
 import com.example.data.FileViewMode
+import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
@@ -163,6 +164,11 @@ data class LocusUiState(
   val selectedTrashIds: Set<String> = emptySet(),
   val isLoadingTrash: Boolean = false,
   val pendingPermanentDelete: List<TrashedEntry>? = null,
+  // Installed apps category state
+  val installedApps: List<InstalledAppInfo> = emptyList(),
+  val filteredInstalledApps: List<InstalledAppInfo> = emptyList(),
+  val isLoadingInstalledApps: Boolean = false,
+  val selectedAppDetails: InstalledAppInfo? = null,
   // Active in-app viewer
   val activeViewer: ActiveViewerState? = null,
 ) {
@@ -198,6 +204,10 @@ sealed interface LocusEvent {
   data class OpenExternalApp(val item: StorageItem, val forceChooser: Boolean = true) : LocusEvent
 
   data class ShareFile(val item: StorageItem) : LocusEvent
+
+  data class LaunchApp(val packageName: String) : LocusEvent
+
+  data class OpenAppSystemSettings(val packageName: String) : LocusEvent
 }
 
 class LocusViewModel(
@@ -214,7 +224,16 @@ class LocusViewModel(
   init {
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { settings ->
+        val previousShowSystem = _uiState.value.appSettings.showSystemApps
         _uiState.update { it.copy(appSettings = settings) }
+        if (previousShowSystem != settings.showSystemApps &&
+          _uiState.value.selectedTab == MainTab.FILE_MANAGEMENT
+        ) {
+          loadCategorySummary()
+          if (_uiState.value.selectedCategory == ManagementCategory.APPS) {
+            loadInstalledApps(settings.showSystemApps)
+          }
+        }
       }
     }
     refreshAccessStatus()
@@ -234,12 +253,11 @@ class LocusViewModel(
     }
     if (tab == MainTab.FILE_MANAGEMENT) {
       val currentCat = _uiState.value.selectedCategory
-      if (currentCat == null) {
-        loadCategorySummary()
-      } else if (currentCat == ManagementCategory.TRASH) {
-        loadTrashItems()
-      } else {
-        loadCategoryFiles(currentCat)
+      when (currentCat) {
+        null -> loadCategorySummary()
+        ManagementCategory.TRASH -> loadTrashItems()
+        ManagementCategory.APPS -> loadInstalledApps()
+        else -> loadCategoryFiles(currentCat)
       }
     }
   }
@@ -262,6 +280,10 @@ class LocusViewModel(
 
   fun updateShowExtensions(show: Boolean) {
     viewModelScope.launch { settingsRepository.setShowExtensions(show) }
+  }
+
+  fun updateShowSystemApps(show: Boolean) {
+    viewModelScope.launch { settingsRepository.setShowSystemApps(show) }
   }
 
   // --- Permissions & External Storage Roots ---
@@ -973,13 +995,14 @@ class LocusViewModel(
     }
   }
 
-  // --- File Management Categories ---
+  // --- File Management Categories & Installed Apps ---
 
   fun loadCategorySummary() {
+    val includeSystem = _uiState.value.appSettings.showSystemApps
     viewModelScope.launch {
       _uiState.update { it.copy(isLoadingCategorySummary = true) }
       repository
-        .scanCategorySummary()
+        .scanCategorySummary(includeSystem)
         .onSuccess { counts ->
           _uiState.update { it.copy(categoryCounts = counts, isLoadingCategorySummary = false) }
         }
@@ -997,12 +1020,13 @@ class LocusViewModel(
         selectedItemPaths = emptySet(),
         selectedTrashIds = emptySet(),
         categoryErrorMessage = null,
+        selectedAppDetails = null,
       )
     }
-    if (category == ManagementCategory.TRASH) {
-      loadTrashItems()
-    } else {
-      loadCategoryFiles(category)
+    when (category) {
+      ManagementCategory.TRASH -> loadTrashItems()
+      ManagementCategory.APPS -> loadInstalledApps()
+      else -> loadCategoryFiles(category)
     }
   }
 
@@ -1012,6 +1036,9 @@ class LocusViewModel(
         selectedCategory = null,
         categoryItems = emptyList(),
         filteredCategoryItems = emptyList(),
+        installedApps = emptyList(),
+        filteredInstalledApps = emptyList(),
+        selectedAppDetails = null,
         categorySearchQuery = "",
         selectedItemPaths = emptySet(),
         selectedTrashIds = emptySet(),
@@ -1023,11 +1050,64 @@ class LocusViewModel(
 
   fun onCategorySearchQueryChange(query: String) {
     _uiState.update { state ->
-      state.copy(
-        categorySearchQuery = query,
-        filteredCategoryItems = filterItems(state.categoryItems, query),
-      )
+      if (state.selectedCategory == ManagementCategory.APPS) {
+        state.copy(
+          categorySearchQuery = query,
+          filteredInstalledApps = filterInstalledApps(state.installedApps, query),
+        )
+      } else {
+        state.copy(
+          categorySearchQuery = query,
+          filteredCategoryItems = filterItems(state.categoryItems, query),
+        )
+      }
     }
+  }
+
+  fun loadInstalledApps(includeSystemOverride: Boolean? = null) {
+    val includeSystem = includeSystemOverride ?: _uiState.value.appSettings.showSystemApps
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoadingInstalledApps = true, categoryErrorMessage = null) }
+      repository
+        .listInstalledApps(includeSystem)
+        .onSuccess { apps ->
+          _uiState.update { state ->
+            state.copy(
+              installedApps = apps,
+              filteredInstalledApps = filterInstalledApps(apps, state.categorySearchQuery),
+              isLoadingInstalledApps = false,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingInstalledApps = false,
+              categoryErrorMessage = err.localizedMessage ?: "アプリ一覧を取得できませんでした",
+            )
+          }
+        }
+    }
+  }
+
+  fun launchInstalledApp(app: InstalledAppInfo) {
+    if (app.hasLaunchIntent) {
+      viewModelScope.launch { _events.emit(LocusEvent.LaunchApp(app.packageName)) }
+    } else {
+      openInstalledAppDetails(app)
+    }
+  }
+
+  fun openInstalledAppSystemSettings(app: InstalledAppInfo) {
+    viewModelScope.launch { _events.emit(LocusEvent.OpenAppSystemSettings(app.packageName)) }
+  }
+
+  fun openInstalledAppDetails(app: InstalledAppInfo) {
+    _uiState.update { it.copy(selectedAppDetails = app) }
+  }
+
+  fun dismissInstalledAppDetails() {
+    _uiState.update { it.copy(selectedAppDetails = null) }
   }
 
   private fun loadCategoryFiles(category: ManagementCategory) {
@@ -1315,7 +1395,11 @@ class LocusViewModel(
       retryCurrentFolder()
     } else {
       _uiState.value.selectedCategory?.let { cat ->
-        if (cat == ManagementCategory.TRASH) loadTrashItems() else loadCategoryFiles(cat)
+        when (cat) {
+          ManagementCategory.TRASH -> loadTrashItems()
+          ManagementCategory.APPS -> loadInstalledApps()
+          else -> loadCategoryFiles(cat)
+        }
       }
       loadCategorySummary()
     }
@@ -1386,6 +1470,15 @@ class LocusViewModel(
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return items
     return items.filter { it.displayName.contains(trimmed, ignoreCase = true) }
+  }
+
+  private fun filterInstalledApps(apps: List<InstalledAppInfo>, query: String): List<InstalledAppInfo> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return apps
+    return apps.filter {
+      it.appName.contains(trimmed, ignoreCase = true) ||
+        it.packageName.contains(trimmed, ignoreCase = true)
+    }
   }
 }
 

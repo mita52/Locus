@@ -134,12 +134,25 @@ enum class ManagementCategory {
   VIDEOS,
   AUDIO,
   DOCUMENTS,
-  APK,
+  APPS,
   ARCHIVES,
   RECENT,
   TRASH,
   OTHER,
 }
+
+data class InstalledAppInfo(
+  val packageName: String,
+  val appName: String,
+  val versionName: String?,
+  val versionCode: Long,
+  val isSystemApp: Boolean,
+  val apkSizeBytes: Long?,
+  val installedTimeMillis: Long,
+  val lastUpdateTimeMillis: Long,
+  val sourceApkPath: String?,
+  val hasLaunchIntent: Boolean,
+)
 
 enum class AppThemeMode {
   SYSTEM,
@@ -156,6 +169,7 @@ data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   val viewMode: FileViewMode = FileViewMode.LIST,
   val showExtensions: Boolean = true,
+  val showSystemApps: Boolean = false,
 )
 
 object FileFormatUtils {
@@ -300,9 +314,8 @@ object FileFormatUtils {
       FileCategory.VIDEO -> ManagementCategory.VIDEOS
       FileCategory.AUDIO -> ManagementCategory.AUDIO
       FileCategory.DOCUMENT, FileCategory.CODE -> ManagementCategory.DOCUMENTS
-      FileCategory.APK -> ManagementCategory.APK
+      FileCategory.APK, FileCategory.FOLDER, FileCategory.OTHER -> ManagementCategory.OTHER
       FileCategory.ARCHIVE -> ManagementCategory.ARCHIVES
-      FileCategory.FOLDER, FileCategory.OTHER -> ManagementCategory.OTHER
     }
   }
 }

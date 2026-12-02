@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
+import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.StorageItem
 import com.example.data.TrashedEntry
@@ -91,14 +92,17 @@ import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
 import com.example.ui.components.SelectionIndicator
 import com.example.ui.components.StorageCategoryBadge
+import com.example.ui.components.StorageItemBadge
 
 @Composable
 fun FileManagementScreen(
   uiState: LocusUiState,
   onOpenStorageSelector: () -> Unit,
+  onOpenSettings: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onCloseCategory: () -> Unit,
   onRefreshSummary: () -> Unit,
+  onRefreshInstalledApps: () -> Unit,
   onCategorySearchChange: (String) -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onFileLongClick: (StorageItem) -> Unit,
@@ -112,6 +116,10 @@ fun FileManagementScreen(
   onOpenWithExternal: (StorageItem) -> Unit,
   onShareItem: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
+  onLaunchApp: (InstalledAppInfo) -> Unit,
+  onOpenAppSystemSettings: (InstalledAppInfo) -> Unit,
+  onOpenAppDetails: (InstalledAppInfo) -> Unit,
+  onDismissAppDetails: () -> Unit,
   onTrashItemClick: (TrashedEntry) -> Unit,
   onTrashItemLongClick: (TrashedEntry) -> Unit,
   onRestoreTrash: (List<TrashedEntry>) -> Unit,
@@ -149,6 +157,18 @@ fun FileManagementScreen(
         onTrashItemLongClick = onTrashItemLongClick,
         onRestoreTrash = onRestoreTrash,
         onRequestPermanentDelete = onRequestPermanentDelete,
+      )
+    } else if (category == ManagementCategory.APPS) {
+      InstalledAppsScreen(
+        uiState = uiState,
+        onBack = onCloseCategory,
+        onRefresh = onRefreshInstalledApps,
+        onOpenSettings = onOpenSettings,
+        onSearchChange = onCategorySearchChange,
+        onLaunchApp = onLaunchApp,
+        onOpenAppSystemSettings = onOpenAppSystemSettings,
+        onOpenAppDetails = onOpenAppDetails,
+        onDismissAppDetails = onDismissAppDetails,
       )
     } else {
       CategoryFilesScreen(
@@ -198,7 +218,7 @@ private fun CategoryOverviewGrid(
       ManagementCategory.VIDEOS,
       ManagementCategory.AUDIO,
       ManagementCategory.DOCUMENTS,
-      ManagementCategory.APK,
+      ManagementCategory.APPS,
       ManagementCategory.ARCHIVES,
       ManagementCategory.RECENT,
       ManagementCategory.TRASH,
@@ -690,11 +710,28 @@ private fun TrashItemRow(
         Spacer(modifier = Modifier.width(12.dp))
       }
 
-      StorageCategoryBadge(
-        isDirectory = entry.isDirectory,
-        extension = entry.extension,
-        mimeType = entry.mimeType,
-      )
+      if (!entry.isDirectory) {
+        val trashPreviewItem =
+          remember(entry.id, entry.trashedPath) {
+            StorageItem(
+              path = entry.trashedPath,
+              parentPath = entry.originalParentPath,
+              displayName = entry.originalName,
+              extension = entry.extension,
+              mimeType = entry.mimeType,
+              sizeBytes = entry.sizeBytes,
+              lastModifiedMillis = entry.trashedAtMillis,
+              isDirectory = false,
+            )
+          }
+        StorageItemBadge(item = trashPreviewItem, containerSize = 46.dp, iconSize = 22.dp)
+      } else {
+        StorageCategoryBadge(
+          isDirectory = true,
+          extension = entry.extension,
+          mimeType = entry.mimeType,
+        )
+      }
 
       Spacer(modifier = Modifier.width(14.dp))
 
@@ -890,7 +927,7 @@ private fun categoryMeta(category: ManagementCategory): Pair<Int, ImageVector> {
     ManagementCategory.VIDEOS -> R.string.category_videos to Icons.Outlined.VideoFile
     ManagementCategory.AUDIO -> R.string.category_audio to Icons.Outlined.AudioFile
     ManagementCategory.DOCUMENTS -> R.string.category_documents to Icons.Outlined.Description
-    ManagementCategory.APK -> R.string.category_apk to Icons.Outlined.Android
+    ManagementCategory.APPS -> R.string.category_apps to Icons.Outlined.Android
     ManagementCategory.ARCHIVES -> R.string.category_archives to Icons.Outlined.FolderZip
     ManagementCategory.RECENT -> R.string.category_recent to Icons.Outlined.Schedule
     ManagementCategory.TRASH -> R.string.category_trash to Icons.Outlined.DeleteOutline

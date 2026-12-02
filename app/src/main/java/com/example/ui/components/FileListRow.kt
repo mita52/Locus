@@ -119,7 +119,7 @@ fun FileListRow(
         Spacer(modifier = Modifier.width(12.dp))
       }
 
-      StorageItemBadge(item = item)
+      StorageItemBadge(item = item, containerSize = 48.dp, iconSize = 22.dp)
 
       Spacer(modifier = Modifier.width(14.dp))
 
@@ -253,34 +253,45 @@ fun FileGridCard(
         BorderStroke(0.5.dp, colors.outlineVariant)
       },
   ) {
-    Column(modifier = Modifier.padding(12.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
-      ) {
-        StorageItemBadge(item = item, containerSize = 44.dp, iconSize = 22.dp)
+    Column(modifier = Modifier.padding(10.dp)) {
+      StorageItemGridPreview(
+        item = item,
+        height = 96.dp,
+        overlayTopEnd = {
+          if (isSelectionMode) {
+            Box(
+              modifier =
+                Modifier.clip(CircleShape)
+                  .background(colors.surface.copy(alpha = 0.88f))
+                  .padding(3.dp),
+            ) {
+              SelectionIndicator(isSelected = isSelected)
+            }
+          } else {
+            Box(
+              modifier =
+                Modifier.clip(CircleShape)
+                  .background(colors.surface.copy(alpha = 0.82f)),
+            ) {
+              FileOverflowMenuButton(
+                item = item,
+                expanded = isContextMenuExpanded,
+                onOpenMenu = onMoreClick,
+                onDismiss = onDismissContextMenu,
+                onActionCopy = onActionCopy,
+                onActionRename = onActionRename,
+                onActionMove = onActionMove,
+                onActionMoveToTrash = onActionMoveToTrash,
+                onActionOpenWith = onActionOpenWith,
+                onActionViewDetails = onActionViewDetails,
+                onActionShare = onActionShare,
+              )
+            }
+          }
+        },
+      )
 
-        if (isSelectionMode) {
-          SelectionIndicator(isSelected = isSelected)
-        } else {
-          FileOverflowMenuButton(
-            item = item,
-            expanded = isContextMenuExpanded,
-            onOpenMenu = onMoreClick,
-            onDismiss = onDismissContextMenu,
-            onActionCopy = onActionCopy,
-            onActionRename = onActionRename,
-            onActionMove = onActionMove,
-            onActionMoveToTrash = onActionMoveToTrash,
-            onActionOpenWith = onActionOpenWith,
-            onActionViewDetails = onActionViewDetails,
-            onActionShare = onActionShare,
-          )
-        }
-      }
-
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(10.dp))
 
       Text(
         text = shownName,

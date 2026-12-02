@@ -28,6 +28,7 @@ import com.example.data.AllFilesRepository
 import com.example.data.AppThemeMode
 import com.example.data.DataStoreSettingsRepository
 import com.example.data.FileOpener
+import com.example.data.InstalledAppsHelper
 import com.example.ui.LocusEvent
 import com.example.ui.LocusViewModel
 import com.example.ui.LocusViewModelFactory
@@ -136,6 +137,20 @@ class MainActivity : ComponentActivity() {
                 }
               }
             }
+            is LocusEvent.LaunchApp -> {
+              if (!InstalledAppsHelper.launchApp(context, event.packageName)) {
+                snackbarHostState.showSnackbar(
+                  context.getString(R.string.apps_launch_error),
+                )
+              }
+            }
+            is LocusEvent.OpenAppSystemSettings -> {
+              if (!InstalledAppsHelper.openAppSystemSettings(context, event.packageName)) {
+                snackbarHostState.showSnackbar(
+                  context.getString(R.string.apps_launch_error),
+                )
+              }
+            }
           }
         }
       }
@@ -173,6 +188,7 @@ class MainActivity : ComponentActivity() {
           onSelectThemeMode = viewModel::updateThemeMode,
           onSelectViewMode = viewModel::updateViewMode,
           onToggleShowExtensions = viewModel::updateShowExtensions,
+          onToggleShowSystemApps = viewModel::updateShowSystemApps,
           onRequestAllFilesPermission = requestAllFilesPermission,
           onOpenStorageSelector = viewModel::openStorageSelector,
           onCloseStorageSelector = viewModel::closeStorageSelector,
@@ -218,7 +234,12 @@ class MainActivity : ComponentActivity() {
           onOpenCategory = viewModel::openCategory,
           onCloseCategory = viewModel::closeCategory,
           onRefreshCategorySummary = viewModel::loadCategorySummary,
+          onRefreshInstalledApps = { viewModel.loadInstalledApps() },
           onCategorySearchChange = viewModel::onCategorySearchQueryChange,
+          onLaunchApp = viewModel::launchInstalledApp,
+          onOpenAppSystemSettings = viewModel::openInstalledAppSystemSettings,
+          onOpenAppDetails = viewModel::openInstalledAppDetails,
+          onDismissAppDetails = viewModel::dismissInstalledAppDetails,
           onEnterTrashSelection = viewModel::enterTrashSelection,
           onToggleTrashSelection = viewModel::toggleTrashSelection,
           onToggleSelectAllTrash = viewModel::toggleSelectAllTrash,

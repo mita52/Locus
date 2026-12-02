@@ -21,6 +21,8 @@ interface SettingsRepository {
   suspend fun setViewMode(mode: FileViewMode)
 
   suspend fun setShowExtensions(show: Boolean)
+
+  suspend fun setShowSystemApps(show: Boolean)
 }
 
 class DataStoreSettingsRepository(private val context: Context) : SettingsRepository {
@@ -29,6 +31,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val VIEW_MODE = stringPreferencesKey("view_mode")
     val SHOW_EXTENSIONS = booleanPreferencesKey("show_extensions")
+    val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
   }
 
   override val settingsFlow: Flow<AppSettings> =
@@ -42,7 +45,13 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
           runCatching { FileViewMode.valueOf(raw) }.getOrNull()
         } ?: FileViewMode.LIST
       val showExt = prefs[Keys.SHOW_EXTENSIONS] ?: true
-      AppSettings(themeMode = theme, viewMode = view, showExtensions = showExt)
+      val showSystemApps = prefs[Keys.SHOW_SYSTEM_APPS] ?: false
+      AppSettings(
+        themeMode = theme,
+        viewMode = view,
+        showExtensions = showExt,
+        showSystemApps = showSystemApps,
+      )
     }
 
   override suspend fun setThemeMode(mode: AppThemeMode) {
@@ -55,5 +64,9 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
   override suspend fun setShowExtensions(show: Boolean) {
     context.locusSettingsDataStore.edit { prefs -> prefs[Keys.SHOW_EXTENSIONS] = show }
+  }
+
+  override suspend fun setShowSystemApps(show: Boolean) {
+    context.locusSettingsDataStore.edit { prefs -> prefs[Keys.SHOW_SYSTEM_APPS] = show }
   }
 }

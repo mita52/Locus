@@ -90,7 +90,7 @@
     <string name="category_videos">動画</string>
     <string name="category_audio">音声</string>
     <string name="category_documents">ドキュメント</string>
-    <string name="category_apk">アプリ（APKファイル）</string>
+    <string name="category_apps">アプリ</string>
     <string name="category_archives">圧縮ファイル</string>
     <string name="category_recent">最近追加されたファイル</string>
     <string name="category_trash">ゴミ箱</string>
@@ -123,6 +123,9 @@
     <string name="settings_view_grid">グリッド</string>
     <string name="settings_show_extensions_label">ファイル拡張子を表示</string>
     <string name="settings_show_extensions_desc">一覧上でファイル名の拡張子（.pdf 等）とバッジを表示します</string>
+    <string name="settings_section_apps">ファイル管理・アプリ</string>
+    <string name="settings_show_system_apps_label">システムアプリを表示</string>
+    <string name="settings_show_system_apps_desc">「ファイル管理」のアプリ一覧にシステムアプリを含めます</string>
     <string name="settings_section_about">アプリ情報</string>
     <string name="settings_app_name_label">アプリ名</string>
     <string name="settings_version_label">バージョン</string>
@@ -210,4 +213,24 @@
     <string name="viewer_text_encoding_format">文字コード: %1$s</string>
     <string name="viewer_text_large_truncated">ファイルサイズが大きいため先頭部分のみ表示しています（編集・保存は無効）</string>
     <string name="viewer_text_empty">（空のファイルです）</string>
+
+    <!-- Installed Apps -->
+    <string name="apps_search_placeholder">アプリ名・パッケージ名で検索</string>
+    <string name="apps_empty_title">表示できるアプリがありません</string>
+    <string name="apps_empty_subtitle">検索条件を変えるか、設定でシステムアプリの表示を切り替えてください。</string>
+    <string name="apps_system_hidden_hint">システムアプリは非表示（設定から変更可）</string>
+    <string name="apps_system_shown_hint">システムアプリも表示中</string>
+    <string name="apps_badge_system">システム</string>
+    <string name="apps_badge_user">ユーザー</string>
+    <string name="apps_action_launch">アプリを起動</string>
+    <string name="apps_action_system_info">Android設定を開く</string>
+    <string name="apps_launch_error">このアプリを起動できませんでした</string>
+    <string name="apps_details_title">アプリ詳細</string>
+    <string name="apps_detail_package">パッケージ名</string>
+    <string name="apps_detail_version">バージョン</string>
+    <string name="apps_detail_size">アプリサイズ</string>
+    <string name="apps_detail_type">種別</string>
+    <string name="apps_detail_installed">インストール日時</string>
+    <string name="apps_detail_updated">最終更新日時</string>
+    <string name="apps_detail_apk_path">APKパス</string>
 </resources>

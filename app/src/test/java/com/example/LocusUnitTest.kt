@@ -9,7 +9,9 @@ import com.example.data.FileCategory
 import com.example.data.FileDetailsInfo
 import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
+import com.example.data.FileThumbnailLoader
 import com.example.data.FileViewMode
+import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
@@ -76,6 +78,10 @@ class LocusUnitTest {
     override suspend fun setShowExtensions(show: Boolean) {
       state.value = state.value.copy(showExtensions = show)
     }
+
+    override suspend fun setShowSystemApps(show: Boolean) {
+      state.value = state.value.copy(showSystemApps = show)
+    }
   }
 
   private class FakeFileRepository(
@@ -83,6 +89,7 @@ class LocusUnitTest {
     private val roots: MutableList<StorageRoot> = mutableListOf(),
     val folderItems: MutableMap<String, MutableList<StorageItem>> = mutableMapOf(),
     val fileContents: MutableMap<String, ByteArray> = mutableMapOf(),
+    val installedApps: MutableList<InstalledAppInfo> = mutableListOf(),
   ) : FileRepository {
 
     val trashStore = mutableListOf<TrashedEntry>()
@@ -295,7 +302,9 @@ class LocusUnitTest {
       return BatchOperationResult(entries.size, emptyList())
     }
 
-    override suspend fun scanCategorySummary(): Result<Map<ManagementCategory, Int>> {
+    override suspend fun scanCategorySummary(
+      includeSystemApps: Boolean,
+    ): Result<Map<ManagementCategory, Int>> {
       val allFiles = folderItems.values.flatten().filter { !it.isDirectory }
       val map = ManagementCategory.entries.associateWith { 0 }.toMutableMap()
       allFiles.forEach { file ->
@@ -304,6 +313,8 @@ class LocusUnitTest {
       }
       map[ManagementCategory.RECENT] = allFiles.size
       map[ManagementCategory.TRASH] = trashStore.size
+      map[ManagementCategory.APPS] =
+        installedApps.count { includeSystemApps || !it.isSystemApp }
       return Result.success(map)
     }
 
@@ -316,6 +327,14 @@ class LocusUnitTest {
           allFiles.filter { FileFormatUtils.mapToManagementCategory(it) == category }
         }
       return Result.success(filtered)
+    }
+
+    override suspend fun listInstalledApps(
+      includeSystemApps: Boolean,
+    ): Result<List<InstalledAppInfo>> {
+      return Result.success(
+        installedApps.filter { includeSystemApps || !it.isSystemApp },
+      )
     }
   }
 
@@ -458,5 +477,83 @@ class LocusUnitTest {
       assertNotNull(viewModel.uiState.value.singleSelectedItem)
       viewModel.toggleItemSelection(renamedNote)
       assertNull(viewModel.uiState.value.singleSelectedItem)
+    }
+
+  @Test
+  fun `installed apps category respects showSystemApps default false and thumbnail support checks`() =
+    runTest {
+      val userApp =
+        InstalledAppInfo(
+          packageName = "com.example.user",
+          appName = "User Note",
+          versionName = "1.0",
+          versionCode = 1L,
+          isSystemApp = false,
+          apkSizeBytes = 1024L,
+          installedTimeMillis = 1700000000000L,
+          lastUpdateTimeMillis = 1700000000000L,
+          sourceApkPath = "/data/app/user.apk",
+          hasLaunchIntent = true,
+        )
+      val systemApp =
+        InstalledAppInfo(
+          packageName = "com.android.settings",
+          appName = "Settings",
+          versionName = "14",
+          versionCode = 34L,
+          isSystemApp = true,
+          apkSizeBytes = 4096L,
+          installedTimeMillis = 1700000000000L,
+          lastUpdateTimeMillis = 1700000000000L,
+          sourceApkPath = "/system/priv-app/Settings.apk",
+          hasLaunchIntent = true,
+        )
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot("/storage/emulated/0", "内部ストレージ", StorageKind.INTERNAL)),
+          installedApps = mutableListOf(userApp, systemApp),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Default showSystemApps must be false
+      assertFalse(viewModel.uiState.value.appSettings.showSystemApps)
+
+      viewModel.selectTab(MainTab.FILE_MANAGEMENT)
+      advanceUntilIdle()
+      assertEquals(1, viewModel.uiState.value.categoryCounts[ManagementCategory.APPS])
+
+      viewModel.openCategory(ManagementCategory.APPS)
+      advanceUntilIdle()
+      assertEquals(1, viewModel.uiState.value.filteredInstalledApps.size)
+      assertEquals("com.example.user", viewModel.uiState.value.filteredInstalledApps.first().packageName)
+
+      // Toggling showSystemApps ON updates the installed apps list and category count
+      viewModel.updateShowSystemApps(true)
+      advanceUntilIdle()
+      assertTrue(viewModel.uiState.value.appSettings.showSystemApps)
+      assertEquals(2, viewModel.uiState.value.categoryCounts[ManagementCategory.APPS])
+      assertEquals(2, viewModel.uiState.value.filteredInstalledApps.size)
+
+      // Verify thumbnail support across file formats
+      fun file(name: String, mime: String, isDir: Boolean = false) =
+        StorageItem(
+          path = "/storage/$name",
+          parentPath = "/storage",
+          displayName = name,
+          extension = FileFormatUtils.extractExtension(name, isDir),
+          mimeType = mime,
+          sizeBytes = 512L,
+          lastModifiedMillis = 1L,
+          isDirectory = isDir,
+        )
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("pic.jpg", "image/jpeg")))
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("clip.mp4", "video/mp4")))
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("doc.pdf", "application/pdf")))
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("song.mp3", "audio/mpeg")))
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("app.apk", "application/vnd.android.package-archive")))
+      assertTrue(FileThumbnailLoader.isThumbnailSupported(file("notes.txt", "text/plain")))
+      assertFalse(FileThumbnailLoader.isThumbnailSupported(file("Folder", "inode/directory", isDir = true)))
     }
 }

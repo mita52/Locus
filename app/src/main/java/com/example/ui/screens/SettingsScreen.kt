@@ -54,6 +54,7 @@ fun SettingsScreen(
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectViewMode: (FileViewMode) -> Unit,
   onToggleShowExtensions: (Boolean) -> Unit,
+  onToggleShowSystemApps: (Boolean) -> Unit,
   onBack: () -> Unit,
 ) {
   BackHandler { onBack() }
@@ -228,6 +229,46 @@ fun SettingsScreen(
                   modifier = Modifier.testTag("show_extensions_switch"),
                 )
               }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(24.dp))
+
+          Text(
+            text = stringResource(R.string.settings_section_apps),
+            style = typography.labelMedium,
+            color = colors.primary,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+          )
+
+          Surface(
+            color = colors.surfaceContainerLow,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(16.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                  text = stringResource(R.string.settings_show_system_apps_label),
+                  style = typography.titleSmall,
+                  color = colors.onSurface,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                  text = stringResource(R.string.settings_show_system_apps_desc),
+                  style = typography.bodySmall,
+                  color = colors.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.showSystemApps,
+                onCheckedChange = onToggleShowSystemApps,
+                modifier = Modifier.testTag("show_system_apps_switch"),
+              )
             }
           }
 
