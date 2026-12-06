@@ -47,6 +47,8 @@ fun ViewerScaffold(
   onViewDetails: () -> Unit,
   onShare: () -> Unit,
   extraActions: @Composable RowScope.() -> Unit = {},
+  snackbarHost: @Composable () -> Unit = {},
+  bottomBar: @Composable () -> Unit = {},
   content: @Composable (Modifier) -> Unit,
 ) {
   BackHandler(enabled = backHandlerEnabled) { onBack() }
@@ -59,6 +61,8 @@ fun ViewerScaffold(
     modifier = Modifier.fillMaxSize().testTag("viewer_scaffold"),
     containerColor = colors.background,
     contentWindowInsets = if (hideTopBar) WindowInsets(0) else WindowInsets.safeDrawing,
+    snackbarHost = snackbarHost,
+    bottomBar = bottomBar,
     topBar = {
       if (!hideTopBar) {
         TopAppBar(

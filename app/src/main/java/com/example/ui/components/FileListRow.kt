@@ -21,12 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FileFormatUtils
 import com.example.data.StorageItem
+import com.example.data.ViewerType
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -80,6 +83,8 @@ fun FileListRow(
   onActionOpenWith: () -> Unit,
   onActionViewDetails: () -> Unit,
   onActionShare: () -> Unit,
+  onActionAddToCollection: () -> Unit = {},
+  onActionEdit: (() -> Unit)? = null,
   showDivider: Boolean,
   modifier: Modifier = Modifier,
 ) {
@@ -185,6 +190,8 @@ fun FileListRow(
           onActionOpenWith = onActionOpenWith,
           onActionViewDetails = onActionViewDetails,
           onActionShare = onActionShare,
+          onActionAddToCollection = onActionAddToCollection,
+          onActionEdit = onActionEdit,
         )
         if (item.isDirectory) {
           Icon(
@@ -226,6 +233,8 @@ fun FileGridCard(
   onActionOpenWith: () -> Unit,
   onActionViewDetails: () -> Unit,
   onActionShare: () -> Unit,
+  onActionAddToCollection: () -> Unit = {},
+  onActionEdit: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val haptics = LocalHapticFeedback.current
@@ -351,6 +360,8 @@ fun FileGridCard(
             onActionOpenWith = onActionOpenWith,
             onActionViewDetails = onActionViewDetails,
             onActionShare = onActionShare,
+            onActionAddToCollection = onActionAddToCollection,
+            onActionEdit = onActionEdit,
           )
         }
       }
@@ -398,6 +409,8 @@ private fun FileOverflowMenuButton(
   onActionOpenWith: () -> Unit,
   onActionViewDetails: () -> Unit,
   onActionShare: () -> Unit,
+  onActionAddToCollection: () -> Unit,
+  onActionEdit: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   var othersExpanded by remember(expanded) { mutableStateOf(false) }
@@ -419,6 +432,15 @@ private fun FileOverflowMenuButton(
       expanded = expanded,
       onDismissRequest = onDismiss,
     ) {
+      val viewerType = FileFormatUtils.detectViewerType(item)
+      if (onActionEdit != null && !item.isDirectory && (viewerType == ViewerType.IMAGE || viewerType == ViewerType.VIDEO)) {
+        DropdownMenuItem(
+          text = { Text(stringResource(R.string.action_edit)) },
+          leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+          onClick = onActionEdit,
+          modifier = Modifier.testTag("context_edit_${item.displayName}"),
+        )
+      }
       DropdownMenuItem(
         text = { Text(stringResource(R.string.action_copy)) },
         leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
@@ -438,6 +460,12 @@ private fun FileOverflowMenuButton(
         },
         onClick = onActionMove,
         modifier = Modifier.testTag("context_move_${item.displayName}"),
+      )
+      DropdownMenuItem(
+        text = { Text(stringResource(R.string.action_add_to_collection)) },
+        leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, contentDescription = null) },
+        onClick = onActionAddToCollection,
+        modifier = Modifier.testTag("context_collection_${item.displayName}"),
       )
       if (!item.isDirectory) {
         DropdownMenuItem(

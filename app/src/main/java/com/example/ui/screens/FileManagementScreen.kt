@@ -16,10 +16,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,15 +40,18 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
@@ -79,22 +84,28 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.CategoryFolderGroup
 import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
 import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.StorageItem
 import com.example.data.TrashedEntry
+import com.example.data.ViewerType
 import com.example.ui.LocusUiState
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
+import com.example.ui.components.MediaGridTile
 import com.example.ui.components.SelectionIndicator
 import com.example.ui.components.StorageCategoryBadge
 import com.example.ui.components.StorageItemBadge
+import com.example.ui.components.StorageItemGridPreview
 
 @Composable
 fun FileManagementScreen(
@@ -103,6 +114,8 @@ fun FileManagementScreen(
   onOpenSettings: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onCloseCategory: () -> Unit,
+  onOpenCategoryFolder: (String) -> Unit = {},
+  onCloseCategoryFolder: () -> Unit = {},
   onRefreshSummary: () -> Unit,
   onRefreshInstalledApps: () -> Unit,
   onCategorySearchChange: (String) -> Unit,
@@ -128,14 +141,19 @@ fun FileManagementScreen(
   onRequestPermanentDelete: (List<TrashedEntry>) -> Unit,
   onConfirmPermanentDelete: () -> Unit,
   onDismissPermanentDelete: () -> Unit,
+  onOpenCollections: () -> Unit = {},
+  onAddToCollection: (StorageItem) -> Unit = {},
+  onEditItem: (StorageItem) -> Unit = {},
 ) {
   val selectedCategory = uiState.selectedCategory
 
-  BackHandler(enabled = selectedCategory != null) {
-    when {
-      uiState.isSelectionMode -> Unit
-      uiState.isTrashSelectionMode -> Unit
-      else -> onCloseCategory()
+  BackHandler(
+    enabled = selectedCategory != null && !uiState.isSelectionMode && !uiState.isTrashSelectionMode,
+  ) {
+    if (selectedCategory != null && selectedCategory.isFolderGrouped && uiState.selectedCategoryFolderPath != null) {
+      onCloseCategoryFolder()
+    } else {
+      onCloseCategory()
     }
   }
 
@@ -158,6 +176,7 @@ fun FileManagementScreen(
       CategoryOverviewGrid(
         uiState = uiState,
         onOpenStorageSelector = onOpenStorageSelector,
+        onOpenCollections = onOpenCollections,
         onOpenCategory = onOpenCategory,
         onRefreshSummary = onRefreshSummary,
       )
@@ -187,6 +206,8 @@ fun FileManagementScreen(
         category = category,
         uiState = uiState,
         onBack = onCloseCategory,
+        onOpenCategoryFolder = onOpenCategoryFolder,
+        onCloseCategoryFolder = onCloseCategoryFolder,
         onSearchChange = onCategorySearchChange,
         onFileClick = onFileClick,
         onFileLongClick = onFileLongClick,
@@ -200,6 +221,8 @@ fun FileManagementScreen(
         onOpenWithExternal = onOpenWithExternal,
         onShareItem = onShareItem,
         onMoveToTrash = onMoveToTrash,
+        onAddToCollection = onAddToCollection,
+        onEditItem = onEditItem,
       )
     }
   }
@@ -218,6 +241,7 @@ fun FileManagementScreen(
 private fun CategoryOverviewGrid(
   uiState: LocusUiState,
   onOpenStorageSelector: () -> Unit,
+  onOpenCollections: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onRefreshSummary: () -> Unit,
 ) {
@@ -230,6 +254,7 @@ private fun CategoryOverviewGrid(
       ManagementCategory.VIDEOS,
       ManagementCategory.AUDIO,
       ManagementCategory.DOCUMENTS,
+      ManagementCategory.DOWNLOADS,
       ManagementCategory.APPS,
       ManagementCategory.ARCHIVES,
       ManagementCategory.RECENT,
@@ -336,6 +361,63 @@ private fun CategoryOverviewGrid(
         }
       }
 
+      item(span = { GridItemSpan(maxLineSpan) }, key = "collections_overview_banner") {
+        Surface(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(18.dp))
+              .clickable(onClick = onOpenCollections)
+              .testTag("manage_collections_card"),
+          shape = RoundedCornerShape(18.dp),
+          color = colors.surfaceContainerLow,
+          border = BorderStroke(0.5.dp, colors.outlineVariant),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+              modifier =
+                Modifier.size(44.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(colors.secondaryContainer),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.CollectionsBookmark,
+                contentDescription = null,
+                tint = colors.onSecondaryContainer,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.collections_title),
+                style = typography.titleSmall,
+                color = colors.onSurface,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text =
+                  stringResource(R.string.collections_count_format, uiState.collections.size) +
+                    " • " +
+                    stringResource(R.string.collections_subtitle),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+              contentDescription = null,
+              tint = colors.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
       items(categories, key = { it.name }) { category ->
         val count = uiState.categoryCounts[category] ?: 0
         CategoryCard(
@@ -423,6 +505,8 @@ private fun CategoryFilesScreen(
   category: ManagementCategory,
   uiState: LocusUiState,
   onBack: () -> Unit,
+  onOpenCategoryFolder: (String) -> Unit,
+  onCloseCategoryFolder: () -> Unit,
   onSearchChange: (String) -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onFileLongClick: (StorageItem) -> Unit,
@@ -436,10 +520,24 @@ private fun CategoryFilesScreen(
   onOpenWithExternal: (StorageItem) -> Unit,
   onShareItem: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
+  onAddToCollection: (StorageItem) -> Unit,
+  onEditItem: (StorageItem) -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val (titleRes, _) = categoryMeta(category)
+  val isInsideCategoryFolder =
+    category.isFolderGrouped && uiState.selectedCategoryFolderPath != null
+  val isFolderOverview =
+    category.isFolderGrouped &&
+      uiState.selectedCategoryFolderPath == null &&
+      uiState.categorySearchQuery.isBlank()
+  val currentFolderGroup =
+    remember(uiState.categoryFolderGroups, uiState.selectedCategoryFolderPath) {
+      uiState.selectedCategoryFolderPath?.let { path ->
+        uiState.categoryFolderGroups.firstOrNull { it.folderPath == path }
+      }
+    }
 
   Column(modifier = Modifier.fillMaxSize()) {
     Row(
@@ -447,7 +545,13 @@ private fun CategoryFilesScreen(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       IconButton(
-        onClick = onBack,
+        onClick = {
+          if (isInsideCategoryFolder) {
+            onCloseCategoryFolder()
+          } else {
+            onBack()
+          }
+        },
         modifier = Modifier.minimumInteractiveComponentSize().testTag("category_back_button"),
       ) {
         Icon(
@@ -455,14 +559,38 @@ private fun CategoryFilesScreen(
           contentDescription = stringResource(R.string.cd_navigate_up),
         )
       }
+      if (currentFolderGroup != null) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = currentFolderGroup.folderName,
+            style = typography.titleMedium,
+            color = colors.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "${stringResource(titleRes)} • ${currentFolderGroup.parentLocationHint}",
+            style = typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      } else {
+        Text(
+          text = stringResource(titleRes),
+          style = typography.titleMedium,
+          color = colors.onBackground,
+          modifier = Modifier.weight(1f),
+        )
+      }
       Text(
-        text = stringResource(titleRes),
-        style = typography.titleMedium,
-        color = colors.onBackground,
-        modifier = Modifier.weight(1f),
-      )
-      Text(
-        text = stringResource(R.string.item_count_format, uiState.filteredCategoryItems.size),
+        text =
+          if (isFolderOverview) {
+            stringResource(R.string.category_folders_count_format, uiState.categoryFolderGroups.size)
+          } else {
+            stringResource(R.string.item_count_format, uiState.filteredCategoryItems.size)
+          },
         style = typography.labelSmall,
         color = colors.onSurfaceVariant,
         modifier = Modifier.padding(end = 12.dp),
@@ -481,6 +609,9 @@ private fun CategoryFilesScreen(
         when {
           uiState.isLoadingCategoryItems -> "loading"
           uiState.categoryErrorMessage != null -> "error"
+          isFolderOverview && uiState.categoryFolderGroups.isEmpty() -> "empty"
+          isFolderOverview && categoryViewMode == FileViewMode.GRID -> "folder_grid"
+          isFolderOverview -> "folder_list"
           uiState.filteredCategoryItems.isEmpty() -> "empty"
           categoryViewMode == FileViewMode.GRID -> "grid"
           else -> "list"
@@ -528,37 +659,110 @@ private fun CategoryFilesScreen(
               icon = Icons.Outlined.InsertDriveFile,
             )
           }
-          "grid" -> {
+          "folder_grid" -> {
             LazyVerticalGrid(
               columns = GridCells.Adaptive(minSize = 156.dp),
               contentPadding = PaddingValues(12.dp),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.fillMaxSize().testTag("category_file_grid"),
+              modifier = Modifier.fillMaxSize().testTag("category_folder_grid"),
             ) {
-              items(uiState.filteredCategoryItems, key = { it.path }) { item ->
-                val isSelected = item.path in uiState.selectedItemPaths
-                FileGridCard(
-                  item = item,
-                  showExtension = uiState.appSettings.showExtensions,
-                  isSelectionMode = uiState.isSelectionMode,
-                  isSelected = isSelected,
-                  isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
-                  onClick = {
-                    if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
-                  },
-                  onLongClick = { onFileLongClick(item) },
-                  onMoreClick = { onShowContextMenu(item) },
-                  onDismissContextMenu = onDismissContextMenu,
-                  onActionCopy = { onStartCopy(item) },
-                  onActionRename = { onOpenRename(item) },
-                  onActionMove = { onStartMove(item) },
-                  onActionMoveToTrash = { onMoveToTrash(item) },
-                  onActionOpenWith = { onOpenWithExternal(item) },
-                  onActionViewDetails = { onOpenFileDetails(item) },
-                  onActionShare = { onShareItem(item) },
+              items(uiState.categoryFolderGroups, key = { it.folderPath }) { group ->
+                CategoryFolderGridCard(
+                  group = group,
+                  onClick = { onOpenCategoryFolder(group.folderPath) },
                   modifier = Modifier.animateItem(),
                 )
+              }
+            }
+          }
+          "folder_list" -> {
+            LazyColumn(
+              modifier = Modifier.fillMaxSize().testTag("category_folder_list"),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              itemsIndexed(
+                items = uiState.categoryFolderGroups,
+                key = { _, group -> group.folderPath },
+              ) { index, group ->
+                CategoryFolderListRow(
+                  group = group,
+                  showDivider = index < uiState.categoryFolderGroups.lastIndex,
+                  onClick = { onOpenCategoryFolder(group.folderPath) },
+                  modifier = Modifier.animateItem(),
+                )
+              }
+            }
+          }
+          "grid" -> {
+            val isMediaGallery =
+              category == ManagementCategory.IMAGES || category == ManagementCategory.VIDEOS
+            if (isMediaGallery) {
+              BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val baseCols = uiState.appSettings.mediaGridColumns
+                val columns =
+                  if (maxWidth >= 600.dp) (baseCols + 2).coerceAtLeast(4) else baseCols
+                LazyVerticalGrid(
+                  columns = GridCells.Fixed(columns),
+                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
+                  verticalArrangement = Arrangement.spacedBy(3.dp),
+                  modifier = Modifier.fillMaxSize().testTag("category_file_grid"),
+                ) {
+                  items(uiState.filteredCategoryItems, key = { it.path }) { item ->
+                    val isSelected = item.path in uiState.selectedItemPaths
+                    MediaGridTile(
+                      item = item,
+                      isSelectionMode = uiState.isSelectionMode,
+                      isSelected = isSelected,
+                      onClick = {
+                        if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
+                      },
+                      onLongClick = { onFileLongClick(item) },
+                      modifier = Modifier.animateItem(),
+                    )
+                  }
+                }
+              }
+            } else {
+              LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 156.dp),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().testTag("category_file_grid"),
+              ) {
+                items(uiState.filteredCategoryItems, key = { it.path }) { item ->
+                  val isSelected = item.path in uiState.selectedItemPaths
+                  FileGridCard(
+                    item = item,
+                    showExtension = uiState.appSettings.showExtensions,
+                    isSelectionMode = uiState.isSelectionMode,
+                    isSelected = isSelected,
+                    isContextMenuExpanded = uiState.contextMenuFile?.path == item.path,
+                    onClick = {
+                      if (uiState.isSelectionMode) onToggleItemSelection(item) else onFileClick(item)
+                    },
+                    onLongClick = { onFileLongClick(item) },
+                    onMoreClick = { onShowContextMenu(item) },
+                    onDismissContextMenu = onDismissContextMenu,
+                    onActionCopy = { onStartCopy(item) },
+                    onActionRename = { onOpenRename(item) },
+                    onActionMove = { onStartMove(item) },
+                    onActionMoveToTrash = { onMoveToTrash(item) },
+                    onActionOpenWith = { onOpenWithExternal(item) },
+                    onActionViewDetails = { onOpenFileDetails(item) },
+                    onActionShare = { onShareItem(item) },
+                    onActionAddToCollection = { onAddToCollection(item) },
+                    onActionEdit =
+                      if (FileFormatUtils.detectViewerType(item).let { it == ViewerType.IMAGE || it == ViewerType.VIDEO }) {
+                        { onEditItem(item) }
+                      } else {
+                        null
+                      },
+                    modifier = Modifier.animateItem(),
+                  )
+                }
               }
             }
           }
@@ -591,6 +795,13 @@ private fun CategoryFilesScreen(
                   onActionOpenWith = { onOpenWithExternal(item) },
                   onActionViewDetails = { onOpenFileDetails(item) },
                   onActionShare = { onShareItem(item) },
+                  onActionAddToCollection = { onAddToCollection(item) },
+                  onActionEdit =
+                    if (FileFormatUtils.detectViewerType(item).let { it == ViewerType.IMAGE || it == ViewerType.VIDEO }) {
+                      { onEditItem(item) }
+                    } else {
+                      null
+                    },
                   showDivider = index < uiState.filteredCategoryItems.lastIndex,
                   modifier = Modifier.animateItem(),
                 )
@@ -599,6 +810,191 @@ private fun CategoryFilesScreen(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun CategoryFolderGridCard(
+  group: CategoryFolderGroup,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Surface(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(16.dp))
+        .clickable(onClick = onClick)
+        .testTag("category_folder_grid_${group.folderName}"),
+    shape = RoundedCornerShape(16.dp),
+    color = colors.surfaceContainer,
+    tonalElevation = 1.dp,
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.8f)),
+  ) {
+    Column(modifier = Modifier.padding(8.dp)) {
+      Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.1f)) {
+        val preview = group.previewItem
+        if (preview != null) {
+          StorageItemGridPreview(
+            item = preview,
+            height = 148.dp,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Box(
+            modifier =
+              Modifier.fillMaxSize()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.primaryContainer.copy(alpha = 0.62f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Folder,
+              contentDescription = stringResource(R.string.cd_folder_icon),
+              tint = colors.primary,
+              modifier = Modifier.size(36.dp),
+            )
+          }
+        }
+
+        Row(
+          modifier =
+            Modifier.align(Alignment.TopStart)
+              .padding(6.dp)
+              .clip(RoundedCornerShape(8.dp))
+              .background(colors.surface.copy(alpha = 0.90f))
+              .border(0.5.dp, colors.outlineVariant, RoundedCornerShape(8.dp))
+              .padding(horizontal = 7.dp, vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Folder,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(13.dp),
+          )
+          Text(
+            text = group.itemCount.toString(),
+            style = typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onSurface,
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+
+      Text(
+        text = group.folderName,
+        style = typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp),
+        color = colors.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+
+      Spacer(modifier = Modifier.height(3.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = group.parentLocationHint,
+          style = typography.labelSmall,
+          color = colors.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f).padding(end = 6.dp),
+        )
+        Text(
+          text = stringResource(R.string.item_count_format, group.itemCount),
+          style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+          color = colors.primary,
+          maxLines = 1,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CategoryFolderListRow(
+  group: CategoryFolderGroup,
+  showDivider: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .minimumInteractiveComponentSize()
+          .clip(RoundedCornerShape(14.dp))
+          .clickable(onClick = onClick)
+          .padding(horizontal = 12.dp, vertical = 12.dp)
+          .testTag("category_folder_row_${group.folderName}"),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(
+        modifier =
+          Modifier.size(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.primaryContainer),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Folder,
+          contentDescription = stringResource(R.string.cd_folder_icon),
+          tint = colors.primary,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+
+      Spacer(modifier = Modifier.width(14.dp))
+
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+      ) {
+        Text(
+          text = group.folderName,
+          style = typography.titleSmall,
+          color = colors.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text =
+            "${group.parentLocationHint} • ${stringResource(R.string.item_count_format, group.itemCount)}",
+          style = typography.bodySmall,
+          color = colors.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      Icon(
+        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+        contentDescription = null,
+        tint = colors.onSurfaceVariant,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    if (showDivider) {
+      HorizontalDivider(
+        modifier = Modifier.padding(start = 74.dp, end = 12.dp),
+        thickness = 0.5.dp,
+        color = colors.outlineVariant,
+      )
     }
   }
 }
@@ -967,6 +1363,7 @@ private fun categoryMeta(category: ManagementCategory): Pair<Int, ImageVector> {
     ManagementCategory.VIDEOS -> R.string.category_videos to Icons.Outlined.VideoFile
     ManagementCategory.AUDIO -> R.string.category_audio to Icons.Outlined.AudioFile
     ManagementCategory.DOCUMENTS -> R.string.category_documents to Icons.Outlined.Description
+    ManagementCategory.DOWNLOADS -> R.string.category_downloads to Icons.Outlined.Download
     ManagementCategory.APPS -> R.string.category_apps to Icons.Outlined.Android
     ManagementCategory.ARCHIVES -> R.string.category_archives to Icons.Outlined.FolderZip
     ManagementCategory.RECENT -> R.string.category_recent to Icons.Outlined.Schedule

@@ -5,6 +5,12 @@ import com.example.data.AppThemeMode
 import com.example.data.BatchOperationResult
 import com.example.data.BreadcrumbNode
 import com.example.data.CreateEntryResult
+import com.example.data.CropAspectRatio
+import com.example.data.CropDragHandle
+import com.example.data.CropGeometryUtils
+import com.example.data.CropTransformState
+import com.example.data.EditorHistoryState
+import com.example.data.EditorStroke
 import com.example.data.FileCategory
 import com.example.data.FileDetailsInfo
 import com.example.data.FileExtraMetadata
@@ -12,18 +18,27 @@ import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
 import com.example.data.FileThumbnailLoader
 import com.example.data.FileViewMode
+import com.example.data.FreeCornerHandle
+import com.example.data.ImageEditorDocumentState
 import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
+import com.example.data.NormalizedPoint
+import com.example.data.NormalizedRect
+import com.example.data.QuadCorners
 import com.example.data.RenameResult
 import com.example.data.SettingsRepository
+import com.example.data.SortBy
+import com.example.data.SortOrder
 import com.example.data.StorageItem
 import com.example.data.StorageKind
 import com.example.data.StorageRoot
+import com.example.data.StrokeKind
 import com.example.data.TextEncodingUtils
 import com.example.data.TransferMode
 import com.example.data.TrashedEntry
+import com.example.data.UiScalePreset
 import com.example.data.UnmountedExternalVolume
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
@@ -51,6 +66,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -82,6 +98,10 @@ class LocusUnitTest {
       state.value = state.value.copy(themeMode = mode)
     }
 
+    override suspend fun setUiScalePreset(preset: UiScalePreset) {
+      state.value = state.value.copy(uiScalePreset = preset)
+    }
+
     override suspend fun setViewMode(mode: FileViewMode) {
       state.value = state.value.copy(viewMode = mode)
     }
@@ -96,6 +116,10 @@ class LocusUnitTest {
 
     override suspend fun setOtherCategoryViewMode(mode: FileViewMode) {
       state.value = state.value.copy(otherCategoryViewMode = mode)
+    }
+
+    override suspend fun setMediaGridColumns(columns: Int) {
+      state.value = state.value.copy(mediaGridColumns = columns)
     }
 
     override suspend fun setShowExtensions(show: Boolean) {
@@ -120,6 +144,18 @@ class LocusUnitTest {
 
     override suspend fun setVideoOrientationMode(mode: VideoOrientationMode) {
       state.value = state.value.copy(videoOrientationMode = mode)
+    }
+
+    override suspend fun setSortBy(sortBy: SortBy) {
+      state.value = state.value.copy(sortBy = sortBy)
+    }
+
+    override suspend fun setSortOrder(sortOrder: SortOrder) {
+      state.value = state.value.copy(sortOrder = sortOrder)
+    }
+
+    override suspend fun setSort(sortBy: SortBy, sortOrder: SortOrder) {
+      state.value = state.value.copy(sortBy = sortBy, sortOrder = sortOrder)
     }
   }
 
@@ -169,6 +205,9 @@ class LocusUnitTest {
 
     override suspend fun listSubfolders(directoryPath: String): Result<List<StorageItem>> =
       Result.success(folderItems[directoryPath]?.filter { it.isDirectory }.orEmpty())
+
+    override suspend fun refreshExistingItem(item: StorageItem): StorageItem? =
+      folderItems[item.parentPath]?.firstOrNull { it.path == item.path }
 
     override suspend fun getFileDetails(item: StorageItem): Result<FileDetailsInfo> =
       Result.success(
@@ -287,7 +326,50 @@ class LocusUnitTest {
 
     override suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit> {
       fileContents[item.path] = bytes
+      folderItems[item.parentPath]?.let { list ->
+        val idx = list.indexOfFirst { it.path == item.path }
+        if (idx >= 0) {
+          list[idx] =
+            list[idx].copy(
+              sizeBytes = bytes.size.toLong(),
+              lastModifiedMillis = (list[idx].lastModifiedMillis ?: 0L) + 1000L,
+            )
+        }
+      }
       return Result.success(Unit)
+    }
+
+    override suspend fun saveNewImageCopy(
+      sourceItem: StorageItem,
+      desiredName: String,
+      bytes: ByteArray,
+    ): Result<StorageItem> {
+      val list = folderItems.getOrPut(sourceItem.parentPath) { mutableListOf() }
+      val uniqueName =
+        FileFormatUtils.generateUniqueFileName(
+          desiredName,
+          list.map { it.displayName }.toSet(),
+        )
+      val newPath = "${sourceItem.parentPath}/$uniqueName"
+      val ext = FileFormatUtils.extractExtension(uniqueName, isDirectory = false)
+      val mimeType =
+        when (ext?.lowercase()) {
+          "png" -> "image/png"
+          "webp" -> "image/webp"
+          else -> "image/jpeg"
+        }
+      val created =
+        sourceItem.copy(
+          path = newPath,
+          displayName = uniqueName,
+          extension = ext,
+          mimeType = mimeType,
+          sizeBytes = bytes.size.toLong(),
+          lastModifiedMillis = (sourceItem.lastModifiedMillis ?: 0L) + 2000L,
+        )
+      list.add(created)
+      fileContents[newPath] = bytes
+      return Result.success(created)
     }
 
     override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult {
@@ -349,6 +431,9 @@ class LocusUnitTest {
       allFiles.forEach { file ->
         val cat = FileFormatUtils.mapToManagementCategory(file)
         map[cat] = (map[cat] ?: 0) + 1
+        if (FileFormatUtils.isInDownloadFolder(file.parentPath)) {
+          map[ManagementCategory.DOWNLOADS] = (map[ManagementCategory.DOWNLOADS] ?: 0) + 1
+        }
       }
       map[ManagementCategory.RECENT] = allFiles.size
       map[ManagementCategory.TRASH] = trashStore.size
@@ -360,10 +445,11 @@ class LocusUnitTest {
     override suspend fun scanCategoryFiles(category: ManagementCategory): Result<List<StorageItem>> {
       val allFiles = folderItems.values.flatten().filter { !it.isDirectory }
       val filtered =
-        if (category == ManagementCategory.RECENT) {
-          allFiles
-        } else {
-          allFiles.filter { FileFormatUtils.mapToManagementCategory(it) == category }
+        when (category) {
+          ManagementCategory.RECENT -> allFiles
+          ManagementCategory.DOWNLOADS ->
+            allFiles.filter { FileFormatUtils.isInDownloadFolder(it.parentPath) }
+          else -> allFiles.filter { FileFormatUtils.mapToManagementCategory(it) == category }
         }
       return Result.success(filtered)
     }
@@ -840,4 +926,750 @@ class LocusUnitTest {
       tempZip.delete()
     }
   }
+
+  @Test
+  fun `media categories group by folder and downloads category filters download folder`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val downloadDir = "$root/Download"
+      val downloadSubDir = "$root/Download/Wallpapers"
+      val cameraDir = "$root/DCIM/Camera"
+      val musicDir = "$root/Music"
+
+      val dlPhoto =
+        StorageItem(
+          path = "$downloadDir/receipt.png",
+          parentPath = downloadDir,
+          displayName = "receipt.png",
+          extension = "png",
+          mimeType = "image/png",
+          sizeBytes = 1024L,
+          lastModifiedMillis = 1700000005000L,
+          isDirectory = false,
+        )
+      val dlSubPhoto =
+        StorageItem(
+          path = "$downloadSubDir/wall.jpg",
+          parentPath = downloadSubDir,
+          displayName = "wall.jpg",
+          extension = "jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = 2048L,
+          lastModifiedMillis = 1700000003000L,
+          isDirectory = false,
+        )
+      val cameraPhoto =
+        StorageItem(
+          path = "$cameraDir/IMG_01.jpg",
+          parentPath = cameraDir,
+          displayName = "IMG_01.jpg",
+          extension = "jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = 4096L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = false,
+        )
+      val dlPdf =
+        StorageItem(
+          path = "$downloadDir/manual.pdf",
+          parentPath = downloadDir,
+          displayName = "manual.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 8192L,
+          lastModifiedMillis = 1700000004000L,
+          isDirectory = false,
+        )
+      val musicAudio =
+        StorageItem(
+          path = "$musicDir/bgm.mp3",
+          parentPath = musicDir,
+          displayName = "bgm.mp3",
+          extension = "mp3",
+          mimeType = "audio/mpeg",
+          sizeBytes = 3072L,
+          lastModifiedMillis = 1700000001000L,
+          isDirectory = false,
+        )
+
+      assertTrue(ManagementCategory.IMAGES.isFolderGrouped)
+      assertTrue(ManagementCategory.VIDEOS.isFolderGrouped)
+      assertTrue(ManagementCategory.AUDIO.isFolderGrouped)
+      assertFalse(ManagementCategory.DOWNLOADS.isFolderGrouped)
+      assertFalse(ManagementCategory.DOCUMENTS.isFolderGrouped)
+
+      assertTrue(FileFormatUtils.isInDownloadFolder(downloadDir))
+      assertTrue(FileFormatUtils.isInDownloadFolder(downloadSubDir))
+      assertFalse(FileFormatUtils.isInDownloadFolder(cameraDir))
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              downloadDir to mutableListOf(dlPhoto, dlPdf),
+              downloadSubDir to mutableListOf(dlSubPhoto),
+              cameraDir to mutableListOf(cameraPhoto),
+              musicDir to mutableListOf(musicAudio),
+            ),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      viewModel.selectTab(MainTab.FILE_MANAGEMENT)
+      advanceUntilIdle()
+      assertEquals(3, viewModel.uiState.value.categoryCounts[ManagementCategory.IMAGES])
+      assertEquals(3, viewModel.uiState.value.categoryCounts[ManagementCategory.DOWNLOADS])
+
+      // Opening IMAGES groups items into Camera, Download, Wallpapers folders (NAME ASC by default)
+      viewModel.openCategory(ManagementCategory.IMAGES)
+      advanceUntilIdle()
+      val groups = viewModel.uiState.value.categoryFolderGroups
+      assertEquals(3, groups.size)
+      assertEquals("Camera", groups[0].folderName)
+      assertEquals(1, groups[0].itemCount)
+      assertNull(viewModel.uiState.value.selectedCategoryFolderPath)
+
+      // Switching sort to DATE_MODIFIED DESC puts Download (newest photo) first
+      viewModel.updateSortBy(SortBy.DATE_MODIFIED)
+      viewModel.updateSortOrder(SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals("Download", viewModel.uiState.value.categoryFolderGroups[0].folderName)
+      viewModel.updateSortBy(SortBy.NAME)
+      viewModel.updateSortOrder(SortOrder.ASCENDING)
+      advanceUntilIdle()
+
+      // Opening a specific folder scopes filteredCategoryItems to that folder
+      viewModel.openCategoryFolder(cameraDir)
+      assertEquals(cameraDir, viewModel.uiState.value.selectedCategoryFolderPath)
+      assertEquals(listOf(cameraPhoto), viewModel.uiState.value.filteredCategoryItems)
+
+      // Closing the folder returns to the folder-grouped view
+      viewModel.closeCategoryFolder()
+      assertNull(viewModel.uiState.value.selectedCategoryFolderPath)
+      assertEquals(3, viewModel.uiState.value.filteredCategoryItems.size)
+
+      // Opening DOWNLOADS shows all files in Download folder & subfolders without folder grouping
+      viewModel.openCategory(ManagementCategory.DOWNLOADS)
+      advanceUntilIdle()
+      assertTrue(viewModel.uiState.value.categoryFolderGroups.isEmpty())
+      assertEquals(3, viewModel.uiState.value.filteredCategoryItems.size)
+    }
+
+  @Test
+  fun `ui scale preset defaults to standard ratio and supports two smaller levels`() =
+    runTest {
+      assertEquals(1.0f, UiScalePreset.DEFAULT.scaleFactor, 0.001f)
+      assertTrue(UiScalePreset.COMPACT.scaleFactor < UiScalePreset.DEFAULT.scaleFactor)
+      assertTrue(UiScalePreset.SMALL.scaleFactor < UiScalePreset.COMPACT.scaleFactor)
+
+      val viewModel = LocusViewModel(FakeFileRepository(), FakeSettingsRepository())
+      advanceUntilIdle()
+      assertEquals(UiScalePreset.DEFAULT, viewModel.uiState.value.appSettings.uiScalePreset)
+
+      viewModel.updateUiScalePreset(UiScalePreset.COMPACT)
+      advanceUntilIdle()
+      assertEquals(UiScalePreset.COMPACT, viewModel.uiState.value.appSettings.uiScalePreset)
+
+      viewModel.updateUiScalePreset(UiScalePreset.SMALL)
+      advanceUntilIdle()
+      assertEquals(UiScalePreset.SMALL, viewModel.uiState.value.appSettings.uiScalePreset)
+    }
+
+  @Test
+  fun `collections group files without moving them and sync renames or delete cleanly`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val downloadDir = "$root/Download"
+      val cameraDir = "$root/DCIM/Camera"
+
+      val docsFolder =
+        StorageItem(
+          path = "$root/Documents",
+          parentPath = root,
+          displayName = "Documents",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        )
+      val reportPdf =
+        StorageItem(
+          path = "$downloadDir/report.pdf",
+          parentPath = downloadDir,
+          displayName = "report.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 4096L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = false,
+        )
+      val photoJpg =
+        StorageItem(
+          path = "$cameraDir/photo.jpg",
+          parentPath = cameraDir,
+          displayName = "photo.jpg",
+          extension = "jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = 2048L,
+          lastModifiedMillis = 1700000001000L,
+          isDirectory = false,
+        )
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              root to mutableListOf(docsFolder),
+              downloadDir to mutableListOf(reportPdf),
+              cameraDir to mutableListOf(photoJpg),
+              "$root/Documents" to mutableListOf(),
+            ),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      viewModel.createCollection("仕事資料", 2)
+      advanceUntilIdle()
+      val created = viewModel.uiState.value.collections.single()
+      assertEquals("仕事資料", created.name)
+      assertEquals(2, created.colorIndex)
+
+      viewModel.openAddToCollectionSheet(listOf(reportPdf, photoJpg, docsFolder))
+      viewModel.toggleTargetsInCollection(created)
+      advanceUntilIdle()
+      viewModel.dismissAddToCollectionSheet()
+
+      // Storage locations on disk remain unchanged
+      assertTrue(repo.folderItems[downloadDir]?.any { it.path == reportPdf.path } == true)
+      assertTrue(repo.folderItems[cameraDir]?.any { it.path == photoJpg.path } == true)
+      assertTrue(repo.folderItems[root]?.any { it.path == docsFolder.path } == true)
+
+      val memberships = viewModel.uiState.value.allCollectionMemberships
+      assertTrue(created.id in memberships[reportPdf.path].orEmpty())
+      assertTrue(created.id in memberships[photoJpg.path].orEmpty())
+      assertTrue(created.id in memberships[docsFolder.path].orEmpty())
+
+      viewModel.openCollections(created.id)
+      advanceUntilIdle()
+      assertTrue(viewModel.uiState.value.isCollectionsOpen)
+      assertEquals(3, viewModel.uiState.value.activeCollectionEntries.size)
+
+      viewModel.onCollectionSearchQueryChange("report")
+      assertEquals(1, viewModel.uiState.value.filteredCollectionEntries.size)
+      assertEquals("report.pdf", viewModel.uiState.value.filteredCollectionEntries[0].item.displayName)
+      viewModel.onCollectionSearchQueryChange("")
+      assertEquals(3, viewModel.uiState.value.filteredCollectionEntries.size)
+
+      // Rename collection
+      viewModel.updateCollection(created.id, "案件A", 4)
+      advanceUntilIdle()
+      assertEquals("案件A", viewModel.uiState.value.activeCollection?.name)
+      assertEquals(4, viewModel.uiState.value.activeCollection?.colorIndex)
+
+      // Renaming source file syncs the entry inside the collection
+      viewModel.openRenameDialog(reportPdf)
+      viewModel.confirmRename("report_v2.pdf")
+      advanceUntilIdle()
+      assertTrue(
+        viewModel.uiState.value.activeCollectionEntries.any {
+          it.item.displayName == "report_v2.pdf" && it.item.path == "$downloadDir/report_v2.pdf"
+        },
+      )
+
+      // Deleting collection does NOT delete underlying files
+      viewModel.requestDeleteCollection(viewModel.uiState.value.activeCollection!!)
+      viewModel.confirmDeleteCollection()
+      advanceUntilIdle()
+      assertTrue(viewModel.uiState.value.collections.isEmpty())
+      assertTrue(repo.folderItems[downloadDir]?.any { it.displayName == "report_v2.pdf" } == true)
+      assertTrue(repo.folderItems[cameraDir]?.any { it.path == photoJpg.path } == true)
+    }
+
+  @Test
+  fun `collections support auto-add on create, missing file cleanup, and opening original location`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val downloadDir = "$root/Download"
+      val picturesDir = "$root/Pictures"
+
+      val docFile =
+        StorageItem(
+          path = "$downloadDir/doc.txt",
+          parentPath = downloadDir,
+          displayName = "doc.txt",
+          extension = "txt",
+          mimeType = "text/plain",
+          sizeBytes = 512L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = false,
+        )
+      val picFile =
+        StorageItem(
+          path = "$picturesDir/pic.png",
+          parentPath = picturesDir,
+          displayName = "pic.png",
+          extension = "png",
+          mimeType = "image/png",
+          sizeBytes = 1024L,
+          lastModifiedMillis = 1700000003000L,
+          isDirectory = false,
+        )
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              root to mutableListOf(),
+              downloadDir to mutableListOf(docFile),
+              picturesDir to mutableListOf(picFile),
+            ),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Creating a collection while the AddToCollection sheet is open automatically adds targets
+      viewModel.openAddToCollectionSheet(listOf(docFile, picFile))
+      viewModel.createCollection("お気に入り", 1)
+      advanceUntilIdle()
+      assertNull(viewModel.uiState.value.addToCollectionTargets)
+      val favorite = viewModel.uiState.value.collections.single()
+      assertEquals(2, favorite.itemCount)
+
+      // Remove doc.txt externally from storage, then open collection detail
+      repo.folderItems[downloadDir]?.clear()
+      viewModel.openCollections(favorite.id)
+      advanceUntilIdle()
+      val entries = viewModel.uiState.value.activeCollectionEntries
+      assertEquals(2, entries.size)
+      assertFalse(entries.first { it.item.path == docFile.path }.existsOnStorage)
+      assertTrue(entries.first { it.item.path == picFile.path }.existsOnStorage)
+
+      // Clean up missing entries
+      viewModel.removeMissingFromActiveCollection()
+      advanceUntilIdle()
+      assertEquals(listOf(picFile.path), viewModel.uiState.value.activeCollectionEntries.map { it.item.path })
+
+      // Opening original location navigates Main Storage to Pictures
+      viewModel.openLocationInMainStorage(picFile)
+      advanceUntilIdle()
+      assertFalse(viewModel.uiState.value.isCollectionsOpen)
+      assertEquals(MainTab.MAIN_STORAGE, viewModel.uiState.value.selectedTab)
+      assertEquals(picturesDir, viewModel.uiState.value.breadcrumbs.last().path)
+      assertEquals(listOf(picFile), viewModel.uiState.value.allItems)
+    }
+
+  @Test
+  fun `sorting applies date, name, size, and type in ascending and descending order`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val dirBeta =
+        StorageItem(
+          path = "$root/BetaDir",
+          parentPath = root,
+          displayName = "BetaDir",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000005000L,
+          isDirectory = true,
+        )
+      val dirAlpha =
+        StorageItem(
+          path = "$root/AlphaDir",
+          parentPath = root,
+          displayName = "AlphaDir",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000001000L,
+          isDirectory = true,
+        )
+      val fileZebraTxt =
+        StorageItem(
+          path = "$root/zebra.txt",
+          parentPath = root,
+          displayName = "zebra.txt",
+          extension = "txt",
+          mimeType = "text/plain",
+          sizeBytes = 100L,
+          lastModifiedMillis = 1700000004000L,
+          isDirectory = false,
+        )
+      val fileApplePdf =
+        StorageItem(
+          path = "$root/apple.pdf",
+          parentPath = root,
+          displayName = "apple.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 5000L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = false,
+        )
+      val fileMangoBin =
+        StorageItem(
+          path = "$root/mango.bin",
+          parentPath = root,
+          displayName = "mango.bin",
+          extension = "bin",
+          mimeType = "application/octet-stream",
+          sizeBytes = 1500L,
+          lastModifiedMillis = 1700000003000L,
+          isDirectory = false,
+        )
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              root to mutableListOf(fileZebraTxt, dirBeta, fileApplePdf, dirAlpha, fileMangoBin),
+            ),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Default: NAME ASC (directories always stay before files)
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "apple.pdf", "mango.bin", "zebra.txt"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      // NAME DESC
+      viewModel.updateSortOrder(SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("BetaDir", "AlphaDir", "zebra.txt", "mango.bin", "apple.pdf"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      // DATE_MODIFIED ASC & DESC
+      viewModel.updateSortBy(SortBy.DATE_MODIFIED)
+      viewModel.updateSortOrder(SortOrder.ASCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "apple.pdf", "mango.bin", "zebra.txt"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      viewModel.updateSortOrder(SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("BetaDir", "AlphaDir", "zebra.txt", "mango.bin", "apple.pdf"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      // SIZE ASC & DESC
+      viewModel.updateSortBy(SortBy.SIZE)
+      viewModel.updateSortOrder(SortOrder.ASCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "zebra.txt", "mango.bin", "apple.pdf"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      viewModel.updateSortOrder(SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "apple.pdf", "mango.bin", "zebra.txt"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      // TYPE ASC & DESC (bin < pdf < txt)
+      viewModel.updateSortBy(SortBy.TYPE)
+      viewModel.updateSortOrder(SortOrder.ASCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "mango.bin", "apple.pdf", "zebra.txt"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      viewModel.updateSortOrder(SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("AlphaDir", "BetaDir", "zebra.txt", "apple.pdf", "mango.bin"),
+        viewModel.uiState.value.filteredItems.map { it.displayName },
+      )
+
+      // File Management category items also reflect live atomic sort updates
+      viewModel.selectTab(MainTab.FILE_MANAGEMENT)
+      viewModel.openCategory(ManagementCategory.RECENT)
+      advanceUntilIdle()
+      viewModel.updateSort(SortBy.SIZE, SortOrder.DESCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("apple.pdf", "mango.bin", "zebra.txt"),
+        viewModel.uiState.value.filteredCategoryItems.map { it.displayName },
+      )
+
+      viewModel.updateSort(SortBy.DATE_MODIFIED, SortOrder.ASCENDING)
+      advanceUntilIdle()
+      assertEquals(
+        listOf("apple.pdf", "mango.bin", "zebra.txt"),
+        viewModel.uiState.value.filteredCategoryItems.map { it.displayName },
+      )
+    }
+
+  @Test
+  fun `media grid defaults to 4 columns and image viewer delete removes or closes cleanly`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val dcimDir = "$root/DCIM"
+      val img1 =
+        StorageItem(
+          path = "$dcimDir/a.jpg",
+          parentPath = dcimDir,
+          displayName = "a.jpg",
+          extension = "jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = 1000L,
+          lastModifiedMillis = 1700000001000L,
+          isDirectory = false,
+        )
+      val img2 =
+        StorageItem(
+          path = "$dcimDir/b.png",
+          parentPath = dcimDir,
+          displayName = "b.png",
+          extension = "png",
+          mimeType = "image/png",
+          sizeBytes = 2000L,
+          lastModifiedMillis = 1700000002000L,
+          isDirectory = false,
+        )
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems = mutableMapOf(dcimDir to mutableListOf(img1, img2)),
+        )
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Default media grid column count is 4
+      assertEquals(AppSettings.DEFAULT_MEDIA_GRID_COLUMNS, viewModel.uiState.value.appSettings.mediaGridColumns)
+      assertEquals(4, viewModel.uiState.value.appSettings.mediaGridColumns)
+
+      viewModel.updateMediaGridColumns(3)
+      advanceUntilIdle()
+      assertEquals(3, viewModel.uiState.value.appSettings.mediaGridColumns)
+
+      viewModel.updateMediaGridColumns(5)
+      advanceUntilIdle()
+      assertEquals(5, viewModel.uiState.value.appSettings.mediaGridColumns)
+
+      // Open image folder and preview img1
+      viewModel.openFolder(
+        StorageItem(
+          path = dcimDir,
+          parentPath = root,
+          displayName = "DCIM",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        ),
+      )
+      advanceUntilIdle()
+      viewModel.requestOpenFile(img1)
+      val viewer1 = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageViewer
+      assertNotNull(viewer1)
+      assertEquals(2, viewer1!!.items.size)
+
+      // Delete first image while staying in viewer -> viewer retains remaining image
+      viewModel.deleteImageFromViewer(img1)
+      advanceUntilIdle()
+      val viewer2 = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageViewer
+      assertNotNull(viewer2)
+      assertEquals(listOf(img2), viewer2!!.items)
+      assertEquals(1, repo.trashStore.size)
+
+      // Delete last image -> viewer closes automatically
+      viewModel.deleteImageFromViewer(img2)
+      advanceUntilIdle()
+      assertNull(viewModel.uiState.value.activeViewer)
+      assertEquals(2, repo.trashStore.size)
+
+      // GPS coordinates count as rich metadata
+      assertTrue(FileExtraMetadata(gpsLatitude = 35.681236, gpsLongitude = 139.767125).hasRichMetadata)
+    }
+
+  @Test
+  fun `editor history supports undo redo and clears redo branch on new commit`() {
+    var history = EditorHistoryState()
+    assertFalse(history.canUndo)
+    assertFalse(history.canRedo)
+
+    val step1 =
+      ImageEditorDocumentState(
+        crop = CropTransformState(rotationQuarterTurns = 1, flipHorizontal = true),
+      )
+    history = history.commit(step1)
+    assertTrue(history.canUndo)
+    assertFalse(history.canRedo)
+    assertEquals(1, history.current.crop.rotationQuarterTurns)
+    assertTrue(history.current.crop.flipHorizontal)
+
+    val step2 =
+      step1.copy(
+        strokes =
+          listOf(
+            EditorStroke(
+              id = 1L,
+              kind = StrokeKind.PEN,
+              points = listOf(NormalizedPoint(0.1f, 0.2f), NormalizedPoint(0.5f, 0.6f)),
+              colorArgb = 0xFFE53935.toInt(),
+              strokeWidthRatio = 0.01f,
+            ),
+          ),
+      )
+    history = history.commit(step2)
+    assertEquals(1, history.current.strokes.size)
+
+    history = history.undo()
+    assertTrue(history.canUndo)
+    assertTrue(history.canRedo)
+    assertEquals(0, history.current.strokes.size)
+    assertTrue(history.current.crop.flipHorizontal)
+
+    history = history.redo()
+    assertEquals(1, history.current.strokes.size)
+    assertFalse(history.canRedo)
+
+    history = history.undo()
+    val stepBranch =
+      history.current.copy(
+        crop = history.current.crop.copy(straightenDegrees = 12f),
+      )
+    history = history.commit(stepBranch)
+    assertFalse(history.canRedo)
+    assertEquals(12f, history.current.crop.straightenDegrees, 0.001f)
+  }
+
+  @Test
+  fun `crop geometry computes aspect rects, locked resize, pan, and quad bounds`() {
+    val stageAspect = 4f / 3f
+    val squareTarget = CropGeometryUtils.resolveTargetOutputAspect(CropAspectRatio.SQUARE_1_1, stageAspect)
+    assertNotNull(squareTarget)
+    val squareRect = CropGeometryUtils.computeCenteredCropRect(squareTarget, stageAspect)
+    val visualWidth = squareRect.width * stageAspect
+    val visualHeight = squareRect.height
+    assertEquals(1f, visualWidth / visualHeight, 0.02f)
+
+    val resized =
+      CropGeometryUtils.resizeCropRect(
+        current = squareRect,
+        handle = CropDragHandle.BOTTOM_RIGHT,
+        dx = -0.15f,
+        dy = -0.15f,
+        targetVisualAspect = squareTarget,
+        stageAspect = stageAspect,
+      )
+    assertEquals(1f, (resized.width * stageAspect) / resized.height, 0.03f)
+
+    val panned = CropGeometryUtils.panCropRect(resized, dx = 0.5f, dy = -0.5f)
+    assertTrue(panned.left >= 0f && panned.right <= 1f)
+    assertTrue(panned.top >= 0f && panned.bottom <= 1f)
+    assertEquals(resized.width, panned.width, 0.001f)
+    assertEquals(resized.height, panned.height, 0.001f)
+
+    val movedQuad =
+      QuadCorners.DEFAULT.updateCorner(FreeCornerHandle.TOP_LEFT, dx = 2f, dy = 2f)
+    assertTrue(movedQuad.topLeft.x <= movedQuad.topRight.x - 0.2f)
+    assertTrue(movedQuad.topLeft.y <= movedQuad.bottomLeft.y - 0.2f)
+
+    assertEquals("vacation_edited.png", CropGeometryUtils.buildEditedCopyFileName("vacation.PNG"))
+    assertEquals("scan_edited.jpg", CropGeometryUtils.buildEditedCopyFileName("scan.bmp"))
+  }
+
+  @Test
+  fun `viewmodel opens image editor and handles copy overwrite and discard navigation`() =
+    runTest {
+      val root = "/storage/emulated/0"
+      val dcimDir = "$root/DCIM"
+      val img =
+        StorageItem(
+          path = "$dcimDir/sunset.jpg",
+          parentPath = dcimDir,
+          displayName = "sunset.jpg",
+          extension = "jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = 128L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              root to
+                mutableListOf(
+                  StorageItem(
+                    path = dcimDir,
+                    parentPath = root,
+                    displayName = "DCIM",
+                    extension = null,
+                    mimeType = "inode/directory",
+                    sizeBytes = null,
+                    lastModifiedMillis = 1700000000000L,
+                    isDirectory = true,
+                  ),
+                ),
+              dcimDir to mutableListOf(img),
+            ),
+          fileContents = mutableMapOf(img.path to byteArrayOf(1, 2, 3, 4)),
+        )
+
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+      viewModel.openFolder(repo.folderItems[root]!!.first())
+      advanceUntilIdle()
+      viewModel.requestOpenFile(img)
+
+      val viewerBefore = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageViewer
+      assertNotNull(viewerBefore)
+
+      viewModel.openImageEditor(img)
+      val editorState = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageEditor
+      assertNotNull(editorState)
+      assertEquals(img, editorState!!.primaryItem)
+
+      // Discard / close returns to previous ImageViewer
+      viewModel.closeImageEditor()
+      assertEquals(viewerBefore, viewModel.uiState.value.activeViewer)
+
+      // Save as copy inserts edited file and opens it in ImageViewer
+      viewModel.openImageEditor(img)
+      val copySaved = viewModel.saveEditedImageAsCopy(img, "sunset_edited.jpg", byteArrayOf(9, 8, 7, 6, 5))
+      advanceUntilIdle()
+      assertTrue(copySaved)
+      val afterCopyViewer = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageViewer
+      assertNotNull(afterCopyViewer)
+      assertEquals(2, afterCopyViewer!!.items.size)
+      assertEquals("sunset_edited.jpg", afterCopyViewer.items[afterCopyViewer.initialIndex].displayName)
+      assertEquals(5, repo.fileContents["$dcimDir/sunset_edited.jpg"]?.size)
+
+      // Overwrite updates item metadata and returns to ImageViewer on same image
+      val editedCopy = afterCopyViewer.items[afterCopyViewer.initialIndex]
+      viewModel.openImageEditor(editedCopy)
+      val overwritten = viewModel.saveEditedImageOverwrite(editedCopy, byteArrayOf(10, 20, 30))
+      advanceUntilIdle()
+      assertTrue(overwritten)
+      val afterOverwriteViewer = viewModel.uiState.value.activeViewer as? ActiveViewerState.ImageViewer
+      assertNotNull(afterOverwriteViewer)
+      assertEquals(3L, afterOverwriteViewer!!.items[afterOverwriteViewer.initialIndex].sizeBytes)
+      assertArrayEquals(byteArrayOf(10, 20, 30), repo.fileContents[editedCopy.path])
+    }
 }

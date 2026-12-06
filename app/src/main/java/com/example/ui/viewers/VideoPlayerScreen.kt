@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -108,6 +109,7 @@ fun VideoPlayerScreen(
   onOpenExternal: (StorageItem) -> Unit,
   onViewDetails: (StorageItem) -> Unit,
   onShare: (StorageItem) -> Unit,
+  onEdit: (StorageItem) -> Unit = {},
 ) {
   val context = LocalContext.current
   val configuration = LocalConfiguration.current
@@ -336,6 +338,17 @@ fun VideoPlayerScreen(
     onOpenExternal = { onOpenExternal(item) },
     onViewDetails = { onViewDetails(item) },
     onShare = { onShare(item) },
+    extraActions = {
+      IconButton(
+        onClick = { onEdit(item) },
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("video_edit_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Edit,
+          contentDescription = stringResource(R.string.action_edit),
+        )
+      }
+    },
   ) { modifier ->
     Box(
       modifier =
@@ -377,13 +390,21 @@ fun VideoPlayerScreen(
       } else {
         AndroidView(
           factory = { ctx ->
-            PlayerView(ctx).apply {
+            (android.view.LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
               useController = false
               keepScreenOn = true
-              player = exoPlayer
+              player = if (isActive) exoPlayer else null
             }
           },
-          update = { view -> view.player = exoPlayer },
+          update = { view ->
+            val target = if (isActive) exoPlayer else null
+            if (view.player !== target) {
+              view.player = target
+            }
+          },
+          onRelease = { view ->
+            view.player = null
+          },
           modifier = Modifier.fillMaxSize(),
         )
 

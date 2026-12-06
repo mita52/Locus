@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,13 +39,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -120,50 +113,8 @@ fun AboutAppScreen(
             modifier = Modifier.fillMaxWidth(),
           ) {
             Column(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
-              // Developer Icon directly beneath the Developer Info title
-              Box(
-                modifier =
-                  Modifier.size(104.dp)
-                    .clip(CircleShape)
-                    .background(
-                      Brush.radialGradient(
-                        colors =
-                          listOf(
-                            colors.primaryContainer.copy(alpha = 0.65f),
-                            colors.surfaceContainerHigh,
-                          ),
-                      ),
-                    ),
-                contentAlignment = Alignment.Center,
-              ) {
-                Surface(
-                  shape = CircleShape,
-                  border = BorderStroke(2.dp, colors.primary.copy(alpha = 0.35f)),
-                  modifier = Modifier.size(92.dp).testTag("about_developer_icon"),
-                ) {
-                  Image(
-                    painter = painterResource(id = R.drawable.img_developer_avatar),
-                    contentDescription = stringResource(R.string.about_cd_developer_icon),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                  )
-                }
-              }
-
-              Spacer(modifier = Modifier.height(12.dp))
-
-              Text(
-                text = stringResource(R.string.about_value_developer),
-                style = typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onSurface,
-              )
-
-              Spacer(modifier = Modifier.height(18.dp))
-              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-
               AboutDetailRow(
                 label = stringResource(R.string.about_label_developer),
                 value = stringResource(R.string.about_value_developer),

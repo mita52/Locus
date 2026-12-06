@@ -117,6 +117,15 @@ fun FileDetailsBottomSheet(
       }
       meta.cameraMakeModel?.let { add(Triple(stringResource(R.string.detail_label_camera), it, false)) }
       meta.exposureSummary?.let { add(Triple(stringResource(R.string.detail_label_exposure), it, true)) }
+      if (meta.gpsLatitude != null && meta.gpsLongitude != null) {
+        add(
+          Triple(
+            stringResource(R.string.detail_label_location_gps),
+            String.format(java.util.Locale.US, "%.6f, %.6f", meta.gpsLatitude, meta.gpsLongitude),
+            true,
+          ),
+        )
+      }
       meta.pageCount?.let { count ->
         add(
           Triple(

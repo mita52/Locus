@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
+import android.location.Geocoder
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -15,6 +16,12 @@ import java.io.File
 import java.io.InputStream
 import java.util.Locale
 import kotlin.math.roundToInt
+
+data class ImageLocationInfo(
+  val latitude: Double,
+  val longitude: Double,
+  val addressText: String? = null,
+)
 
 internal object FileMetadataExtractor {
 
@@ -188,11 +195,60 @@ internal object FileMetadataExtractor {
         isoRaw?.trim()?.takeIf { it.isNotEmpty() }?.let { add("ISO $it") }
       }
 
+    val latLng = FloatArray(2)
+    val hasLatLng = exif?.let { runCatching { it.getLatLong(latLng) }.getOrDefault(false) } ?: false
+
     return base.copy(
       widthPx = width,
       heightPx = height,
       cameraMakeModel = cameraMakeModel,
       exposureSummary = exposureParts.takeIf { it.isNotEmpty() }?.joinToString(" • "),
+      gpsLatitude = if (hasLatLng) latLng[0].toDouble() else null,
+      gpsLongitude = if (hasLatLng) latLng[1].toDouble() else null,
+    )
+  }
+
+  @Suppress("DEPRECATION")
+  fun extractImageLocation(context: Context, item: StorageItem): ImageLocationInfo? {
+    val exif =
+      if (item.isSaf) {
+        runCatching {
+          context.contentResolver.openInputStream(Uri.parse(item.path))?.use { stream ->
+            ExifInterface(stream)
+          }
+        }.getOrNull()
+      } else {
+        runCatching { ExifInterface(File(item.path).absolutePath) }.getOrNull()
+      } ?: return null
+
+    val latLng = FloatArray(2)
+    val hasLatLng = runCatching { exif.getLatLong(latLng) }.getOrDefault(false)
+    if (!hasLatLng) return null
+
+    val lat = latLng[0].toDouble()
+    val lon = latLng[1].toDouble()
+    val addressText =
+      if (Geocoder.isPresent()) {
+        runCatching {
+          val geocoder = Geocoder(context, Locale.getDefault())
+          val list = geocoder.getFromLocation(lat, lon, 1)
+          list?.firstOrNull()?.let { addr ->
+            buildList {
+              addr.adminArea?.takeIf { it.isNotBlank() }?.let { add(it) }
+              addr.locality?.takeIf { it.isNotBlank() && it != addr.adminArea }?.let { add(it) }
+              addr.subLocality?.takeIf { it.isNotBlank() && it != addr.locality }?.let { add(it) }
+              addr.thoroughfare?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.takeIf { it.isNotEmpty() }?.joinToString(" ") ?: addr.getAddressLine(0)
+          }
+        }.getOrNull()
+      } else {
+        null
+      }
+
+    return ImageLocationInfo(
+      latitude = lat,
+      longitude = lon,
+      addressText = addressText,
     )
   }
 

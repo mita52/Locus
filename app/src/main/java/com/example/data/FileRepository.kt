@@ -58,6 +58,12 @@ interface FileRepository {
 
   suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit>
 
+  suspend fun saveNewImageCopy(
+    sourceItem: StorageItem,
+    desiredName: String,
+    bytes: ByteArray,
+  ): Result<StorageItem>
+
   suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult
 
   suspend fun listTrashItems(): Result<List<TrashedEntry>>
@@ -71,6 +77,22 @@ interface FileRepository {
   suspend fun scanCategoryFiles(category: ManagementCategory): Result<List<StorageItem>>
 
   suspend fun listInstalledApps(includeSystemApps: Boolean): Result<List<InstalledAppInfo>>
+
+  suspend fun refreshExistingItem(item: StorageItem): StorageItem? = item
+
+  suspend fun saveNewVideoFromFile(
+    sourceItem: StorageItem,
+    desiredName: String,
+    sourceFile: File,
+  ): Result<StorageItem> = Result.failure(UnsupportedOperationException("Not implemented"))
+
+  suspend fun overwriteItemFromFile(
+    targetItem: StorageItem,
+    sourceFile: File,
+  ): Result<Unit> = Result.failure(UnsupportedOperationException("Not implemented"))
+
+  suspend fun analyzeStorage(): Result<StorageAnalysisReport> =
+    Result.success(StorageAnalysisReport.EMPTY)
 }
 
 class AllFilesRepository(private val context: Context) : FileRepository {
@@ -80,7 +102,7 @@ class AllFilesRepository(private val context: Context) : FileRepository {
 
   override fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      Environment.isExternalStorageManager()
+      runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
     } else {
       val readGranted =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
@@ -508,6 +530,158 @@ class AllFilesRepository(private val context: Context) : FileRepository {
       }
     }
 
+  override suspend fun saveNewImageCopy(
+    sourceItem: StorageItem,
+    desiredName: String,
+    bytes: ByteArray,
+  ): Result<StorageItem> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (sourceItem.isSaf) {
+          val siblings = queryDirectoryInternal(sourceItem.parentPath)
+          val uniqueName =
+            FileFormatUtils.generateUniqueFileName(
+              desiredName,
+              siblings.map { it.displayName }.toSet(),
+            )
+          val treeUri = sourceItem.safTreeUri
+            ?: throw IOException("外部ストレージ情報が不足しています")
+          val parentCtx = safHelper.parseSafContext(sourceItem.parentPath)
+          val parentDocId = parentCtx?.second
+            ?: throw IOException("保存先フォルダIDを取得できませんでした")
+          val created =
+            safHelper.createDocument(
+              parentUriString = sourceItem.parentPath,
+              treeUriString = treeUri,
+              parentDocId = parentDocId,
+              name = uniqueName,
+              isDirectory = false,
+            )
+          safHelper.writeBytes(created.path, bytes)
+          created.copy(sizeBytes = bytes.size.toLong(), lastModifiedMillis = System.currentTimeMillis())
+        } else {
+          val parentDir = File(sourceItem.parentPath)
+          if (!parentDir.exists() || !parentDir.isDirectory) {
+            throw IOException("保存先フォルダが見つかりません")
+          }
+          val existingNames = parentDir.list()?.toSet().orEmpty()
+          val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
+          val targetFile = File(parentDir, uniqueName)
+          FileOutputStream(targetFile, false).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+          }
+          fileToStorageItem(targetFile, sourceItem.parentPath)
+        }
+      }
+    }
+
+  override suspend fun saveNewVideoFromFile(
+    sourceItem: StorageItem,
+    desiredName: String,
+    sourceFile: File,
+  ): Result<StorageItem> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+          throw IOException("書き出し後の動画ファイルが見つかりません")
+        }
+        if (sourceItem.isSaf) {
+          val siblings = queryDirectoryInternal(sourceItem.parentPath)
+          val uniqueName =
+            FileFormatUtils.generateUniqueFileName(
+              desiredName,
+              siblings.map { it.displayName }.toSet(),
+            )
+          val treeUri = sourceItem.safTreeUri
+            ?: throw IOException("外部ストレージ情報が不足しています")
+          val parentCtx = safHelper.parseSafContext(sourceItem.parentPath)
+          val parentDocId = parentCtx?.second
+            ?: throw IOException("保存先フォルダIDを取得できませんでした")
+          val created =
+            safHelper.createDocument(
+              parentUriString = sourceItem.parentPath,
+              treeUriString = treeUri,
+              parentDocId = parentDocId,
+              name = uniqueName,
+              isDirectory = false,
+            )
+          FileInputStream(sourceFile).use { input ->
+            safHelper.openOutputStream(created.path, "w").use { out ->
+              safHelper.copyStreamWithProgress(input, out, sourceFile.length()) {}
+            }
+          }
+          created.copy(
+            sizeBytes = sourceFile.length(),
+            lastModifiedMillis = System.currentTimeMillis(),
+          )
+        } else {
+          val parentDir = File(sourceItem.parentPath)
+          if (!parentDir.exists() || !parentDir.isDirectory) {
+            throw IOException("保存先フォルダが見つかりません")
+          }
+          val existingNames = parentDir.list()?.toSet().orEmpty()
+          val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
+          val targetFile = File(parentDir, uniqueName)
+          TrashStorageHelper.copyLocalFileWithProgress(sourceFile, targetFile) {}
+          fileToStorageItem(targetFile, sourceItem.parentPath)
+        }
+      }
+    }
+
+  override suspend fun overwriteItemFromFile(
+    targetItem: StorageItem,
+    sourceFile: File,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+          throw IOException("書き出し後の動画ファイルが見つかりません")
+        }
+        if (targetItem.isSaf) {
+          val outStream =
+            runCatching { safHelper.openOutputStream(targetItem.path, "wt") }.getOrNull()
+              ?: safHelper.openOutputStream(targetItem.path, "w")
+          FileInputStream(sourceFile).use { input ->
+            outStream.use { out ->
+              safHelper.copyStreamWithProgress(input, out, sourceFile.length()) {}
+            }
+          }
+        } else {
+          val destFile = File(targetItem.path)
+          val parentDir = destFile.parentFile ?: File(targetItem.parentPath)
+          val tempTarget = File(parentDir, ".locus_edit_tmp_${System.currentTimeMillis()}_${destFile.name}")
+          try {
+            TrashStorageHelper.copyLocalFileWithProgress(sourceFile, tempTarget) {}
+            if (destFile.exists() && !destFile.delete()) {
+              // Fallback direct stream overwrite if delete fails due to file lock
+              FileInputStream(tempTarget).use { input ->
+                FileOutputStream(destFile, false).use { out ->
+                  val buf = ByteArray(64 * 1024)
+                  while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    out.write(buf, 0, read)
+                  }
+                  out.flush()
+                  out.fd.sync()
+                }
+              }
+              tempTarget.delete()
+            } else if (!tempTarget.renameTo(destFile)) {
+              TrashStorageHelper.copyLocalFileWithProgress(tempTarget, destFile) {}
+              tempTarget.delete()
+            }
+          } catch (e: Exception) {
+            runCatching { if (tempTarget.exists()) tempTarget.delete() }
+            throw e
+          }
+        }
+        Unit
+      }
+    }
+
   override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult =
     withContext(Dispatchers.IO) { trashHelper.moveToTrash(items) }
 
@@ -534,9 +708,13 @@ class AllFilesRepository(private val context: Context) : FileRepository {
 
         if (hasAllFilesAccess()) {
           val allFiles = scanAllAccessibleFiles()
+          val downloadRoots = resolveDownloadRootPaths()
           for (file in allFiles) {
             val cat = FileFormatUtils.mapToManagementCategory(file)
             counts[cat] = (counts[cat] ?: 0) + 1
+            if (FileFormatUtils.isInDownloadFolder(file.parentPath, downloadRoots)) {
+              counts[ManagementCategory.DOWNLOADS] = (counts[ManagementCategory.DOWNLOADS] ?: 0) + 1
+            }
           }
           counts[ManagementCategory.RECENT] = minOf(allFiles.size, 100)
         }
@@ -557,6 +735,12 @@ class AllFilesRepository(private val context: Context) : FileRepository {
         when (category) {
           ManagementCategory.RECENT ->
             allFiles.sortedByDescending { it.lastModifiedMillis ?: 0L }.take(100)
+          ManagementCategory.DOWNLOADS -> {
+            val downloadRoots = resolveDownloadRootPaths()
+            allFiles
+              .filter { FileFormatUtils.isInDownloadFolder(it.parentPath, downloadRoots) }
+              .sortedByDescending { it.lastModifiedMillis ?: 0L }
+          }
           else ->
             allFiles
               .filter { FileFormatUtils.mapToManagementCategory(it) == category }
@@ -565,11 +749,39 @@ class AllFilesRepository(private val context: Context) : FileRepository {
       }
     }
 
+  private fun resolveDownloadRootPaths(): Set<String> {
+    val roots = linkedSetOf<String>()
+    runCatching {
+      @Suppress("DEPRECATION")
+      val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+      if (publicDownloads != null) {
+        roots.add(publicDownloads.absolutePath)
+        roots.add(publicDownloads.canonicalPath)
+      }
+    }
+    return roots
+  }
+
   override suspend fun listInstalledApps(
     includeSystemApps: Boolean,
   ): Result<List<InstalledAppInfo>> =
     withContext(Dispatchers.IO) {
       runCatching { InstalledAppsHelper.listInstalledApps(context, includeSystemApps) }
+    }
+
+  override suspend fun analyzeStorage(): Result<StorageAnalysisReport> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val localRoots = getStorageRoots().filter { !it.isSaf }
+        val totalBytes = localRoots.sumOf { (it.totalBytes ?: 0L).coerceAtLeast(0L) }
+        val availableBytes = localRoots.sumOf { (it.availableBytes ?: 0L).coerceAtLeast(0L) }
+        val allFiles = if (hasAllFilesAccess()) scanAllAccessibleFiles() else emptyList()
+        StorageAnalyzer.buildReport(
+          totalBytes = totalBytes,
+          availableBytes = availableBytes,
+          files = allFiles,
+        )
+      }
     }
 
   private fun transferLocalToLocal(
@@ -782,6 +994,34 @@ class AllFilesRepository(private val context: Context) : FileRepository {
     }
     return results
   }
+
+  override suspend fun refreshExistingItem(item: StorageItem): StorageItem? =
+    withContext(Dispatchers.IO) {
+      if (item.isSaf) {
+        val uri = runCatching { Uri.parse(item.path) }.getOrNull() ?: return@withContext null
+        val exists =
+          runCatching {
+            context.contentResolver
+              .query(
+                uri,
+                arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+              )
+              ?.use { it.moveToFirst() }
+              ?: false
+          }.getOrDefault(false)
+        if (exists) item else null
+      } else {
+        val file = File(item.path)
+        if (!file.exists()) {
+          null
+        } else {
+          fileToStorageItem(file, file.parent ?: item.parentPath)
+        }
+      }
+    }
 
   private fun fileToStorageItem(file: File, parentPath: String): StorageItem {
     val isDir = file.isDirectory

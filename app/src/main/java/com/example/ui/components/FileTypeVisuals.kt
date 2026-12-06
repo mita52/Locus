@@ -1,9 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,9 +41,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -173,6 +181,138 @@ fun StorageItemGridPreview(
         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
       ) {
         overlayTopEnd()
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MediaGridTile(
+  item: StorageItem,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val haptics = LocalHapticFeedback.current
+  val colors = MaterialTheme.colorScheme
+  val category = FileFormatUtils.categorizeFile(item.isDirectory, item.extension, item.mimeType)
+  val thumbnail = rememberItemThumbnail(item = item, requestedDp = 180.dp)
+  val (icon, badgeBgColor, tintColor) = resolveBadgeVisuals(category)
+  val insetPadding by
+    animateDpAsState(
+      targetValue = if (isSelected) 4.dp else 0.dp,
+      animationSpec = tween(durationMillis = 150),
+      label = "MediaTileSelectionInset",
+    )
+  val tileShape = RoundedCornerShape(8.dp)
+
+  Box(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .aspectRatio(1f)
+        .clip(tileShape)
+        .background(if (isSelected) colors.primaryContainer.copy(alpha = 0.4f) else colors.surfaceContainerHigh)
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onLongClick()
+          },
+        )
+        .testTag("media_grid_${item.displayName}"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .padding(insetPadding)
+          .clip(RoundedCornerShape(if (isSelected) 6.dp else 8.dp))
+          .background(colors.surfaceContainerHigh)
+          .then(
+            if (isSelected) {
+              Modifier.border(
+                width = 2.dp,
+                color = colors.primary,
+                shape = RoundedCornerShape(6.dp),
+              )
+            } else {
+              Modifier
+            },
+          ),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (thumbnail != null) {
+        Image(
+          bitmap = thumbnail,
+          contentDescription = item.displayName,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+        if (category == FileCategory.VIDEO) {
+          Box(
+            modifier =
+              Modifier.fillMaxSize()
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.34f)),
+                  ),
+                ),
+          )
+          Box(
+            modifier =
+              Modifier.size(28.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.58f))
+                .border(1.dp, Color.White.copy(alpha = 0.78f), CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.PlayArrow,
+              contentDescription = null,
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      } else {
+        Box(
+          modifier =
+            Modifier.size(36.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(badgeBgColor.copy(alpha = 0.9f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = icon,
+            contentDescription = item.displayName,
+            tint = tintColor,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      }
+
+      if (isSelected) {
+        Box(
+          modifier =
+            Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.14f)),
+        )
+      }
+    }
+
+    if (isSelectionMode) {
+      Box(
+        modifier =
+          Modifier.align(Alignment.TopEnd)
+            .padding(5.dp)
+            .clip(CircleShape)
+            .background(colors.surface.copy(alpha = 0.9f))
+            .padding(2.dp),
+      ) {
+        SelectionIndicator(isSelected = isSelected)
       }
     }
   }

@@ -29,6 +29,9 @@ import com.example.data.AppThemeMode
 import com.example.data.DataStoreSettingsRepository
 import com.example.data.FileOpener
 import com.example.data.InstalledAppsHelper
+import com.example.data.LocusCollectionsDatabase
+import com.example.data.RoomActivityRepository
+import com.example.data.RoomCollectionRepository
 import com.example.ui.LocusEvent
 import com.example.ui.LocusViewModel
 import com.example.ui.LocusViewModelFactory
@@ -43,13 +46,24 @@ class MainActivity : ComponentActivity() {
 
     val repository = AllFilesRepository(applicationContext)
     val settingsRepository = DataStoreSettingsRepository(applicationContext)
+    val collectionsDatabase = LocusCollectionsDatabase.getInstance(applicationContext)
+    val collectionRepository = RoomCollectionRepository(collectionsDatabase.collectionDao())
+    val activityRepository = RoomActivityRepository(collectionsDatabase.activityDao())
 
     setContent {
       val context = LocalContext.current
       val lifecycleOwner = LocalLifecycleOwner.current
       val coroutineScope = rememberCoroutineScope()
       val viewModel: LocusViewModel =
-        viewModel(factory = LocusViewModelFactory(repository, settingsRepository))
+        viewModel(
+          factory =
+            LocusViewModelFactory(
+              repository = repository,
+              settingsRepository = settingsRepository,
+              collectionRepository = collectionRepository,
+              activityRepository = activityRepository,
+            ),
+        )
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
       val snackbarHostState = remember { SnackbarHostState() }
 
@@ -196,7 +210,10 @@ class MainActivity : ComponentActivity() {
         }
       }
 
-      LocusTheme(darkTheme = useDarkTheme) {
+      LocusTheme(
+        darkTheme = useDarkTheme,
+        uiScalePreset = uiState.appSettings.uiScalePreset,
+      ) {
         LocusBrowserScreen(
           uiState = uiState,
           snackbarHostState = snackbarHostState,
@@ -204,6 +221,8 @@ class MainActivity : ComponentActivity() {
           onOpenSettings = viewModel::openSettings,
           onCloseSettings = viewModel::closeSettings,
           onSelectThemeMode = viewModel::updateThemeMode,
+          onSelectUiScalePreset = viewModel::updateUiScalePreset,
+          onSelectMediaGridColumns = viewModel::updateMediaGridColumns,
           onSelectViewMode = viewModel::updateViewMode,
           onSelectImageCategoryViewMode = viewModel::updateImageCategoryViewMode,
           onSelectVideoCategoryViewMode = viewModel::updateVideoCategoryViewMode,
@@ -214,6 +233,7 @@ class MainActivity : ComponentActivity() {
           onSelectVideoSeekSeconds = viewModel::updateVideoSeekSeconds,
           onSelectVideoQuality = viewModel::updateVideoQuality,
           onSelectVideoOrientationMode = viewModel::updateVideoOrientationMode,
+          onSelectSort = viewModel::updateSort,
           onRequestAllFilesPermission = requestAllFilesPermission,
           onOpenStorageSelector = viewModel::openStorageSelector,
           onCloseStorageSelector = viewModel::closeStorageSelector,
@@ -258,6 +278,8 @@ class MainActivity : ComponentActivity() {
           onDismissConflictDialog = viewModel::dismissConflictDialog,
           onOpenCategory = viewModel::openCategory,
           onCloseCategory = viewModel::closeCategory,
+          onOpenCategoryFolder = viewModel::openCategoryFolder,
+          onCloseCategoryFolder = viewModel::closeCategoryFolder,
           onRefreshCategorySummary = viewModel::loadCategorySummary,
           onRefreshInstalledApps = { viewModel.loadInstalledApps() },
           onCategorySearchChange = viewModel::onCategorySearchQueryChange,
@@ -274,6 +296,15 @@ class MainActivity : ComponentActivity() {
           onConfirmPermanentDelete = viewModel::confirmPermanentDelete,
           onDismissPermanentDelete = viewModel::dismissPermanentDeleteDialog,
           onCloseViewer = viewModel::closeViewer,
+          onDeleteImageFromViewer = viewModel::deleteImageFromViewer,
+          onOpenImageEditor = viewModel::openImageEditor,
+          onCloseImageEditor = viewModel::closeImageEditor,
+          onSaveEditedImageAsCopy = viewModel::saveEditedImageAsCopy,
+          onSaveEditedImageOverwrite = viewModel::saveEditedImageOverwrite,
+          onOpenVideoEditor = viewModel::openVideoEditor,
+          onCloseVideoEditor = viewModel::closeVideoEditor,
+          onSaveEditedVideoAsCopy = viewModel::saveEditedVideoAsCopy,
+          onSaveEditedVideoOverwrite = viewModel::saveEditedVideoOverwrite,
           onChangeTextViewerCharset = viewModel::changeTextViewerCharset,
           onSaveTextViewerContent = viewModel::saveTextViewerContent,
           onShowCopiedNotice = {
@@ -281,6 +312,48 @@ class MainActivity : ComponentActivity() {
               snackbarHostState.showSnackbar(context.getString(R.string.viewer_text_copied))
             }
           },
+          onOpenCollections = viewModel::openCollections,
+          onCloseCollections = viewModel::closeCollections,
+          onOpenCollectionDetail = viewModel::openCollectionDetail,
+          onCloseCollectionDetail = viewModel::closeCollectionDetail,
+          onCollectionSearchChange = viewModel::onCollectionSearchQueryChange,
+          onOpenCreateCollection = viewModel::openCreateCollectionDialog,
+          onDismissCreateCollection = viewModel::dismissCreateCollectionDialog,
+          onConfirmCreateCollection = viewModel::createCollection,
+          onOpenRenameCollection = viewModel::openRenameCollectionDialog,
+          onDismissRenameCollection = viewModel::dismissRenameCollectionDialog,
+          onConfirmRenameCollection = viewModel::updateCollection,
+          onRequestDeleteCollection = viewModel::requestDeleteCollection,
+          onDismissDeleteCollection = viewModel::dismissDeleteCollectionDialog,
+          onConfirmDeleteCollection = viewModel::confirmDeleteCollection,
+          onOpenAddToCollection = viewModel::openAddToCollectionSheet,
+          onAddSelectedToCollection = viewModel::addSelectedToCollection,
+          onDismissAddToCollectionSheet = viewModel::dismissAddToCollectionSheet,
+          onToggleTargetsInCollection = viewModel::toggleTargetsInCollection,
+          onRemoveSingleFromCollection = { itemPath ->
+            viewModel.removeItemsFromActiveCollection(listOf(itemPath))
+          },
+          onEnterCollectionEntrySelection = viewModel::enterCollectionItemSelection,
+          onToggleCollectionEntrySelection = viewModel::toggleCollectionItemSelection,
+          onToggleSelectAllCollectionEntries = viewModel::toggleSelectAllCollectionItems,
+          onClearCollectionEntrySelection = viewModel::clearCollectionSelection,
+          onRemoveSelectedFromCollection = viewModel::removeSelectedCollectionItems,
+          onRemoveMissingFromCollection = viewModel::removeMissingFromActiveCollection,
+          onOpenCollectionEntryLocation = viewModel::openLocationInMainStorage,
+          onTogglePinCollection = viewModel::toggleCollectionPinned,
+          onOpenStorageAnalysis = viewModel::openStorageAnalysis,
+          onCloseStorageAnalysis = { viewModel.navigateStorageAnalysisBack() },
+          onRefreshStorageAnalysis = viewModel::refreshStorageAnalysis,
+          onNavigateStorageAnalysis = viewModel::navigateStorageAnalysis,
+          onSelectStorageAnalysisChartMode = viewModel::setStorageAnalysisChartMode,
+          onMoveItemsToTrash = viewModel::moveItemsToTrash,
+          onOpenTrashFromDrawer = viewModel::openTrashFromDrawer,
+          onOpenActivity = viewModel::openActivity,
+          onCloseActivity = viewModel::closeActivity,
+          onClearActivityLogs = viewModel::clearActivityLogs,
+          onOpenAboutApp = viewModel::openAboutApp,
+          onCloseAboutApp = viewModel::closeAboutApp,
+          onCompleteOnboarding = viewModel::completeOnboarding,
         )
       }
     }

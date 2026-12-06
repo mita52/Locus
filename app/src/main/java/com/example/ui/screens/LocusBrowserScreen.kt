@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -73,9 +77,11 @@ import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Transform
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -83,6 +89,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -93,11 +100,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +120,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -114,34 +128,50 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.BreadcrumbNode
+import com.example.data.FileCollectionSummary
+import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
 import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.data.MoveConflictResolution
+import com.example.data.SortBy
+import com.example.data.SortOrder
+import com.example.data.StorageAnalysisChartMode
+import com.example.data.StorageAnalysisDestination
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
 import com.example.data.TrashedEntry
+import com.example.data.UiScalePreset
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
+import com.example.data.ViewerType
 import com.example.media.AudioPlaybackService
 import com.example.media.AudioPlaybackState
 import com.example.media.AudioPlaybackStateHolder
 import com.example.ui.ActiveViewerState
 import com.example.ui.LocusUiState
 import com.example.ui.MainTab
+import com.example.ui.components.AddToCollectionSheet
 import com.example.ui.components.CreateEntryDialog
+import com.example.ui.components.CreateOrEditCollectionDialog
+import com.example.ui.components.DeleteCollectionConfirmDialog
 import com.example.ui.components.FileDetailsBottomSheet
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
+import com.example.ui.components.LocusNavigationDrawerSheet
 import com.example.ui.components.MoveDestinationSheet
 import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.SortMenuPopup
 import com.example.ui.components.StorageSelectorSheet
+import com.example.ui.editor.ImageEditorScreen
+import com.example.ui.editor.VideoEditorScreen
 import com.example.ui.viewers.AudioPlayerScreen
 import com.example.ui.viewers.ImageViewerScreen
 import com.example.ui.viewers.PdfViewerScreen
 import com.example.ui.viewers.TextViewerScreen
 import com.example.ui.viewers.VideoPlayerScreen
 import com.example.ui.viewers.ZipViewerScreen
+import java.io.File
 
 @Composable
 fun LocusBrowserScreen(
@@ -151,6 +181,8 @@ fun LocusBrowserScreen(
   onOpenSettings: () -> Unit,
   onCloseSettings: () -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
+  onSelectUiScalePreset: (UiScalePreset) -> Unit = {},
+  onSelectMediaGridColumns: (Int) -> Unit = {},
   onSelectViewMode: (FileViewMode) -> Unit,
   onSelectImageCategoryViewMode: (FileViewMode) -> Unit = {},
   onSelectVideoCategoryViewMode: (FileViewMode) -> Unit = {},
@@ -161,6 +193,7 @@ fun LocusBrowserScreen(
   onSelectVideoSeekSeconds: (Int) -> Unit = {},
   onSelectVideoQuality: (VideoQualityPreset) -> Unit = {},
   onSelectVideoOrientationMode: (VideoOrientationMode) -> Unit = {},
+  onSelectSort: (SortBy, SortOrder) -> Unit = { _, _ -> },
   onRequestAllFilesPermission: () -> Unit,
   onOpenStorageSelector: () -> Unit,
   onCloseStorageSelector: () -> Unit,
@@ -205,6 +238,8 @@ fun LocusBrowserScreen(
   onDismissConflictDialog: () -> Unit,
   onOpenCategory: (ManagementCategory) -> Unit,
   onCloseCategory: () -> Unit,
+  onOpenCategoryFolder: (String) -> Unit = {},
+  onCloseCategoryFolder: () -> Unit = {},
   onRefreshCategorySummary: () -> Unit,
   onRefreshInstalledApps: () -> Unit,
   onCategorySearchChange: (String) -> Unit,
@@ -221,29 +256,100 @@ fun LocusBrowserScreen(
   onConfirmPermanentDelete: () -> Unit,
   onDismissPermanentDelete: () -> Unit,
   onCloseViewer: () -> Unit,
+  onDeleteImageFromViewer: (StorageItem) -> Unit = {},
+  onOpenImageEditor: (StorageItem) -> Unit = {},
+  onCloseImageEditor: () -> Unit = {},
+  onSaveEditedImageAsCopy: suspend (StorageItem, String, ByteArray) -> Boolean = { _, _, _ -> false },
+  onSaveEditedImageOverwrite: suspend (StorageItem, ByteArray) -> Boolean = { _, _ -> false },
+  onOpenVideoEditor: (StorageItem) -> Unit = {},
+  onCloseVideoEditor: () -> Unit = {},
+  onSaveEditedVideoAsCopy: suspend (StorageItem, String, File) -> Boolean = { _, _, _ -> false },
+  onSaveEditedVideoOverwrite: suspend (StorageItem, File) -> Boolean = { _, _ -> false },
   onChangeTextViewerCharset: (String) -> Unit,
   onSaveTextViewerContent: (String) -> Unit,
   onShowCopiedNotice: () -> Unit,
+  onOpenCollections: (String?) -> Unit = {},
+  onCloseCollections: () -> Unit = {},
+  onOpenCollectionDetail: (String) -> Unit = {},
+  onCloseCollectionDetail: () -> Unit = {},
+  onCollectionSearchChange: (String) -> Unit = {},
+  onOpenCreateCollection: () -> Unit = {},
+  onDismissCreateCollection: () -> Unit = {},
+  onConfirmCreateCollection: (String, Int) -> Unit = { _, _ -> },
+  onOpenRenameCollection: (FileCollectionSummary) -> Unit = {},
+  onDismissRenameCollection: () -> Unit = {},
+  onConfirmRenameCollection: (String, String, Int) -> Unit = { _, _, _ -> },
+  onRequestDeleteCollection: (FileCollectionSummary) -> Unit = {},
+  onDismissDeleteCollection: () -> Unit = {},
+  onConfirmDeleteCollection: () -> Unit = {},
+  onOpenAddToCollection: (List<StorageItem>) -> Unit = {},
+  onAddSelectedToCollection: () -> Unit = {},
+  onDismissAddToCollectionSheet: () -> Unit = {},
+  onToggleTargetsInCollection: (FileCollectionSummary) -> Unit = {},
+  onRemoveSingleFromCollection: (String) -> Unit = {},
+  onEnterCollectionEntrySelection: (String) -> Unit = {},
+  onToggleCollectionEntrySelection: (String) -> Unit = {},
+  onToggleSelectAllCollectionEntries: () -> Unit = {},
+  onClearCollectionEntrySelection: () -> Unit = {},
+  onRemoveSelectedFromCollection: () -> Unit = {},
+  onRemoveMissingFromCollection: () -> Unit = {},
+  onOpenCollectionEntryLocation: (StorageItem) -> Unit = {},
+  onTogglePinCollection: (FileCollectionSummary) -> Unit = {},
+  onOpenStorageAnalysis: () -> Unit = {},
+  onCloseStorageAnalysis: () -> Unit = {},
+  onRefreshStorageAnalysis: () -> Unit = {},
+  onNavigateStorageAnalysis: (StorageAnalysisDestination) -> Unit = {},
+  onSelectStorageAnalysisChartMode: (StorageAnalysisChartMode) -> Unit = {},
+  onMoveItemsToTrash: (List<StorageItem>) -> Unit = { items -> items.forEach(onMoveToTrash) },
+  onOpenTrashFromDrawer: () -> Unit = {},
+  onOpenActivity: () -> Unit = {},
+  onCloseActivity: () -> Unit = {},
+  onClearActivityLogs: () -> Unit = {},
+  onOpenAboutApp: () -> Unit = {},
+  onCloseAboutApp: () -> Unit = {},
+  onCompleteOnboarding: () -> Unit = {},
 ) {
   val activeViewer = uiState.activeViewer
-  var lastActiveViewer by remember { mutableStateOf(activeViewer) }
-  if (activeViewer != null) {
-    lastActiveViewer = activeViewer
-  }
+  val viewerSlotCache = remember { mutableStateMapOf<String, ActiveViewerState>() }
+  val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+  val drawerScope = rememberCoroutineScope()
 
   val screenKey =
     when {
+      uiState.isBootstrappingSettings -> "bootstrapping"
+      uiState.showOnboarding -> "onboarding"
       uiState.isSettingsOpen -> "settings"
       activeViewer != null -> "viewer:${activeViewer::class.simpleName}:${activeViewer.primaryItem.path}"
+      uiState.isStorageAnalysisOpen -> "storage_analysis"
+      uiState.isActivityOpen -> "activity"
+      uiState.isAboutAppOpen -> "about"
+      uiState.isCollectionsOpen -> "collections"
       else -> "browser"
     }
+
+  if (activeViewer != null) {
+    val activeKey = "viewer:${activeViewer::class.simpleName}:${activeViewer.primaryItem.path}"
+    viewerSlotCache[activeKey] = activeViewer
+  }
+
+  LaunchedEffect(screenKey) {
+    delay(400)
+    val staleKeys = viewerSlotCache.keys.filter { it != screenKey }
+    staleKeys.forEach { viewerSlotCache.remove(it) }
+  }
 
   AnimatedContent(
     targetState = screenKey,
     transitionSpec = {
+      val fromOnboardingToBrowser = initialState == "onboarding" && targetState == "browser"
+      val fromBootstrap = initialState == "bootstrapping"
       val goingToBrowser = targetState == "browser" && initialState != "browser"
       val leavingBrowser = initialState == "browser" && targetState != "browser"
       when {
+        fromOnboardingToBrowser ->
+          (fadeIn(tween(380)) + scaleIn(tween(380), initialScale = 0.97f)) togetherWith
+            (fadeOut(tween(260)) + scaleOut(tween(260), targetScale = 1.03f))
+        fromBootstrap -> fadeIn(tween(280)) togetherWith fadeOut(tween(180))
         leavingBrowser ->
           (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))) togetherWith
             (slideOutHorizontally(tween(220)) { -it / 6 } + fadeOut(tween(180)))
@@ -256,11 +362,29 @@ fun LocusBrowserScreen(
     label = "TopScreenTransition",
   ) { currentKey ->
     val isCurrentScreen = currentKey == screenKey
+    if (currentKey == "bootstrapping") {
+      Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+      return@AnimatedContent
+    }
+
+    if (currentKey == "onboarding") {
+      OnboardingScreen(
+        hasPermission = uiState.hasPermission,
+        currentThemeMode = uiState.appSettings.themeMode,
+        onRequestAllFilesPermission = onRequestAllFilesPermission,
+        onSelectThemeMode = onSelectThemeMode,
+        onCompleteOnboarding = onCompleteOnboarding,
+      )
+      return@AnimatedContent
+    }
+
     if (currentKey == "settings") {
       SettingsScreen(
         settings = uiState.appSettings,
         backHandlerEnabled = isCurrentScreen,
         onSelectThemeMode = onSelectThemeMode,
+        onSelectUiScalePreset = onSelectUiScalePreset,
+        onSelectMediaGridColumns = onSelectMediaGridColumns,
         onSelectViewMode = onSelectViewMode,
         onSelectImageCategoryViewMode = onSelectImageCategoryViewMode,
         onSelectVideoCategoryViewMode = onSelectVideoCategoryViewMode,
@@ -276,8 +400,53 @@ fun LocusBrowserScreen(
       return@AnimatedContent
     }
 
+    if (currentKey == "storage_analysis") {
+      StorageAnalysisScreen(
+        hasPermission = uiState.hasPermission,
+        report = uiState.storageAnalysisReport,
+        isLoading = uiState.isLoadingStorageAnalysis,
+        errorMessage = uiState.storageAnalysisError,
+        destination = uiState.storageAnalysisDestination,
+        chartMode = uiState.storageAnalysisChartMode,
+        backHandlerEnabled = isCurrentScreen,
+        onBack = onCloseStorageAnalysis,
+        onRefresh = onRefreshStorageAnalysis,
+        onRequestPermission = onRequestAllFilesPermission,
+        onNavigate = onNavigateStorageAnalysis,
+        onSelectChartMode = onSelectStorageAnalysisChartMode,
+        onOpenFile = onFileClick,
+        onFileDetails = onFileDetailsClick,
+        onMoveToTrash = onMoveItemsToTrash,
+      )
+      val details = uiState.selectedFileDetails
+      if (isCurrentScreen && details != null) {
+        FileDetailsBottomSheet(
+          details = details,
+          onDismiss = onDismissDetails,
+          onMoveClick = { onStartMove(details.item) },
+        )
+      }
+      return@AnimatedContent
+    }
+
+    if (currentKey == "activity") {
+      ActivityScreen(
+        logs = uiState.activityLogs,
+        backHandlerEnabled = isCurrentScreen,
+        onClearLogs = onClearActivityLogs,
+        onBack = onCloseActivity,
+      )
+      return@AnimatedContent
+    }
+
+    if (currentKey == "about") {
+      AboutAppScreen(onBack = onCloseAboutApp)
+      return@AnimatedContent
+    }
+
     if (currentKey.startsWith("viewer:")) {
-      val slotViewer = if (isCurrentScreen && activeViewer != null) activeViewer else lastActiveViewer
+      val slotViewer =
+        if (isCurrentScreen && activeViewer != null) activeViewer else viewerSlotCache[currentKey]
       if (slotViewer != null) {
         when (slotViewer) {
           is ActiveViewerState.ImageViewer -> {
@@ -288,6 +457,17 @@ fun LocusBrowserScreen(
               onOpenExternal = onOpenWithExternal,
               onViewDetails = onFileDetailsClick,
               onShare = onShareItem,
+              onEdit = onOpenImageEditor,
+              onDelete = onDeleteImageFromViewer,
+              onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
+            )
+          }
+          is ActiveViewerState.ImageEditor -> {
+            ImageEditorScreen(
+              item = slotViewer.primaryItem,
+              onClose = onCloseImageEditor,
+              onSaveAsCopy = onSaveEditedImageAsCopy,
+              onSaveOverwrite = onSaveEditedImageOverwrite,
             )
           }
           is ActiveViewerState.VideoViewer -> {
@@ -300,6 +480,15 @@ fun LocusBrowserScreen(
               onOpenExternal = onOpenWithExternal,
               onViewDetails = onFileDetailsClick,
               onShare = onShareItem,
+              onEdit = onOpenVideoEditor,
+            )
+          }
+          is ActiveViewerState.VideoEditor -> {
+            VideoEditorScreen(
+              item = slotViewer.primaryItem,
+              onClose = onCloseVideoEditor,
+              onSaveAsCopy = onSaveEditedVideoAsCopy,
+              onSaveOverwrite = onSaveEditedVideoOverwrite,
             )
           }
           is ActiveViewerState.AudioViewer -> {
@@ -358,13 +547,73 @@ fun LocusBrowserScreen(
             },
           )
         }
+
+        if (isCurrentScreen) {
+          val addTargets = uiState.addToCollectionTargets
+          if (addTargets != null) {
+            AddToCollectionSheet(
+              targets = addTargets,
+              collections = uiState.collections,
+              memberships = uiState.allCollectionMemberships,
+              onToggleCollection = onToggleTargetsInCollection,
+              onCreateNewCollection = onOpenCreateCollection,
+              onDismiss = onDismissAddToCollectionSheet,
+            )
+          }
+
+          if (uiState.isCreateCollectionDialogOpen) {
+            CreateOrEditCollectionDialog(
+              onConfirm = onConfirmCreateCollection,
+              onDismiss = onDismissCreateCollection,
+            )
+          }
+        }
       }
       return@AnimatedContent
+    }
+
+    if (currentKey == "collections") {
+      CollectionsScreen(
+        uiState = uiState,
+        onCloseCollections = onCloseCollections,
+        onOpenCollectionDetail = onOpenCollectionDetail,
+        onCloseCollectionDetail = onCloseCollectionDetail,
+        onSearchQueryChange = onCollectionSearchChange,
+        onOpenCreateCollection = onOpenCreateCollection,
+        onOpenRenameCollection = onOpenRenameCollection,
+        onRequestDeleteCollection = onRequestDeleteCollection,
+        onEntryClick = { entry ->
+          if (entry.existsOnStorage) {
+            onFileClick(entry.item)
+          }
+        },
+        onEntryLongClick = { entry -> onEnterCollectionEntrySelection(entry.item.path) },
+        onToggleEntrySelection = onToggleCollectionEntrySelection,
+        onToggleSelectAllEntries = onToggleSelectAllCollectionEntries,
+        onClearEntrySelection = onClearCollectionEntrySelection,
+        onRemoveSelectedEntries = onRemoveSelectedFromCollection,
+        onRemoveSingleEntry = onRemoveSingleFromCollection,
+        onRemoveMissingEntries = onRemoveMissingFromCollection,
+        onOpenOriginalLocation = onOpenCollectionEntryLocation,
+        onOpenWithExternal = onOpenWithExternal,
+        onViewDetails = onFileDetailsClick,
+        onShareItem = onShareItem,
+        onTogglePinCollection = onTogglePinCollection,
+      )
+      return@AnimatedContent
+    }
+
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+
+    BackHandler(enabled = isCurrentScreen && drawerState.isOpen) {
+      drawerScope.launch { drawerState.close() }
     }
 
     BackHandler(
       enabled =
         isCurrentScreen &&
+          !drawerState.isOpen &&
           (uiState.isSelectionMode ||
             uiState.isTrashSelectionMode ||
             (uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.canNavigateUp)),
@@ -376,8 +625,6 @@ fun LocusBrowserScreen(
       }
     }
 
-    val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
     val audioPlaybackState by AudioPlaybackStateHolder.state.collectAsStateWithLifecycle()
     val canCreateHere =
       uiState.selectedTab == MainTab.MAIN_STORAGE &&
@@ -385,6 +632,46 @@ fun LocusBrowserScreen(
         (uiState.hasPermission || uiState.storageRoots.isNotEmpty()) &&
         uiState.currentFolderNode != null
 
+    ModalNavigationDrawer(
+      drawerState = drawerState,
+      gesturesEnabled = isCurrentScreen && !uiState.isSelectionMode && !uiState.isTrashSelectionMode,
+      drawerContent = {
+        LocusNavigationDrawerSheet(
+          pinnedCollections = uiState.pinnedCollections,
+          isTrashSelected =
+            uiState.selectedTab == MainTab.FILE_MANAGEMENT &&
+              uiState.selectedCategory == ManagementCategory.TRASH,
+          onOpenCollections = {
+            drawerScope.launch { drawerState.close() }
+            onOpenCollections(null)
+          },
+          onOpenPinnedCollection = { collectionId ->
+            drawerScope.launch { drawerState.close() }
+            onOpenCollections(collectionId)
+          },
+          onOpenStorageAnalysis = {
+            drawerScope.launch { drawerState.close() }
+            onOpenStorageAnalysis()
+          },
+          onOpenTrash = {
+            drawerScope.launch { drawerState.close() }
+            onOpenTrashFromDrawer()
+          },
+          onOpenActivity = {
+            drawerScope.launch { drawerState.close() }
+            onOpenActivity()
+          },
+          onOpenSettings = {
+            drawerScope.launch { drawerState.close() }
+            onOpenSettings()
+          },
+          onOpenAboutApp = {
+            drawerScope.launch { drawerState.close() }
+            onOpenAboutApp()
+          },
+        )
+      },
+    ) {
     Scaffold(
       modifier = Modifier.fillMaxSize(),
       containerColor = colors.background,
@@ -475,6 +762,7 @@ fun LocusBrowserScreen(
               singleSelectedItem = uiState.singleSelectedItem,
               onExitSelection = onClearSelection,
               onToggleSelectAll = onToggleSelectAllItems,
+              onAddSelectedToCollection = onAddSelectedToCollection,
               onSingleRename = { item ->
                 onClearSelection()
                 onOpenRename(item)
@@ -508,9 +796,11 @@ fun LocusBrowserScreen(
           else -> {
             LocusTopHeader(
               uiState = uiState,
+              onOpenDrawer = { drawerScope.launch { drawerState.open() } },
               onRefresh = onRetry,
               onOpenStorageSelector = onOpenStorageSelector,
               onNavigateUp = onNavigateUp,
+              onSelectSort = onSelectSort,
               onOpenSettings = onOpenSettings,
             )
           }
@@ -543,6 +833,14 @@ fun LocusBrowserScreen(
                 onOpenRename = onOpenRename,
                 onStartMove = onStartMove,
                 onMoveToTrash = onMoveToTrash,
+                onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
+                onEditItem = { item ->
+                  when (FileFormatUtils.detectViewerType(item)) {
+                    ViewerType.VIDEO -> onOpenVideoEditor(item)
+                    ViewerType.IMAGE -> onOpenImageEditor(item)
+                    else -> Unit
+                  }
+                },
                 onRetry = onRetry,
               )
             }
@@ -553,6 +851,8 @@ fun LocusBrowserScreen(
                 onOpenSettings = onOpenSettings,
                 onOpenCategory = onOpenCategory,
                 onCloseCategory = onCloseCategory,
+                onOpenCategoryFolder = onOpenCategoryFolder,
+                onCloseCategoryFolder = onCloseCategoryFolder,
                 onRefreshSummary = onRefreshCategorySummary,
                 onRefreshInstalledApps = onRefreshInstalledApps,
                 onCategorySearchChange = onCategorySearchChange,
@@ -578,6 +878,15 @@ fun LocusBrowserScreen(
                 onRequestPermanentDelete = onRequestPermanentDelete,
                 onConfirmPermanentDelete = onConfirmPermanentDelete,
                 onDismissPermanentDelete = onDismissPermanentDelete,
+                onOpenCollections = { onOpenCollections(null) },
+                onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
+                onEditItem = { item ->
+                  when (FileFormatUtils.detectViewerType(item)) {
+                    ViewerType.VIDEO -> onOpenVideoEditor(item)
+                    ViewerType.IMAGE -> onOpenImageEditor(item)
+                    else -> Unit
+                  }
+                },
               )
             }
             MainTab.CONVERT -> {
@@ -587,92 +896,156 @@ fun LocusBrowserScreen(
         }
       }
     }
-  }
+    }
+    }
 
   if (screenKey == "browser") {
     if (uiState.isStorageSelectorOpen) {
-    StorageSelectorSheet(
-      storageRoots = uiState.storageRoots,
-      activeRoot = uiState.activeRoot,
-      unmountedVolumes = uiState.unmountedExternalVolumes,
-      onSelectRoot = onSwitchRoot,
-      onAddExternalSaf = onLaunchSafTreePicker,
-      onReleaseSafRoot = onReleaseSafRoot,
-      onDismiss = onCloseStorageSelector,
-    )
+      StorageSelectorSheet(
+        storageRoots = uiState.storageRoots,
+        activeRoot = uiState.activeRoot,
+        unmountedVolumes = uiState.unmountedExternalVolumes,
+        onSelectRoot = onSwitchRoot,
+        onAddExternalSaf = onLaunchSafTreePicker,
+        onReleaseSafRoot = onReleaseSafRoot,
+        onDismiss = onCloseStorageSelector,
+      )
+    }
+
+    val renameTarget = uiState.renameTarget
+    if (renameTarget != null) {
+      val existingNames =
+        remember(uiState.allItems, uiState.categoryItems, uiState.selectedTab) {
+          val pool =
+            if (uiState.selectedTab == MainTab.FILE_MANAGEMENT) uiState.categoryItems else uiState.allItems
+          pool.filter { it.parentPath == renameTarget.parentPath }.map { it.displayName }.toSet()
+        }
+      RenameItemDialog(
+        item = renameTarget,
+        existingNamesInFolder = existingNames,
+        onConfirmRename = onConfirmRename,
+        onDismiss = onDismissRename,
+      )
+    }
+
+    if (uiState.isCreateDialogOpen) {
+      val existingNames = remember(uiState.allItems) { uiState.allItems.map { it.displayName }.toSet() }
+      CreateEntryDialog(
+        existingNamesInFolder = existingNames,
+        onConfirmCreate = onConfirmCreateEntry,
+        onDismiss = onDismissCreateDialog,
+      )
+    }
+  }
   }
 
-  val renameTarget = uiState.renameTarget
-  if (renameTarget != null) {
-    val existingNames =
-      remember(uiState.allItems, uiState.categoryItems, uiState.selectedTab) {
-        val pool =
-          if (uiState.selectedTab == MainTab.FILE_MANAGEMENT) uiState.categoryItems else uiState.allItems
-        pool.filter { it.parentPath == renameTarget.parentPath }.map { it.displayName }.toSet()
-      }
-    RenameItemDialog(
-      item = renameTarget,
-      existingNamesInFolder = existingNames,
-      onConfirmRename = onConfirmRename,
-      onDismiss = onDismissRename,
-    )
-  }
+  if (!uiState.isBootstrappingSettings &&
+    !uiState.showOnboarding &&
+    !uiState.isSettingsOpen &&
+    !uiState.isStorageAnalysisOpen &&
+    !uiState.isActivityOpen &&
+    !uiState.isAboutAppOpen &&
+    activeViewer == null
+  ) {
+    val details = uiState.selectedFileDetails
+    if (details != null) {
+      FileDetailsBottomSheet(
+        details = details,
+        onDismiss = onDismissDetails,
+        onMoveClick = { onStartMove(details.item) },
+      )
+    }
 
-  if (uiState.isCreateDialogOpen) {
-    val existingNames = remember(uiState.allItems) { uiState.allItems.map { it.displayName }.toSet() }
-    CreateEntryDialog(
-      existingNamesInFolder = existingNames,
-      onConfirmCreate = onConfirmCreateEntry,
-      onDismiss = onDismissCreateDialog,
-    )
-  }
+    val moveState = uiState.movePickerState
+    if (moveState != null) {
+      MoveDestinationSheet(
+        state = moveState,
+        storageRoots = uiState.storageRoots,
+        onDismiss = onDismissMoveFlow,
+        onSwitchRoot = onSwitchPickerRoot,
+        onOpenFolder = onOpenPickerFolder,
+        onNavigateBreadcrumb = onNavigatePickerBreadcrumb,
+        onSelectDestination = onSelectMoveDestination,
+        onBackFromConfirm = onBackFromMoveConfirm,
+        onExecuteMove = onExecuteMove,
+        onDismissConflict = onDismissConflictDialog,
+      )
+    }
 
-  val details = uiState.selectedFileDetails
-  if (details != null) {
-    FileDetailsBottomSheet(
-      details = details,
-      onDismiss = onDismissDetails,
-      onMoveClick = { onStartMove(details.item) },
-    )
-  }
+    val addTargets = uiState.addToCollectionTargets
+    if (addTargets != null) {
+      AddToCollectionSheet(
+        targets = addTargets,
+        collections = uiState.collections,
+        memberships = uiState.allCollectionMemberships,
+        onToggleCollection = onToggleTargetsInCollection,
+        onCreateNewCollection = onOpenCreateCollection,
+        onDismiss = onDismissAddToCollectionSheet,
+      )
+    }
 
-  val moveState = uiState.movePickerState
-  if (moveState != null) {
-    MoveDestinationSheet(
-      state = moveState,
-      storageRoots = uiState.storageRoots,
-      onDismiss = onDismissMoveFlow,
-      onSwitchRoot = onSwitchPickerRoot,
-      onOpenFolder = onOpenPickerFolder,
-      onNavigateBreadcrumb = onNavigatePickerBreadcrumb,
-      onSelectDestination = onSelectMoveDestination,
-      onBackFromConfirm = onBackFromMoveConfirm,
-      onExecuteMove = onExecuteMove,
-      onDismissConflict = onDismissConflictDialog,
-    )
-  }
-  }
+    if (uiState.isCreateCollectionDialogOpen) {
+      CreateOrEditCollectionDialog(
+        onConfirm = onConfirmCreateCollection,
+        onDismiss = onDismissCreateCollection,
+      )
+    }
+
+    val renameCollection = uiState.renameCollectionTarget
+    if (renameCollection != null) {
+      CreateOrEditCollectionDialog(
+        initialName = renameCollection.name,
+        initialColorIndex = renameCollection.colorIndex,
+        isEditing = true,
+        onConfirm = { newName, newColor ->
+          onConfirmRenameCollection(renameCollection.id, newName, newColor)
+        },
+        onDismiss = onDismissRenameCollection,
+      )
+    }
+
+    val deleteCollection = uiState.deleteCollectionTarget
+    if (deleteCollection != null) {
+      DeleteCollectionConfirmDialog(
+        collection = deleteCollection,
+        onConfirm = onConfirmDeleteCollection,
+        onDismiss = onDismissDeleteCollection,
+      )
+    }
   }
 }
 
 @Composable
 private fun LocusTopHeader(
   uiState: LocusUiState,
+  onOpenDrawer: () -> Unit,
   onRefresh: () -> Unit,
   onOpenStorageSelector: () -> Unit,
   onNavigateUp: () -> Unit,
+  onSelectSort: (SortBy, SortOrder) -> Unit,
   onOpenSettings: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  var sortMenuExpanded by remember { mutableStateOf(false) }
+  val showNavigateUp = uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.canNavigateUp
 
   Row(
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    AnimatedVisibility(
-      visible = uiState.selectedTab == MainTab.MAIN_STORAGE && uiState.canNavigateUp,
+    IconButton(
+      onClick = onOpenDrawer,
+      modifier = Modifier.minimumInteractiveComponentSize().testTag("open_drawer_button"),
     ) {
+      Icon(
+        imageVector = Icons.Rounded.Menu,
+        contentDescription = stringResource(R.string.cd_open_menu),
+        tint = colors.onSurface,
+      )
+    }
+
+    AnimatedVisibility(visible = showNavigateUp) {
       IconButton(
         onClick = onNavigateUp,
         modifier = Modifier.minimumInteractiveComponentSize().testTag("navigate_up_button"),
@@ -684,6 +1057,8 @@ private fun LocusTopHeader(
         )
       }
     }
+
+    Spacer(modifier = Modifier.width(4.dp))
 
     Column(modifier = Modifier.weight(1f)) {
       val titleText =
@@ -744,6 +1119,34 @@ private fun LocusTopHeader(
       }
     }
 
+    val showSortButton =
+      (uiState.selectedTab == MainTab.MAIN_STORAGE &&
+        (uiState.hasPermission || uiState.storageRoots.isNotEmpty())) ||
+        (uiState.selectedTab == MainTab.FILE_MANAGEMENT && uiState.selectedCategory != null)
+
+    if (showSortButton) {
+      Box {
+        IconButton(
+          onClick = { sortMenuExpanded = true },
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("sort_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = stringResource(R.string.cd_sort),
+            tint = colors.onSurfaceVariant,
+          )
+        }
+
+        SortMenuPopup(
+          expanded = sortMenuExpanded,
+          currentSortBy = uiState.appSettings.sortBy,
+          currentSortOrder = uiState.appSettings.sortOrder,
+          onSelectSort = onSelectSort,
+          onDismiss = { sortMenuExpanded = false },
+        )
+      }
+    }
+
     IconButton(
       onClick = onOpenSettings,
       modifier = Modifier.minimumInteractiveComponentSize().testTag("settings_button"),
@@ -763,6 +1166,7 @@ private fun SelectionTopBar(
   singleSelectedItem: StorageItem?,
   onExitSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
+  onAddSelectedToCollection: (() -> Unit)? = null,
   onSingleRename: (StorageItem) -> Unit,
   onSingleOpenWith: (StorageItem) -> Unit,
   onSingleDetails: (StorageItem) -> Unit,
@@ -797,6 +1201,19 @@ private fun SelectionTopBar(
         color = colors.onSurface,
         modifier = Modifier.weight(1f).testTag("selection_count_text"),
       )
+      if (onAddSelectedToCollection != null) {
+        IconButton(
+          onClick = onAddSelectedToCollection,
+          modifier =
+            Modifier.minimumInteractiveComponentSize().testTag("selection_add_to_collection"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.BookmarkAdd,
+            contentDescription = stringResource(R.string.action_add_to_collection),
+            tint = colors.primary,
+          )
+        }
+      }
       TextButton(
         onClick = onToggleSelectAll,
         modifier = Modifier.minimumInteractiveComponentSize().testTag("select_all_button"),
@@ -1167,6 +1584,8 @@ private fun MainStorageContent(
   onOpenRename: (StorageItem) -> Unit,
   onStartMove: (StorageItem) -> Unit,
   onMoveToTrash: (StorageItem) -> Unit,
+  onAddToCollection: (StorageItem) -> Unit = {},
+  onEditItem: (StorageItem) -> Unit = {},
   onRetry: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1280,6 +1699,8 @@ private fun MainStorageContent(
                     onActionOpenWith = { onOpenWithExternal(item) },
                     onActionViewDetails = { onFileDetailsClick(item) },
                     onActionShare = { onShareItem(item) },
+                    onActionAddToCollection = { onAddToCollection(item) },
+                    onActionEdit = { onEditItem(item) },
                     modifier = Modifier.animateItem(),
                   )
                 }
@@ -1324,6 +1745,8 @@ private fun MainStorageContent(
                     onActionOpenWith = { onOpenWithExternal(item) },
                     onActionViewDetails = { onFileDetailsClick(item) },
                     onActionShare = { onShareItem(item) },
+                    onActionAddToCollection = { onAddToCollection(item) },
+                    onActionEdit = { onEditItem(item) },
                     showDivider = index < uiState.filteredItems.lastIndex,
                     modifier = Modifier.animateItem(),
                   )

@@ -63,6 +63,7 @@ import com.example.R
 import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.FileViewMode
+import com.example.data.UiScalePreset
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
 
@@ -71,10 +72,12 @@ fun SettingsScreen(
   settings: AppSettings,
   backHandlerEnabled: Boolean = true,
   onSelectThemeMode: (AppThemeMode) -> Unit,
+  onSelectUiScalePreset: (UiScalePreset) -> Unit = {},
   onSelectViewMode: (FileViewMode) -> Unit,
   onSelectImageCategoryViewMode: (FileViewMode) -> Unit = {},
   onSelectVideoCategoryViewMode: (FileViewMode) -> Unit = {},
   onSelectOtherCategoryViewMode: (FileViewMode) -> Unit = {},
+  onSelectMediaGridColumns: (Int) -> Unit = {},
   onToggleShowExtensions: (Boolean) -> Unit,
   onToggleShowSystemApps: (Boolean) -> Unit,
   onToggleVideoLoop: (Boolean) -> Unit = {},
@@ -208,6 +211,47 @@ fun SettingsScreen(
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
               Spacer(modifier = Modifier.height(18.dp))
 
+              // UI scale ratio setting (Default + 2 smaller levels)
+              Text(
+                text = stringResource(R.string.settings_ui_scale_label),
+                style = typography.titleSmall,
+                color = colors.onSurface,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.settings_ui_scale_desc),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              val scaleOptions =
+                listOf(
+                  UiScalePreset.DEFAULT to stringResource(R.string.settings_ui_scale_default),
+                  UiScalePreset.COMPACT to stringResource(R.string.settings_ui_scale_compact),
+                  UiScalePreset.SMALL to stringResource(R.string.settings_ui_scale_small),
+                )
+              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                scaleOptions.forEachIndexed { index, (preset, label) ->
+                  SegmentedButton(
+                    selected = settings.uiScalePreset == preset,
+                    onClick = { onSelectUiScalePreset(preset) },
+                    shape =
+                      SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = scaleOptions.size,
+                      ),
+                    icon = {},
+                    modifier = Modifier.testTag("ui_scale_option_${preset.name}"),
+                  ) {
+                    Text(label, style = typography.labelMedium, maxLines = 1)
+                  }
+                }
+              }
+
+              Spacer(modifier = Modifier.height(18.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(18.dp))
+
               // Main Storage view mode
               ViewModeSegmentedSelector(
                 label = stringResource(R.string.settings_view_mode_label),
@@ -252,6 +296,45 @@ fun SettingsScreen(
                 onSelectMode = onSelectOtherCategoryViewMode,
                 testTagPrefix = "other_view_mode_option",
               )
+
+              Spacer(modifier = Modifier.height(18.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // Media (Images & Videos) grid column count (default 4)
+              Text(
+                text = stringResource(R.string.settings_media_grid_columns_label),
+                style = typography.titleSmall,
+                color = colors.onSurface,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.settings_media_grid_columns_desc),
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                AppSettings.MEDIA_GRID_COLUMNS_OPTIONS.forEachIndexed { index, cols ->
+                  SegmentedButton(
+                    selected = settings.mediaGridColumns == cols,
+                    onClick = { onSelectMediaGridColumns(cols) },
+                    shape =
+                      SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = AppSettings.MEDIA_GRID_COLUMNS_OPTIONS.size,
+                      ),
+                    icon = {},
+                    modifier = Modifier.testTag("media_grid_columns_option_$cols"),
+                  ) {
+                    Text(
+                      text = stringResource(R.string.settings_media_grid_columns_option_format, cols),
+                      style = typography.labelMedium,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
 
               Spacer(modifier = Modifier.height(18.dp))
               HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)

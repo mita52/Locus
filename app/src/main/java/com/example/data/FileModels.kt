@@ -64,6 +64,8 @@ data class FileExtraMetadata(
   val mediaAlbum: String? = null,
   val cameraMakeModel: String? = null,
   val exposureSummary: String? = null,
+  val gpsLatitude: Double? = null,
+  val gpsLongitude: Double? = null,
   val pageCount: Int? = null,
   val textEncoding: String? = null,
   val lineCount: Int? = null,
@@ -85,6 +87,7 @@ data class FileExtraMetadata(
         !mediaAlbum.isNullOrBlank() ||
         !cameraMakeModel.isNullOrBlank() ||
         !exposureSummary.isNullOrBlank() ||
+        (gpsLatitude != null && gpsLongitude != null) ||
         pageCount != null ||
         !textEncoding.isNullOrBlank() ||
         lineCount != null ||
@@ -178,12 +181,26 @@ enum class ManagementCategory {
   VIDEOS,
   AUDIO,
   DOCUMENTS,
+  DOWNLOADS,
   APPS,
   ARCHIVES,
   RECENT,
   TRASH,
-  OTHER,
+  OTHER;
+
+  val isFolderGrouped: Boolean
+    get() = this == IMAGES || this == VIDEOS || this == AUDIO
 }
+
+data class CategoryFolderGroup(
+  val folderPath: String,
+  val folderName: String,
+  val parentLocationHint: String,
+  val itemCount: Int,
+  val latestModifiedMillis: Long?,
+  val previewItem: StorageItem?,
+  val totalSizeBytes: Long = 0L,
+)
 
 data class InstalledAppInfo(
   val packageName: String,
@@ -209,6 +226,12 @@ enum class FileViewMode {
   GRID,
 }
 
+enum class UiScalePreset(val scaleFactor: Float) {
+  DEFAULT(1.0f),
+  COMPACT(0.90f),
+  SMALL(0.80f),
+}
+
 enum class VideoQualityPreset {
   AUTO,
   HIGH_1080P,
@@ -222,8 +245,21 @@ enum class VideoOrientationMode {
   LANDSCAPE,
 }
 
+enum class SortBy {
+  DATE_MODIFIED,
+  NAME,
+  SIZE,
+  TYPE,
+}
+
+enum class SortOrder {
+  ASCENDING,
+  DESCENDING,
+}
+
 data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  val uiScalePreset: UiScalePreset = UiScalePreset.DEFAULT,
   val viewMode: FileViewMode = FileViewMode.LIST,
   val imageCategoryViewMode: FileViewMode = FileViewMode.GRID,
   val videoCategoryViewMode: FileViewMode = FileViewMode.GRID,
@@ -234,6 +270,10 @@ data class AppSettings(
   val videoSeekSeconds: Int = DEFAULT_VIDEO_SEEK_SECONDS,
   val videoQuality: VideoQualityPreset = VideoQualityPreset.AUTO,
   val videoOrientationMode: VideoOrientationMode = VideoOrientationMode.AUTO,
+  val sortBy: SortBy = SortBy.NAME,
+  val sortOrder: SortOrder = SortOrder.ASCENDING,
+  val mediaGridColumns: Int = DEFAULT_MEDIA_GRID_COLUMNS,
+  val hasCompletedOnboarding: Boolean = false,
 ) {
   fun viewModeForCategory(category: ManagementCategory): FileViewMode =
     when (category) {
@@ -243,6 +283,8 @@ data class AppSettings(
     }
 
   companion object {
+    const val DEFAULT_MEDIA_GRID_COLUMNS = 4
+    val MEDIA_GRID_COLUMNS_OPTIONS = listOf(3, 4, 5)
     const val DEFAULT_VIDEO_SEEK_SECONDS = 5
     val VIDEO_SEEK_SECONDS_OPTIONS = listOf(3, 5, 10, 15, 30)
     val VIDEO_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -435,5 +477,251 @@ object FileFormatUtils {
       FileCategory.APK, FileCategory.FOLDER, FileCategory.OTHER -> ManagementCategory.OTHER
       FileCategory.ARCHIVE -> ManagementCategory.ARCHIVES
     }
+  }
+
+  fun isInDownloadFolder(
+    parentPath: String,
+    downloadRootPaths: Set<String> = emptySet(),
+  ): Boolean {
+    val normalizedParent = parentPath.replace('\\', '/').trimEnd('/')
+    if (normalizedParent.isEmpty()) return false
+
+    for (root in downloadRootPaths) {
+      val normalizedRoot = root.replace('\\', '/').trimEnd('/')
+      if (normalizedRoot.isNotEmpty() &&
+        (normalizedParent.equals(normalizedRoot, ignoreCase = true) ||
+          normalizedParent.startsWith("$normalizedRoot/", ignoreCase = true))
+      ) {
+        return true
+      }
+    }
+
+    val segments = normalizedParent.split('/').filter { it.isNotEmpty() }
+    return segments.any {
+      it.equals("Download", ignoreCase = true) || it.equals("Downloads", ignoreCase = true)
+    }
+  }
+
+  fun groupItemsByFolder(
+    items: List<StorageItem>,
+    sortBy: SortBy = SortBy.DATE_MODIFIED,
+    sortOrder: SortOrder = SortOrder.DESCENDING,
+  ): List<CategoryFolderGroup> {
+    if (items.isEmpty()) return emptyList()
+    val groups =
+      items
+        .groupBy { it.parentPath }
+        .map { (folderPath, groupItems) ->
+          val normalized = folderPath.replace('\\', '/').trimEnd('/')
+          val folderName = normalized.substringAfterLast('/').ifBlank { folderPath }
+          val parentDir = normalized.substringBeforeLast('/', "")
+          val parentHint =
+            when {
+              parentDir.isEmpty() -> "/"
+              parentDir == "/storage/emulated/0" -> "内部ストレージ"
+              parentDir.startsWith("/storage/emulated/0/") ->
+                "内部ストレージ / ${parentDir.removePrefix("/storage/emulated/0/")}"
+              parentDir.startsWith("/storage/") -> parentDir.removePrefix("/storage/")
+              else -> parentDir
+            }
+          val latestModified = groupItems.maxOfOrNull { it.lastModifiedMillis ?: 0L }
+          val totalSize = groupItems.sumOf { it.sizeBytes ?: 0L }
+          val previewItem =
+            groupItems.maxByOrNull { it.lastModifiedMillis ?: 0L } ?: groupItems.firstOrNull()
+          CategoryFolderGroup(
+            folderPath = folderPath,
+            folderName = folderName,
+            parentLocationHint = parentHint,
+            itemCount = groupItems.size,
+            latestModifiedMillis = latestModified,
+            previewItem = previewItem,
+            totalSizeBytes = totalSize,
+          )
+        }
+    return sortCategoryFolderGroups(groups, sortBy, sortOrder)
+  }
+
+  fun sortCategoryFolderGroups(
+    groups: List<CategoryFolderGroup>,
+    sortBy: SortBy,
+    sortOrder: SortOrder,
+  ): List<CategoryFolderGroup> {
+    if (groups.size <= 1) return groups
+    val asc = sortOrder == SortOrder.ASCENDING
+    val comparator =
+      when (sortBy) {
+        SortBy.DATE_MODIFIED -> {
+          val base =
+            if (asc) {
+              compareBy<CategoryFolderGroup> { it.latestModifiedMillis ?: 0L }
+            } else {
+              compareByDescending<CategoryFolderGroup> { it.latestModifiedMillis ?: 0L }
+            }
+          base.thenBy { it.folderName.lowercase(Locale.ROOT) }
+        }
+        SortBy.SIZE -> {
+          val base =
+            if (asc) {
+              compareBy<CategoryFolderGroup> { it.totalSizeBytes }
+            } else {
+              compareByDescending<CategoryFolderGroup> { it.totalSizeBytes }
+            }
+          base.thenBy { it.folderName.lowercase(Locale.ROOT) }
+        }
+        SortBy.NAME, SortBy.TYPE -> {
+          if (asc) {
+            compareBy<CategoryFolderGroup> { it.folderName.lowercase(Locale.ROOT) }
+          } else {
+            compareByDescending<CategoryFolderGroup> { it.folderName.lowercase(Locale.ROOT) }
+          }
+        }
+      }
+    return groups.sortedWith(comparator)
+  }
+
+  fun sortStorageItems(
+    items: List<StorageItem>,
+    sortBy: SortBy,
+    sortOrder: SortOrder,
+  ): List<StorageItem> {
+    if (items.size <= 1) return items
+    val asc = sortOrder == SortOrder.ASCENDING
+    val folderFirst = compareBy<StorageItem> { !it.isDirectory }
+    val secondary =
+      when (sortBy) {
+        SortBy.DATE_MODIFIED -> {
+          val byDate =
+            if (asc) {
+              compareBy<StorageItem> { it.lastModifiedMillis ?: 0L }
+            } else {
+              compareByDescending<StorageItem> { it.lastModifiedMillis ?: 0L }
+            }
+          byDate.thenBy { it.displayName.lowercase(Locale.ROOT) }
+        }
+        SortBy.NAME -> {
+          if (asc) {
+            compareBy<StorageItem> { it.displayName.lowercase(Locale.ROOT) }
+          } else {
+            compareByDescending<StorageItem> { it.displayName.lowercase(Locale.ROOT) }
+          }
+        }
+        SortBy.SIZE -> {
+          val bySize =
+            if (asc) {
+              compareBy<StorageItem> { it.sizeBytes ?: -1L }
+            } else {
+              compareByDescending<StorageItem> { it.sizeBytes ?: -1L }
+            }
+          bySize.thenBy { it.displayName.lowercase(Locale.ROOT) }
+        }
+        SortBy.TYPE -> {
+          val byType =
+            if (asc) {
+              compareBy<StorageItem> { it.extension?.lowercase(Locale.ROOT).orEmpty() }
+                .thenBy { it.mimeType.lowercase(Locale.ROOT) }
+            } else {
+              compareByDescending<StorageItem> { it.extension?.lowercase(Locale.ROOT).orEmpty() }
+                .thenByDescending { it.mimeType.lowercase(Locale.ROOT) }
+            }
+          byType.thenBy { it.displayName.lowercase(Locale.ROOT) }
+        }
+      }
+    return items.sortedWith(folderFirst.then(secondary))
+  }
+
+  fun sortInstalledApps(
+    apps: List<InstalledAppInfo>,
+    sortBy: SortBy,
+    sortOrder: SortOrder,
+  ): List<InstalledAppInfo> {
+    if (apps.size <= 1) return apps
+    val asc = sortOrder == SortOrder.ASCENDING
+    val comparator =
+      when (sortBy) {
+        SortBy.DATE_MODIFIED -> {
+          val base =
+            if (asc) {
+              compareBy<InstalledAppInfo> { it.lastUpdateTimeMillis }
+            } else {
+              compareByDescending<InstalledAppInfo> { it.lastUpdateTimeMillis }
+            }
+          base.thenBy { it.appName.lowercase(Locale.ROOT) }
+        }
+        SortBy.NAME -> {
+          if (asc) {
+            compareBy<InstalledAppInfo> { it.appName.lowercase(Locale.ROOT) }
+          } else {
+            compareByDescending<InstalledAppInfo> { it.appName.lowercase(Locale.ROOT) }
+          }
+        }
+        SortBy.SIZE -> {
+          val base =
+            if (asc) {
+              compareBy<InstalledAppInfo> { it.apkSizeBytes ?: 0L }
+            } else {
+              compareByDescending<InstalledAppInfo> { it.apkSizeBytes ?: 0L }
+            }
+          base.thenBy { it.appName.lowercase(Locale.ROOT) }
+        }
+        SortBy.TYPE -> {
+          val base =
+            if (asc) {
+              compareBy<InstalledAppInfo> { it.isSystemApp }
+            } else {
+              compareByDescending<InstalledAppInfo> { it.isSystemApp }
+            }
+          base.thenBy { it.appName.lowercase(Locale.ROOT) }
+        }
+      }
+    return apps.sortedWith(comparator)
+  }
+
+  fun sortTrashedEntries(
+    entries: List<TrashedEntry>,
+    sortBy: SortBy,
+    sortOrder: SortOrder,
+  ): List<TrashedEntry> {
+    if (entries.size <= 1) return entries
+    val asc = sortOrder == SortOrder.ASCENDING
+    val comparator =
+      when (sortBy) {
+        SortBy.DATE_MODIFIED -> {
+          val base =
+            if (asc) {
+              compareBy<TrashedEntry> { it.trashedAtMillis }
+            } else {
+              compareByDescending<TrashedEntry> { it.trashedAtMillis }
+            }
+          base.thenBy { it.originalName.lowercase(Locale.ROOT) }
+        }
+        SortBy.NAME -> {
+          if (asc) {
+            compareBy<TrashedEntry> { it.originalName.lowercase(Locale.ROOT) }
+          } else {
+            compareByDescending<TrashedEntry> { it.originalName.lowercase(Locale.ROOT) }
+          }
+        }
+        SortBy.SIZE -> {
+          val base =
+            if (asc) {
+              compareBy<TrashedEntry> { it.sizeBytes ?: -1L }
+            } else {
+              compareByDescending<TrashedEntry> { it.sizeBytes ?: -1L }
+            }
+          base.thenBy { it.originalName.lowercase(Locale.ROOT) }
+        }
+        SortBy.TYPE -> {
+          val base =
+            if (asc) {
+              compareBy<TrashedEntry> { !it.isDirectory }
+                .thenBy { it.extension?.lowercase(Locale.ROOT).orEmpty() }
+            } else {
+              compareBy<TrashedEntry> { !it.isDirectory }
+                .thenByDescending { it.extension?.lowercase(Locale.ROOT).orEmpty() }
+            }
+          base.thenBy { it.originalName.lowercase(Locale.ROOT) }
+        }
+      }
+    return entries.sortedWith(comparator)
   }
 }
