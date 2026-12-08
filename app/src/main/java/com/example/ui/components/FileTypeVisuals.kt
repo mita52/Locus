@@ -23,7 +23,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -539,6 +539,6 @@ private fun resolveBadgeVisuals(category: FileCategory): Triple<ImageVector, Col
     FileCategory.CODE ->
       Triple(Icons.Outlined.Code, colors.surfaceContainerHigh, colors.onSurface)
     FileCategory.OTHER ->
-      Triple(Icons.Outlined.InsertDriveFile, colors.surfaceContainerHigh, colors.onSurfaceVariant)
+      Triple(Icons.AutoMirrored.Outlined.InsertDriveFile, colors.surfaceContainerHigh, colors.onSurfaceVariant)
   }
 }

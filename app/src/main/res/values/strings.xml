@@ -569,6 +569,7 @@
     <string name="storage_analysis_free_format">空き容量 %1$s</string>
     <string name="storage_analysis_scanned_files_format">スキャン対象: %1$d 件（%2$s）</string>
     <string name="storage_slice_system">システム</string>
+    <string name="storage_slice_apps">アプリ</string>
     <string name="storage_slice_video">動画</string>
     <string name="storage_slice_image">画像</string>
     <string name="storage_slice_audio">音声</string>
@@ -665,4 +666,5 @@
     <string name="onboarding_ready_cta">Locusをはじめる</string>
     <string name="onboarding_step_back">戻る</string>
     <string name="onboarding_cd_app_icon">Locus アプリアイコン</string>
+    <string name="video_editor_audio_duration_fallback">音声の長さを読み取れなかったため、タイムライン長に合わせて追加しました。</string>
 </resources>

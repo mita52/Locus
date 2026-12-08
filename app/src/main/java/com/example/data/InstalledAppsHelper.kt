@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -7,6 +9,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Process
+import android.os.storage.StorageManager
 import android.provider.Settings
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
@@ -31,19 +35,33 @@ object InstalledAppsHelper {
     val pm = context.packageManager
     val packages = fetchInstalledPackages(pm)
     val result = ArrayList<InstalledAppInfo>(packages.size)
+    val canQueryUsageStats = hasUsageStatsPermission(context)
+    val storageStatsManager =
+      if (canQueryUsageStats && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.getSystemService(StorageStatsManager::class.java)
+      } else {
+        null
+      }
 
     for (pkg in packages) {
       val appInfo = pkg.applicationInfo ?: continue
       val isSystem = isSystemApplication(appInfo)
       if (!includeSystemApps && isSystem) continue
 
-      val packageName = pkg.packageName ?: continue
+      val packageName = pkg.packageName
+      if (packageName.isBlank()) continue
       val label =
-        runCatching { pm.getApplicationLabel(appInfo)?.toString() }.getOrNull()
+        runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrNull()
           ?.takeIf { it.isNotBlank() } ?: packageName
 
       val sourcePath = appInfo.publicSourceDir ?: appInfo.sourceDir
-      val sizeBytes = computeApkSizeBytes(appInfo)
+      val apkBytes = computeApkSizeBytes(appInfo)
+      val sizeBytes =
+        if (storageStatsManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          queryPackageTotalStorageBytes(storageStatsManager, appInfo, packageName) ?: apkBytes
+        } else {
+          apkBytes
+        }
       val hasLaunchIntent =
         runCatching { pm.getLaunchIntentForPackage(packageName) != null }.getOrDefault(false)
 
@@ -127,5 +145,34 @@ object InstalledAppsHelper {
       }
     }
     return if (total > 0L) total else null
+  }
+
+  private fun hasUsageStatsPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+    return runCatching {
+      val appOps = context.getSystemService(AppOpsManager::class.java) ?: return false
+      @Suppress("DEPRECATION")
+      val mode =
+        appOps.unsafeCheckOpNoThrow(
+          AppOpsManager.OPSTR_GET_USAGE_STATS,
+          Process.myUid(),
+          context.packageName,
+        )
+      mode == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+  }
+
+  private fun queryPackageTotalStorageBytes(
+    statsManager: StorageStatsManager,
+    appInfo: ApplicationInfo,
+    packageName: String,
+  ): Long? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+    return runCatching {
+      val uuid = appInfo.storageUuid ?: StorageManager.UUID_DEFAULT
+      val stats = statsManager.queryStatsForPackage(uuid, packageName, Process.myUserHandle())
+      val total = stats.appBytes + stats.dataBytes
+      if (total > 0L) total else null
+    }.getOrNull()
   }
 }

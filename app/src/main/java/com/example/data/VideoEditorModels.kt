@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import com.example.R
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToLong
 
 enum class VideoEditorPrimaryTab(@StringRes val labelRes: Int) {
@@ -381,6 +382,21 @@ object VideoTimelineUtils {
     return doc.copy(clips = remaining) to nextSelected
   }
 
+  fun reorderClip(
+    doc: VideoEditorDocumentState,
+    clipId: Long,
+    targetIndex: Int,
+  ): VideoEditorDocumentState {
+    val fromIndex = doc.clips.indexOfFirst { it.id == clipId }
+    if (fromIndex < 0 || doc.clips.size <= 1) return doc
+    val clampedTarget = targetIndex.coerceIn(0, doc.clips.lastIndex)
+    if (fromIndex == clampedTarget) return doc
+    val updated = doc.clips.toMutableList()
+    val moved = updated.removeAt(fromIndex)
+    updated.add(clampedTarget, moved)
+    return doc.copy(clips = updated)
+  }
+
   fun replaceClip(
     doc: VideoEditorDocumentState,
     clipId: Long,
@@ -472,6 +488,36 @@ object VideoTimelineUtils {
     )
   }
 
+  fun moveAudioClip(
+    doc: VideoEditorDocumentState,
+    audioId: Long,
+    newTimelineStartMs: Long,
+  ): VideoEditorDocumentState {
+    val maxStart = (doc.totalDurationMs - MIN_CLIP_DURATION_MS).coerceAtLeast(0L)
+    val clampedStart = newTimelineStartMs.coerceIn(0L, maxStart)
+    return updateAudioClip(doc, audioId) { it.copy(timelineStartMs = clampedStart) }
+  }
+
+  fun trimAudioClipEdges(
+    doc: VideoEditorDocumentState,
+    audioId: Long,
+    newTimelineStartMs: Long,
+    newTrimStartMs: Long,
+    newTrimEndMs: Long,
+  ): VideoEditorDocumentState {
+    val maxTimelineStart = (doc.totalDurationMs - MIN_CLIP_DURATION_MS).coerceAtLeast(0L)
+    return updateAudioClip(doc, audioId) { clip ->
+      val maxSrc = clip.sourceDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
+      val safeStart = newTrimStartMs.coerceIn(0L, (maxSrc - MIN_CLIP_DURATION_MS).coerceAtLeast(0L))
+      val safeEnd = newTrimEndMs.coerceIn((safeStart + MIN_CLIP_DURATION_MS).coerceAtMost(maxSrc), maxSrc)
+      clip.copy(
+        timelineStartMs = newTimelineStartMs.coerceIn(0L, maxTimelineStart),
+        trimStartMs = safeStart,
+        trimEndMs = safeEnd,
+      )
+    }
+  }
+
   fun deleteAudioClip(doc: VideoEditorDocumentState, audioId: Long): VideoEditorDocumentState {
     return doc.copy(audioClips = doc.audioClips.filterNot { it.id == audioId })
   }
@@ -509,6 +555,38 @@ object VideoTimelineUtils {
     )
   }
 
+  fun moveCaptionRange(
+    doc: VideoEditorDocumentState,
+    captionId: Long,
+    newStartTimeMs: Long,
+  ): VideoEditorDocumentState {
+    val totalDur = doc.totalDurationMs.coerceAtLeast(MIN_CAPTION_DURATION_MS)
+    return updateCaption(doc, captionId) { cap ->
+      val dur = cap.durationMs.coerceAtMost(totalDur)
+      val clampedStart = newStartTimeMs.coerceIn(0L, (totalDur - dur).coerceAtLeast(0L))
+      cap.copy(startTimeMs = clampedStart, endTimeMs = clampedStart + dur)
+    }
+  }
+
+  fun trimCaptionRange(
+    doc: VideoEditorDocumentState,
+    captionId: Long,
+    newStartTimeMs: Long,
+    newEndTimeMs: Long,
+  ): VideoEditorDocumentState {
+    val totalDur = doc.totalDurationMs.coerceAtLeast(MIN_CAPTION_DURATION_MS)
+    return updateCaption(doc, captionId) { cap ->
+      val clampedStart =
+        newStartTimeMs.coerceIn(0L, (totalDur - MIN_CAPTION_DURATION_MS).coerceAtLeast(0L))
+      val clampedEnd =
+        newEndTimeMs.coerceIn(
+          (clampedStart + MIN_CAPTION_DURATION_MS).coerceAtMost(totalDur),
+          totalDur,
+        )
+      cap.copy(startTimeMs = clampedStart, endTimeMs = clampedEnd)
+    }
+  }
+
   fun deleteCaption(doc: VideoEditorDocumentState, captionId: Long): VideoEditorDocumentState {
     return doc.copy(captions = doc.captions.filterNot { it.id == captionId })
   }
@@ -531,5 +609,83 @@ object VideoTimelineUtils {
     } else {
       String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
+  }
+}
+
+object VideoCaptionLayoutSpec {
+  const val FONT_SIZE_RATIO = 0.055f
+  const val MIN_TEXT_SIZE_PX = 14f
+  const val MAX_FONT_SCALE_MULT = 3.0f
+  const val LINE_HEIGHT_MULTIPLIER = 1.24f
+  const val PAD_X_RATIO = 0.50f
+  const val PAD_Y_RATIO = 0.30f
+  const val CORNER_RADIUS_RATIO = 0.40f
+  const val MAX_WIDTH_FRACTION = 0.84f
+
+  fun resolveTextSizePx(
+    stageWidthPx: Float,
+    stageHeightPx: Float,
+    fontScale: Float,
+  ): Float {
+    val shortEdge = min(stageWidthPx, stageHeightPx).coerceAtLeast(1f)
+    val baseSize = shortEdge * FONT_SIZE_RATIO
+    val safeMax = maxOf(MIN_TEXT_SIZE_PX, baseSize * MAX_FONT_SCALE_MULT)
+    return (baseSize * fontScale).coerceIn(MIN_TEXT_SIZE_PX, safeMax)
+  }
+
+  fun resolveMaxTextWidthPx(
+    stageWidthPx: Float,
+    textSizePx: Float,
+  ): Float {
+    val maxBubbleWidth = (stageWidthPx * MAX_WIDTH_FRACTION).coerceAtLeast(textSizePx)
+    val padX = textSizePx * PAD_X_RATIO
+    return (maxBubbleWidth - padX * 2f).coerceAtLeast(textSizePx)
+  }
+
+  fun wrapLines(
+    text: String,
+    maxTextWidthPx: Float,
+    measureWidth: (String) -> Float,
+  ): List<String> {
+    val safeMax = maxTextWidthPx.coerceAtLeast(1f)
+    val out = mutableListOf<String>()
+    val paragraphs = text.split("\n")
+    for (paragraph in paragraphs) {
+      if (paragraph.isEmpty()) {
+        out.add("")
+        continue
+      }
+      if (measureWidth(paragraph) <= safeMax) {
+        out.add(paragraph)
+        continue
+      }
+      val current = StringBuilder()
+      var lastSpaceBreakLen = -1
+      for (ch in paragraph) {
+        val candidate = current.toString() + ch
+        if (current.isNotEmpty() && measureWidth(candidate) > safeMax) {
+          if (lastSpaceBreakLen > 0) {
+            val emitted = current.substring(0, lastSpaceBreakLen).trimEnd()
+            if (emitted.isNotEmpty()) out.add(emitted)
+            val remainder = current.substring(lastSpaceBreakLen).trimStart()
+            current.clear()
+            current.append(remainder)
+          } else {
+            out.add(current.toString())
+            current.clear()
+          }
+          lastSpaceBreakLen = -1
+          if (ch.isWhitespace() && current.isEmpty()) continue
+        }
+        current.append(ch)
+        if (ch == ' ' || ch == '\t') {
+          lastSpaceBreakLen = current.length
+        }
+      }
+      if (current.isNotEmpty()) {
+        out.add(current.toString())
+      }
+    }
+    return if (out.isEmpty()) listOf("") else out
   }
 }

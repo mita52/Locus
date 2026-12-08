@@ -17,6 +17,7 @@ import com.example.data.FileCollectionSummary
 import com.example.data.FileDetailsInfo
 import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
+import com.example.data.FileThumbnailLoader
 import com.example.data.FileViewMode
 import com.example.data.InMemoryActivityRepository
 import com.example.data.InMemoryCollectionRepository
@@ -93,6 +94,7 @@ sealed interface ActiveViewerState {
     val content: String = "",
     val rawBytes: ByteArray = ByteArray(0),
     val detectedCharsetName: String = "UTF-8",
+    val hadBom: Boolean = false,
     val isLoading: Boolean = true,
     val isTruncated: Boolean = false,
     val errorMessage: String? = null,
@@ -307,6 +309,15 @@ class LocusViewModel(
   val events: SharedFlow<LocusEvent> = _events.asSharedFlow()
 
   private var collectionItemsJob: Job? = null
+  private var folderLoadJob: Job? = null
+  private var pickerLoadJob: Job? = null
+  private var categorySummaryJob: Job? = null
+  private var categoryItemsJob: Job? = null
+  private var installedAppsJob: Job? = null
+  private var trashLoadJob: Job? = null
+  private var storageAnalysisJob: Job? = null
+  private var fileDetailsJob: Job? = null
+  private var textViewerJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -458,28 +469,30 @@ class LocusViewModel(
   }
 
   fun refreshStorageAnalysis() {
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingStorageAnalysis = true, storageAnalysisError = null) }
-      repository
-        .analyzeStorage()
-        .onSuccess { report ->
-          _uiState.update {
-            it.copy(
-              storageAnalysisReport = report,
-              isLoadingStorageAnalysis = false,
-              storageAnalysisError = null,
-            )
+    storageAnalysisJob?.cancel()
+    storageAnalysisJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingStorageAnalysis = true, storageAnalysisError = null) }
+        repository
+          .analyzeStorage()
+          .onSuccess { report ->
+            _uiState.update {
+              it.copy(
+                storageAnalysisReport = report,
+                isLoadingStorageAnalysis = false,
+                storageAnalysisError = null,
+              )
+            }
           }
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(
-              isLoadingStorageAnalysis = false,
-              storageAnalysisError = err.localizedMessage ?: "ストレージ分析に失敗しました",
-            )
+          .onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isLoadingStorageAnalysis = false,
+                storageAnalysisError = err.localizedMessage ?: "ストレージ分析に失敗しました",
+              )
+            }
           }
-        }
-    }
+      }
   }
 
   fun navigateStorageAnalysis(destination: StorageAnalysisDestination) {
@@ -821,7 +834,7 @@ class LocusViewModel(
         errorMessage = null,
       )
     }
-    loadFolderContents(root.path)
+    startLoadFolderContents(root.path)
   }
 
   // --- Main Storage Navigation & Search ---
@@ -845,7 +858,7 @@ class LocusViewModel(
         errorMessage = null,
       )
     }
-    viewModelScope.launch { loadFolderContents(folder.path) }
+    startLoadFolderContents(folder.path)
   }
 
   fun navigateToBreadcrumb(index: Int) {
@@ -862,7 +875,7 @@ class LocusViewModel(
         errorMessage = null,
       )
     }
-    viewModelScope.launch { loadFolderContents(updatedTrail.last().path) }
+    startLoadFolderContents(updatedTrail.last().path)
   }
 
   fun navigateUp(): Boolean {
@@ -886,7 +899,7 @@ class LocusViewModel(
       refreshAccessStatus()
       return
     }
-    viewModelScope.launch { loadFolderContents(currentPath) }
+    startLoadFolderContents(currentPath)
   }
 
   fun onSearchQueryChange(query: String) {
@@ -1034,53 +1047,57 @@ class LocusViewModel(
   }
 
   private fun openTextViewer(item: StorageItem) {
+    textViewerJob?.cancel()
     _uiState.update {
       it.copy(
         activeViewer = ActiveViewerState.TextViewer(primaryItem = item, isLoading = true),
       )
     }
-    viewModelScope.launch {
-      val maxBytes = 1024 * 1024 // 1 MB safe threshold
-      repository
-        .readFileBytes(item, maxBytes)
-        .onSuccess { (bytes, truncated) ->
-          val (decoded, charsetName) = TextEncodingUtils.detectCharsetAndDecode(bytes)
-          _uiState.update { state ->
-            val current = state.activeViewer as? ActiveViewerState.TextViewer
-            if (current?.primaryItem?.path == item.path) {
-              state.copy(
-                activeViewer =
-                  current.copy(
-                    content = decoded,
-                    rawBytes = bytes,
-                    detectedCharsetName = charsetName,
-                    isLoading = false,
-                    isTruncated = truncated,
-                    errorMessage = null,
-                  ),
-              )
-            } else {
-              state
+    textViewerJob =
+      viewModelScope.launch {
+        val maxBytes = 1024 * 1024 // 1 MB safe threshold
+        repository
+          .readFileBytes(item, maxBytes)
+          .onSuccess { (bytes, truncated) ->
+            val (decoded, charsetName) = TextEncodingUtils.detectCharsetAndDecode(bytes)
+            val detectedBom = TextEncodingUtils.hasBom(bytes)
+            _uiState.update { state ->
+              val current = state.activeViewer as? ActiveViewerState.TextViewer
+              if (current?.primaryItem?.path == item.path) {
+                state.copy(
+                  activeViewer =
+                    current.copy(
+                      content = decoded,
+                      rawBytes = bytes,
+                      detectedCharsetName = charsetName,
+                      hadBom = detectedBom,
+                      isLoading = false,
+                      isTruncated = truncated,
+                      errorMessage = null,
+                    ),
+                )
+              } else {
+                state
+              }
             }
           }
-        }
-        .onFailure { err ->
-          _uiState.update { state ->
-            val current = state.activeViewer as? ActiveViewerState.TextViewer
-            if (current?.primaryItem?.path == item.path) {
-              state.copy(
-                activeViewer =
-                  current.copy(
-                    isLoading = false,
-                    errorMessage = err.localizedMessage ?: "ファイルを読み込めませんでした",
-                  ),
-              )
-            } else {
-              state
+          .onFailure { err ->
+            _uiState.update { state ->
+              val current = state.activeViewer as? ActiveViewerState.TextViewer
+              if (current?.primaryItem?.path == item.path) {
+                state.copy(
+                  activeViewer =
+                    current.copy(
+                      isLoading = false,
+                      errorMessage = err.localizedMessage ?: "ファイルを読み込めませんでした",
+                    ),
+                )
+              } else {
+                state
+              }
             }
           }
-        }
-    }
+      }
   }
 
   fun changeTextViewerCharset(charsetName: String) {
@@ -1102,10 +1119,18 @@ class LocusViewModel(
         val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
         state.copy(activeViewer = tv.copy(isSaving = true))
       }
-      val bytes = TextEncodingUtils.encodeWithCharset(newText, current.detectedCharsetName)
+      val includeBom =
+        current.hadBom || current.detectedCharsetName.startsWith("UTF-16", ignoreCase = true)
+      val bytes =
+        TextEncodingUtils.encodeWithCharset(
+          text = newText,
+          charsetName = current.detectedCharsetName,
+          includeBom = includeBom,
+        )
       repository
         .writeFileBytes(current.primaryItem, bytes)
         .onSuccess {
+          FileThumbnailLoader.invalidate(current.primaryItem.path)
           _uiState.update { state ->
             val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
             state.copy(
@@ -1113,6 +1138,7 @@ class LocusViewModel(
                 tv.copy(
                   content = newText,
                   rawBytes = bytes,
+                  hadBom = includeBom,
                   isSaving = false,
                 ),
             )
@@ -1214,6 +1240,7 @@ class LocusViewModel(
     val writeRes = repository.writeFileBytes(sourceItem, bytes)
     return writeRes.fold(
       onSuccess = {
+        FileThumbnailLoader.invalidate(sourceItem.path)
         val refreshed =
           repository.refreshExistingItem(sourceItem)
             ?: sourceItem.copy(
@@ -1319,6 +1346,7 @@ class LocusViewModel(
     runCatching { if (exportedFile.exists()) exportedFile.delete() }
     return result.fold(
       onSuccess = {
+        FileThumbnailLoader.invalidate(sourceItem.path)
         val refreshed =
           repository.refreshExistingItem(sourceItem)
             ?: sourceItem.copy(
@@ -1362,23 +1390,25 @@ class LocusViewModel(
 
   fun openFileDetails(item: StorageItem) {
     if (item.isDirectory) return
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingDetails = true, contextMenuFile = null) }
-      repository
-        .getFileDetails(item)
-        .onSuccess { details ->
-          _uiState.update { it.copy(selectedFileDetails = details, isLoadingDetails = false) }
-        }
-        .onFailure { error ->
-          _uiState.update { it.copy(isLoadingDetails = false) }
-          _events.emit(
-            LocusEvent.ShowSnackbar(
-              error.localizedMessage ?: "ファイル詳細の取得に失敗しました",
-              isError = true,
-            ),
-          )
-        }
-    }
+    fileDetailsJob?.cancel()
+    fileDetailsJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingDetails = true, contextMenuFile = null) }
+        repository
+          .getFileDetails(item)
+          .onSuccess { details ->
+            _uiState.update { it.copy(selectedFileDetails = details, isLoadingDetails = false) }
+          }
+          .onFailure { error ->
+            _uiState.update { it.copy(isLoadingDetails = false) }
+            _events.emit(
+              LocusEvent.ShowSnackbar(
+                error.localizedMessage ?: "ファイル詳細の取得に失敗しました",
+                isError = true,
+              ),
+            )
+          }
+      }
   }
 
   fun dismissFileDetails() {
@@ -1409,6 +1439,8 @@ class LocusViewModel(
     viewModelScope.launch {
       when (val result = repository.renameItem(target, newName)) {
         is RenameResult.Success -> {
+          FileThumbnailLoader.invalidate(target.path)
+          FileThumbnailLoader.invalidate(result.renamedItem.path)
           collectionRepository.updateRenamedItem(target.path, result.renamedItem)
           refreshCurrentListing()
           activityRepository.logActivity(
@@ -1467,8 +1499,12 @@ class LocusViewModel(
       val result = repository.moveToTrash(items)
       refreshCurrentListing()
       if (result.succeededCount > 0) {
+        items.forEach { FileThumbnailLoader.invalidate(it.path) }
         if (_uiState.value.isStorageAnalysisOpen) {
           refreshStorageAnalysis()
+        }
+        if (_uiState.value.isCollectionsOpen) {
+          _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
         }
         activityRepository.logActivity(
           actionType = ActivityActionType.MOVE_TO_TRASH,
@@ -1526,9 +1562,13 @@ class LocusViewModel(
               if (state.selectedFileDetails?.item?.path == item.path) null else state.selectedFileDetails,
           )
         }
+        FileThumbnailLoader.invalidate(item.path)
         refreshCurrentListing()
         if (_uiState.value.isStorageAnalysisOpen) {
           refreshStorageAnalysis()
+        }
+        if (_uiState.value.isCollectionsOpen) {
+          _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
         }
         activityRepository.logActivity(
           actionType = ActivityActionType.MOVE_TO_TRASH,
@@ -1548,34 +1588,36 @@ class LocusViewModel(
   }
 
   fun loadTrashItems() {
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingTrash = true, categoryErrorMessage = null) }
-      repository
-        .listTrashItems()
-        .onSuccess { entries ->
-          _uiState.update { state ->
-            val sorted =
-              FileFormatUtils.sortTrashedEntries(
-                entries,
-                state.appSettings.sortBy,
-                state.appSettings.sortOrder,
+    trashLoadJob?.cancel()
+    trashLoadJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingTrash = true, categoryErrorMessage = null) }
+        repository
+          .listTrashItems()
+          .onSuccess { entries ->
+            _uiState.update { state ->
+              val sorted =
+                FileFormatUtils.sortTrashedEntries(
+                  entries,
+                  state.appSettings.sortBy,
+                  state.appSettings.sortOrder,
+                )
+              state.copy(
+                trashItems = sorted,
+                selectedTrashIds = state.selectedTrashIds.intersect(sorted.map { e -> e.id }.toSet()),
+                isLoadingTrash = false,
               )
-            state.copy(
-              trashItems = sorted,
-              selectedTrashIds = state.selectedTrashIds.intersect(sorted.map { e -> e.id }.toSet()),
-              isLoadingTrash = false,
-            )
+            }
           }
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(
-              isLoadingTrash = false,
-              categoryErrorMessage = err.localizedMessage ?: "ゴミ箱の読み込みに失敗しました",
-            )
+          .onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isLoadingTrash = false,
+                categoryErrorMessage = err.localizedMessage ?: "ゴミ箱の読み込みに失敗しました",
+              )
+            }
           }
-        }
-    }
+      }
   }
 
   fun toggleTrashSelection(entry: TrashedEntry) {
@@ -1618,6 +1660,10 @@ class LocusViewModel(
       }
 
       if (result.succeededCount > 0) {
+        entries.forEach { FileThumbnailLoader.invalidate(it.originalPath) }
+        if (_uiState.value.isStorageAnalysisOpen) {
+          refreshStorageAnalysis()
+        }
         activityRepository.logActivity(
           actionType = ActivityActionType.RESTORE_FROM_TRASH,
           title =
@@ -1691,17 +1737,19 @@ class LocusViewModel(
 
   fun loadCategorySummary() {
     val includeSystem = _uiState.value.appSettings.showSystemApps
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingCategorySummary = true) }
-      repository
-        .scanCategorySummary(includeSystem)
-        .onSuccess { counts ->
-          _uiState.update { it.copy(categoryCounts = counts, isLoadingCategorySummary = false) }
-        }
-        .onFailure {
-          _uiState.update { it.copy(isLoadingCategorySummary = false) }
-        }
-    }
+    categorySummaryJob?.cancel()
+    categorySummaryJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingCategorySummary = true) }
+        repository
+          .scanCategorySummary(includeSystem)
+          .onSuccess { counts ->
+            _uiState.update { it.copy(categoryCounts = counts, isLoadingCategorySummary = false) }
+          }
+          .onFailure {
+            _uiState.update { it.copy(isLoadingCategorySummary = false) }
+          }
+      }
   }
 
   fun openCategory(category: ManagementCategory) {
@@ -1823,34 +1871,36 @@ class LocusViewModel(
 
   fun loadInstalledApps(includeSystemOverride: Boolean? = null) {
     val includeSystem = includeSystemOverride ?: _uiState.value.appSettings.showSystemApps
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingInstalledApps = true, categoryErrorMessage = null) }
-      repository
-        .listInstalledApps(includeSystem)
-        .onSuccess { apps ->
-          _uiState.update { state ->
-            state.copy(
-              installedApps = apps,
-              filteredInstalledApps =
-                filterInstalledApps(
-                  apps,
-                  state.categorySearchQuery,
-                  state.appSettings.sortBy,
-                  state.appSettings.sortOrder,
-                ),
-              isLoadingInstalledApps = false,
-            )
+    installedAppsJob?.cancel()
+    installedAppsJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingInstalledApps = true, categoryErrorMessage = null) }
+        repository
+          .listInstalledApps(includeSystem)
+          .onSuccess { apps ->
+            _uiState.update { state ->
+              state.copy(
+                installedApps = apps,
+                filteredInstalledApps =
+                  filterInstalledApps(
+                    apps,
+                    state.categorySearchQuery,
+                    state.appSettings.sortBy,
+                    state.appSettings.sortOrder,
+                  ),
+                isLoadingInstalledApps = false,
+              )
+            }
           }
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(
-              isLoadingInstalledApps = false,
-              categoryErrorMessage = err.localizedMessage ?: "アプリ一覧を取得できませんでした",
-            )
+          .onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isLoadingInstalledApps = false,
+                categoryErrorMessage = err.localizedMessage ?: "アプリ一覧を取得できませんでした",
+              )
+            }
           }
-        }
-    }
+      }
   }
 
   fun launchInstalledApp(app: InstalledAppInfo) {
@@ -1874,39 +1924,43 @@ class LocusViewModel(
   }
 
   private fun loadCategoryFiles(category: ManagementCategory) {
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingCategoryItems = true, categoryErrorMessage = null) }
-      repository
-        .scanCategoryFiles(category)
-        .onSuccess { items ->
-          _uiState.update { state ->
-            val (resolvedFolder, groups, filtered) =
-              applyCategoryState(
-                category = category,
-                items = items,
-                selectedFolderPath = state.selectedCategoryFolderPath,
-                query = state.categorySearchQuery,
-                sortBy = state.appSettings.sortBy,
-                sortOrder = state.appSettings.sortOrder,
+    categoryItemsJob?.cancel()
+    categoryItemsJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingCategoryItems = true, categoryErrorMessage = null) }
+        repository
+          .scanCategoryFiles(category)
+          .onSuccess { items ->
+            _uiState.update { state ->
+              if (state.selectedCategory != category) return@update state
+              val (resolvedFolder, groups, filtered) =
+                applyCategoryState(
+                  category = category,
+                  items = items,
+                  selectedFolderPath = state.selectedCategoryFolderPath,
+                  query = state.categorySearchQuery,
+                  sortBy = state.appSettings.sortBy,
+                  sortOrder = state.appSettings.sortOrder,
+                )
+              state.copy(
+                categoryItems = items,
+                selectedCategoryFolderPath = resolvedFolder,
+                categoryFolderGroups = groups,
+                filteredCategoryItems = filtered,
+                isLoadingCategoryItems = false,
               )
-            state.copy(
-              categoryItems = items,
-              selectedCategoryFolderPath = resolvedFolder,
-              categoryFolderGroups = groups,
-              filteredCategoryItems = filtered,
-              isLoadingCategoryItems = false,
-            )
+            }
           }
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(
-              isLoadingCategoryItems = false,
-              categoryErrorMessage = err.localizedMessage ?: "カテゴリの読み込みに失敗しました",
-            )
+          .onFailure { err ->
+            _uiState.update { state ->
+              if (state.selectedCategory != category) return@update state
+              state.copy(
+                isLoadingCategoryItems = false,
+                categoryErrorMessage = err.localizedMessage ?: "カテゴリの読み込みに失敗しました",
+              )
+            }
           }
-        }
-    }
+      }
   }
 
   private fun applyCategoryState(
@@ -2141,6 +2195,34 @@ class LocusViewModel(
           is MoveResult.Success -> {
             succeeded++
             lastSuccessFileName = result.movedFileName
+            val destPath =
+              if (!targetNode.isSaf) {
+                File(targetNode.path, result.movedFileName).path
+              } else {
+                null
+              }
+            if (picker.mode == TransferMode.MOVE) {
+              FileThumbnailLoader.invalidate(currentItem.path)
+              if (destPath != null) {
+                FileThumbnailLoader.invalidate(destPath)
+                val movedCandidate =
+                  currentItem.copy(
+                    path = destPath,
+                    parentPath = targetNode.path,
+                    displayName = result.movedFileName,
+                    extension =
+                      FileFormatUtils.extractExtension(result.movedFileName, currentItem.isDirectory),
+                    isSaf = false,
+                    safTreeUri = null,
+                    safDocumentId = null,
+                  )
+                val updatedMovedItem =
+                  repository.refreshExistingItem(movedCandidate) ?: movedCandidate
+                collectionRepository.updateRenamedItem(currentItem.path, updatedMovedItem)
+              }
+            } else if (destPath != null) {
+              FileThumbnailLoader.invalidate(destPath)
+            }
             index++
           }
           is MoveResult.Conflict -> {
@@ -2180,6 +2262,12 @@ class LocusViewModel(
       refreshCurrentListing()
 
       if (succeeded > 0) {
+        if (picker.mode == TransferMode.MOVE && _uiState.value.isStorageAnalysisOpen) {
+          refreshStorageAnalysis()
+        }
+        if (_uiState.value.isCollectionsOpen) {
+          _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
+        }
         val actionType =
           if (picker.mode == TransferMode.COPY) ActivityActionType.COPY else ActivityActionType.MOVE
         val title =
@@ -2222,12 +2310,18 @@ class LocusViewModel(
     }
   }
 
+  private fun startLoadFolderContents(directoryPath: String) {
+    folderLoadJob?.cancel()
+    folderLoadJob = viewModelScope.launch { loadFolderContents(directoryPath) }
+  }
+
   private suspend fun loadFolderContents(directoryPath: String) {
     _uiState.update { it.copy(isLoading = true, errorMessage = null) }
     repository
       .listChildren(directoryPath)
       .onSuccess { items ->
         _uiState.update { state ->
+          if (state.currentFolderNode?.path != directoryPath) return@update state
           val sorted =
             FileFormatUtils.sortStorageItems(
               items,
@@ -2250,8 +2344,9 @@ class LocusViewModel(
         }
       }
       .onFailure { error ->
-        _uiState.update {
-          it.copy(
+        _uiState.update { state ->
+          if (state.currentFolderNode?.path != directoryPath) return@update state
+          state.copy(
             isLoading = false,
             errorMessage = error.localizedMessage ?: "フォルダを読み込めませんでした",
           )
@@ -2260,39 +2355,45 @@ class LocusViewModel(
   }
 
   private fun loadPickerFolders(directoryPath: String) {
-    viewModelScope.launch {
-      _uiState.update { state ->
-        state.copy(
-          movePickerState =
-            state.movePickerState?.copy(isLoadingFolders = true, pickerError = null),
-        )
+    pickerLoadJob?.cancel()
+    pickerLoadJob =
+      viewModelScope.launch {
+        _uiState.update { state ->
+          state.copy(
+            movePickerState =
+              state.movePickerState?.copy(isLoadingFolders = true, pickerError = null),
+          )
+        }
+        repository
+          .listSubfolders(directoryPath)
+          .onSuccess { folders ->
+            _uiState.update { state ->
+              val currentPicker = state.movePickerState ?: return@update state
+              if (currentPicker.currentTargetNode.path != directoryPath) return@update state
+              state.copy(
+                movePickerState =
+                  currentPicker.copy(
+                    pickerFolders = folders,
+                    isLoadingFolders = false,
+                    pickerError = null,
+                  ),
+              )
+            }
+          }
+          .onFailure { error ->
+            _uiState.update { state ->
+              val currentPicker = state.movePickerState ?: return@update state
+              if (currentPicker.currentTargetNode.path != directoryPath) return@update state
+              state.copy(
+                movePickerState =
+                  currentPicker.copy(
+                    isLoadingFolders = false,
+                    pickerError = error.localizedMessage ?: "フォルダ一覧を取得できませんでした",
+                  ),
+              )
+            }
+          }
       }
-      repository
-        .listSubfolders(directoryPath)
-        .onSuccess { folders ->
-          _uiState.update { state ->
-            state.copy(
-              movePickerState =
-                state.movePickerState?.copy(
-                  pickerFolders = folders,
-                  isLoadingFolders = false,
-                  pickerError = null,
-                ),
-            )
-          }
-        }
-        .onFailure { error ->
-          _uiState.update { state ->
-            state.copy(
-              movePickerState =
-                state.movePickerState?.copy(
-                  isLoadingFolders = false,
-                  pickerError = error.localizedMessage ?: "フォルダ一覧を取得できませんでした",
-                ),
-            )
-          }
-        }
-    }
   }
 
   // --- Collections (Virtual File Grouping Without Moving Files) ---
@@ -2672,7 +2773,7 @@ class LocusViewModel(
           navigationDirection = 1,
         )
       }
-      viewModelScope.launch { loadFolderContents(targetFolderPath) }
+      startLoadFolderContents(targetFolderPath)
       return
     }
 
@@ -2723,7 +2824,7 @@ class LocusViewModel(
         navigationDirection = 1,
       )
     }
-    viewModelScope.launch { loadFolderContents(normalizedTarget) }
+    startLoadFolderContents(normalizedTarget)
   }
 
   private fun filterCollectionEntries(

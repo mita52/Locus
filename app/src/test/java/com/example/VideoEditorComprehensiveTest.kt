@@ -3,10 +3,16 @@ package com.example
 import android.content.Context
 import android.graphics.Color
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,13 +24,19 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AdjustSubTool
 import com.example.data.AppSettings
+import com.example.data.AudioTrackClip
 import com.example.data.NormalizedPoint
 import com.example.data.NormalizedRect
 import com.example.data.StorageItem
 import com.example.data.VideoAspectRatio
+import com.example.data.VideoCaptionLayoutSpec
+import com.example.data.VideoCaptionOverlay
 import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
@@ -33,6 +45,7 @@ import com.example.data.VideoEditorPrimaryTab
 import com.example.data.VideoEditorSubTool
 import com.example.data.VideoTimelineUtils
 import com.example.ui.editor.VideoEditorScreen
+import com.example.ui.editor.VideoEditorTimeline
 import com.example.ui.viewers.VideoPlayerScreen
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -536,5 +549,522 @@ class VideoEditorComprehensiveTest {
     val exportComp =
       VideoEditorEngine.buildComposition(withDelayedAudio, includeOverlays = true, forPreview = false)
     assertEquals(2, exportComp.sequences.size)
+  }
+
+  @Test
+  fun `timeline utils reorderClip moveAudioClip trimAudioClipEdges moveCaptionRange trimCaptionRange`() {
+    val twoClips =
+      VideoEditorDocumentState(
+        clips =
+          listOf(
+            VideoClipSegment(
+              id = 1L,
+              uriString = "/tmp/c1.mp4",
+              displayName = "c1.mp4",
+              sourceDurationMs = 5_000L,
+            ),
+            VideoClipSegment(
+              id = 2L,
+              uriString = "/tmp/c2.mp4",
+              displayName = "c2.mp4",
+              sourceDurationMs = 5_000L,
+            ),
+          ),
+        audioClips =
+          listOf(
+            AudioTrackClip(
+              id = 10L,
+              uriString = "/tmp/bgm.mp3",
+              displayName = "bgm.mp3",
+              sourceDurationMs = 8_000L,
+              timelineStartMs = 500L,
+              trimStartMs = 0L,
+              trimEndMs = 4_000L,
+            ),
+          ),
+        captions =
+          listOf(
+            VideoCaptionOverlay(
+              id = 20L,
+              text = "Subtitle",
+              startTimeMs = 1_000L,
+              endTimeMs = 3_000L,
+            ),
+          ),
+      )
+
+    val reordered = VideoTimelineUtils.reorderClip(twoClips, 1L, 1)
+    assertEquals(listOf(2L, 1L), reordered.clips.map { it.id })
+
+    val movedAudio = VideoTimelineUtils.moveAudioClip(reordered, 10L, 2_400L)
+    assertEquals(2_400L, movedAudio.audioClips.single().timelineStartMs)
+
+    val trimmedAudio = VideoTimelineUtils.trimAudioClipEdges(movedAudio, 10L, 2_900L, 500L, 3_500L)
+    assertEquals(2_900L, trimmedAudio.audioClips.single().timelineStartMs)
+    assertEquals(500L, trimmedAudio.audioClips.single().trimStartMs)
+    assertEquals(3_500L, trimmedAudio.audioClips.single().trimEndMs)
+
+    val movedCaption = VideoTimelineUtils.moveCaptionRange(trimmedAudio, 20L, 4_000L)
+    assertEquals(4_000L, movedCaption.captions.single().startTimeMs)
+    assertEquals(6_000L, movedCaption.captions.single().endTimeMs)
+
+    val trimmedCaption = VideoTimelineUtils.trimCaptionRange(movedCaption, 20L, 4_200L, 7_500L)
+    assertEquals(4_200L, trimmedCaption.captions.single().startTimeMs)
+    assertEquals(7_500L, trimmedCaption.captions.single().endTimeMs)
+  }
+
+  @Test
+  fun `timeline audio and caption blocks support drag move edge trim and clip reorder`() {
+    val initialDoc =
+      VideoEditorDocumentState(
+        clips =
+          listOf(
+            VideoClipSegment(
+              id = 1L,
+              uriString = File(tempDir, "clip1.mp4").apply { writeBytes(ByteArray(64)) }.absolutePath,
+              displayName = "clip1.mp4",
+              sourceDurationMs = 4_000L,
+            ),
+            VideoClipSegment(
+              id = 2L,
+              uriString = File(tempDir, "clip2.mp4").apply { writeBytes(ByteArray(64)) }.absolutePath,
+              displayName = "clip2.mp4",
+              sourceDurationMs = 4_000L,
+            ),
+          ),
+        audioClips =
+          listOf(
+            AudioTrackClip(
+              id = 10L,
+              uriString = "/tmp/bgm.mp3",
+              displayName = "bgm.mp3",
+              sourceDurationMs = 6_000L,
+              timelineStartMs = 0L,
+              trimStartMs = 0L,
+              trimEndMs = 2_000L,
+            ),
+          ),
+        captions =
+          listOf(
+            VideoCaptionOverlay(
+              id = 20L,
+              text = "ドラッグ字幕",
+              startTimeMs = 0L,
+              endTimeMs = 2_000L,
+            ),
+          ),
+      )
+
+    var doc by mutableStateOf(initialDoc)
+    var history by mutableStateOf(VideoEditorHistoryState(current = initialDoc))
+    var snapshot: VideoEditorDocumentState? = null
+    var selectedClipId by mutableStateOf<Long?>(1L)
+    var selectedAudioId by mutableStateOf<Long?>(10L)
+    var selectedCaptionId by mutableStateOf<Long?>(20L)
+    var playheadMs by mutableLongStateOf(0L)
+
+    composeRule.setContent {
+      MaterialTheme {
+        VideoEditorTimeline(
+          doc = doc,
+          playheadMs = playheadMs,
+          isPlaying = false,
+          selectedClipId = selectedClipId,
+          selectedAudioId = selectedAudioId,
+          selectedCaptionId = selectedCaptionId,
+          isTrimHandlesVisible = true,
+          onScrubTimeline = { playheadMs = it },
+          onSelectClip = { selectedClipId = it },
+          onSelectAudio = { selectedAudioId = it },
+          onSelectCaption = { selectedCaptionId = it },
+          onToggleMasterMute = {},
+          onAppendClipClick = {},
+          onTrimDragStart = { if (snapshot == null) snapshot = doc },
+          onTrimDragUpdate = { clipId, s, e -> doc = VideoTimelineUtils.trimClip(doc, clipId, s, e) },
+          onTrimDragEnd = {
+            snapshot?.let { prev ->
+              history = history.pushPreviousSnapshot(prev, doc)
+              snapshot = null
+            }
+          },
+          onClipReorderStart = { if (snapshot == null) snapshot = doc },
+          onClipReorderTo = { clipId, targetIdx ->
+            doc = VideoTimelineUtils.reorderClip(doc, clipId, targetIdx)
+          },
+          onClipReorderEnd = {
+            snapshot?.let { prev ->
+              history = history.pushPreviousSnapshot(prev, doc)
+              snapshot = null
+            }
+          },
+          onAudioDragStart = { id ->
+            selectedAudioId = id
+            if (snapshot == null) snapshot = doc
+          },
+          onAudioMoveUpdate = { id, start ->
+            doc = VideoTimelineUtils.moveAudioClip(doc, id, start)
+          },
+          onAudioTrimUpdate = { id, start, tStart, tEnd ->
+            doc = VideoTimelineUtils.trimAudioClipEdges(doc, id, start, tStart, tEnd)
+          },
+          onAudioDragEnd = {
+            snapshot?.let { prev ->
+              history = history.pushPreviousSnapshot(prev, doc)
+              snapshot = null
+            }
+          },
+          onCaptionDragStart = { id ->
+            selectedCaptionId = id
+            if (snapshot == null) snapshot = doc
+          },
+          onCaptionMoveUpdate = { id, start ->
+            doc = VideoTimelineUtils.moveCaptionRange(doc, id, start)
+          },
+          onCaptionTrimUpdate = { id, start, end ->
+            doc = VideoTimelineUtils.trimCaptionRange(doc, id, start, end)
+          },
+          onCaptionDragEnd = {
+            snapshot?.let { prev ->
+              history = history.pushPreviousSnapshot(prev, doc)
+              snapshot = null
+            }
+          },
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    // Drag audio pill right -> updates timelineStartMs & records undo, does NOT move playhead
+    composeRule.onNodeWithTag("video_audio_track_10").performTouchInput {
+      val start = center
+      down(start)
+      moveBy(Offset(50f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+    val audioAfterMove = doc.audioClips.single()
+    assertTrue(audioAfterMove.timelineStartMs > 0L)
+    assertEquals(0L, playheadMs)
+    assertTrue(history.canUndo)
+
+    // Drag audio right edge handle -> updates trimEndMs
+    val prevTrimEnd = audioAfterMove.trimEndMs
+    composeRule.onNodeWithTag("video_audio_right_handle_10", useUnmergedTree = true).performTouchInput {
+      val start = center
+      down(start)
+      moveBy(Offset(-30f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+    assertTrue(doc.audioClips.single().trimEndMs < prevTrimEnd)
+
+    // Drag caption pill right -> updates startTimeMs & preserves duration
+    composeRule.onNodeWithTag("video_caption_track_20").performTouchInput {
+      val start = center
+      down(start)
+      moveBy(Offset(50f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+    val capAfterMove = doc.captions.single()
+    assertTrue(capAfterMove.startTimeMs > 0L)
+    assertEquals(2_000L, capAfterMove.durationMs)
+    assertEquals(0L, playheadMs)
+
+    // Drag caption right edge handle -> updates endTimeMs
+    val prevCapEnd = capAfterMove.endTimeMs
+    composeRule.onNodeWithTag("video_caption_right_handle_20", useUnmergedTree = true).performTouchInput {
+      val start = center
+      down(start)
+      moveBy(Offset(-30f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+    assertTrue(doc.captions.single().endTimeMs < prevCapEnd)
+
+    // Long-press drag clip 1 right -> reorders [1, 2] to [2, 1]
+    composeRule.onNodeWithTag("video_clip_segment_1").performTouchInput {
+      val start = center
+      down(start)
+      advanceEventTime(700L)
+      moveBy(Offset(200f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+    assertEquals(listOf(2L, 1L), doc.clips.map { it.id })
+  }
+
+  @Test
+  fun `video editor screen keeps preview stage size fixed across tabs and drag caption does not switch tab`() {
+    val item = createDummyVideoItem("stage_stability.mp4")
+
+    composeRule.setContent {
+      MaterialTheme {
+        VideoEditorScreen(
+          item = item,
+          onClose = {},
+          onSaveAsCopy = { _, _, _ -> true },
+          onSaveOverwrite = { _, _ -> true },
+        )
+      }
+    }
+
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithTag("video_editor_stage").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    val baselineStageBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+
+    // Add a caption on CAPTION tab
+    composeRule.onNodeWithTag("video_tab_caption").performScrollTo().performClick()
+    composeRule.onNodeWithTag("video_editor_add_caption_button").performClick()
+    composeRule.onNodeWithTag("editor_text_input_field").performTextInput("固定字幕")
+    composeRule.onNodeWithTag("editor_text_confirm_button").performClick()
+    composeRule.waitForIdle()
+
+    // Check stage dimensions are unchanged across ALL 5 tabs even with a caption track added
+    VideoEditorPrimaryTab.entries.forEach { tab ->
+      composeRule.onNodeWithTag("video_tab_${tab.name.lowercase()}").performScrollTo().performClick()
+      composeRule.waitForIdle()
+      val bounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+      assertEquals(baselineStageBounds.width.value, bounds.width.value, 0.5f)
+      assertEquals(baselineStageBounds.height.value, bounds.height.value, 0.5f)
+    }
+
+    // Switch to EDITOR tab & undo until just after caption creation if needed;
+    // right now undo is enabled from caption creation — verify dragging caption on stage keeps EDITOR tab active
+    composeRule.onNodeWithTag("video_tab_editor").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_tool_speed").assertExists()
+
+    val captionBoundsBefore =
+      composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
+    composeRule.onNodeWithTag("video_stage_caption_2").performTouchInput {
+      val start = center
+      down(start)
+      moveBy(Offset(45f, -30f))
+      up()
+    }
+    composeRule.waitForIdle()
+
+    // Tab must stay EDITOR (speed subtool still visible), caption must have moved, and undo must work twice (move + add)
+    composeRule.onNodeWithTag("video_tool_speed").assertExists()
+    val captionBoundsAfter =
+      composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
+    assertTrue(captionBoundsAfter.left > captionBoundsBefore.left)
+    assertTrue(captionBoundsAfter.top < captionBoundsBefore.top)
+
+    composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled().performClick()
+    composeRule.waitForIdle()
+    // After undoing the drag, caption is back at its pre-drag coordinates
+    val captionBoundsRestored =
+      composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
+    assertEquals(captionBoundsBefore.left.value, captionBoundsRestored.left.value, 1.0f)
+
+    // Tapping (without dragging) DOES switch to CAPTION tab
+    composeRule.onNodeWithTag("video_stage_caption_2").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_editor_add_caption_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun `caption layout spec wraps lines consistently and scales by short edge`() {
+    val size1080 = VideoCaptionLayoutSpec.resolveTextSizePx(1920f, 1080f, fontScale = 1.0f)
+    assertEquals(1080f * 0.055f, size1080, 0.01f)
+
+    val sizeScaled = VideoCaptionLayoutSpec.resolveTextSizePx(1920f, 1080f, fontScale = 1.5f)
+    assertEquals(size1080 * 1.5f, sizeScaled, 0.01f)
+
+    val minClamped = VideoCaptionLayoutSpec.resolveTextSizePx(200f, 120f, fontScale = 0.5f)
+    assertEquals(VideoCaptionLayoutSpec.MIN_TEXT_SIZE_PX, minClamped, 0.01f)
+
+    val maxTextW = VideoCaptionLayoutSpec.resolveMaxTextWidthPx(stageWidthPx = 1000f, textSizePx = 50f)
+    assertTrue(maxTextW > 700f && maxTextW < 840f)
+
+    val wrappedEnglish =
+      VideoCaptionLayoutSpec.wrapLines(
+        text = "Hello world from Locus video editor\nSecond line",
+        maxTextWidthPx = 100f,
+        measureWidth = { s -> s.length * 10f },
+      )
+    assertTrue(wrappedEnglish.size >= 4)
+    assertTrue(wrappedEnglish.none { it.length * 10f > 100f })
+    assertEquals("Second", wrappedEnglish[wrappedEnglish.size - 2])
+    assertEquals("line", wrappedEnglish.last())
+
+    val wrappedCjk =
+      VideoCaptionLayoutSpec.wrapLines(
+        text = "あいうえおかきくけこさしすせそ",
+        maxTextWidthPx = 60f,
+        measureWidth = { s -> s.length * 12f },
+      )
+    assertEquals(listOf("あいうえお", "かきくけこ", "さしすせそ"), wrappedCjk)
+  }
+
+  @Test
+  fun `cropped clip adjusts preview stage ratio outside crop tool and long caption wraps unclipped`() {
+    val item = createDummyVideoItem("crop_ratio.mp4")
+
+    composeRule.setContent {
+      MaterialTheme {
+        VideoEditorScreen(
+          item = item,
+          onClose = {},
+          onSaveAsCopy = { _, _, _ -> true },
+          onSaveOverwrite = { _, _ -> true },
+        )
+      }
+    }
+
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithTag("video_editor_stage").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Default fallback metadata is 1280x720 (16:9 -> width > height)
+    val uncroppedBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    val uncroppedRatio = uncroppedBounds.width.value / uncroppedBounds.height.value
+    assertTrue(uncroppedRatio > 1.5f)
+
+    // Open Crop subtool and drag left handle rightward to narrow crop width significantly
+    composeRule.onNodeWithTag("video_tool_crop").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_crop_overlay").performTouchInput {
+      val topLeftCorner = Offset(2f, 2f)
+      down(topLeftCorner)
+      moveBy(Offset(width * 0.50f, 0f))
+      up()
+    }
+    composeRule.waitForIdle()
+
+    // While crop overlay is still active, stage retains full uncropped 16:9 bounds
+    val whileEditingCropBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    assertEquals(uncroppedBounds.width.value, whileEditingCropBounds.width.value, 1.0f)
+
+    // Leave Crop subtool (e.g. switch to Speed) -> preview stage now reflects cropped ratio!
+    composeRule.onNodeWithTag("video_tool_speed").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    val croppedStageBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    val croppedRatio = croppedStageBounds.width.value / croppedStageBounds.height.value
+    assertTrue(croppedRatio < uncroppedRatio - 0.3f)
+
+    // Add a multi-line long caption -> displayed cleanly without vertical 48dp truncation
+    composeRule.onNodeWithTag("video_tab_caption").performScrollTo().performClick()
+    composeRule.onNodeWithTag("video_editor_add_caption_button").performClick()
+    val longText = "長いキャプションのテスト行その1\n長いキャプションのテスト行その2"
+    composeRule.onNodeWithTag("editor_text_input_field").performTextInput(longText)
+    composeRule.onNodeWithTag("editor_text_confirm_button").performClick()
+    composeRule.waitForIdle()
+
+    val capBounds = composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
+    assertTrue(capBounds.height.value >= 36f)
+    assertTrue(capBounds.width.value <= croppedStageBounds.width.value)
+  }
+
+  @Test
+  fun `engine mixes overlapping audio in parallel lanes and generates preview silence wav`() {
+    val base = sampleDoc(10_000L)
+
+    // Delayed single audio with preview + context generates silent WAV item instead of Composition gap
+    val delayedAudioDoc =
+      VideoTimelineUtils.addAudioClip(
+        doc = base,
+        newAudioId = 50L,
+        uriString = "/tmp/bgm_delayed.mp3",
+        displayName = "bgm_delayed.mp3",
+        sourceDurationMs = 4_000L,
+        timelineStartMs = 2_000L,
+      )
+    val previewWithCtx =
+      VideoEditorEngine.buildComposition(
+        doc = delayedAudioDoc,
+        includeOverlays = false,
+        forPreview = true,
+        context = context,
+      )
+    assertEquals(2, previewWithCtx.sequences.size)
+    val previewAudioItems = previewWithCtx.sequences[1].editedMediaItems
+    assertEquals(2, previewAudioItems.size)
+    val silenceFile = File(context.cacheDir, "locus_preview_silence_5s.wav")
+    assertTrue(silenceFile.exists())
+    assertEquals(44L + 22_050L * 5L * 2L, silenceFile.length())
+    assertEquals(silenceFile.toURI().toString(), previewAudioItems[0].mediaItem.localConfiguration?.uri?.toString()?.let { File(android.net.Uri.parse(it).path!!).toURI().toString() })
+
+    val exportDelayed =
+      VideoEditorEngine.buildComposition(
+        doc = delayedAudioDoc,
+        includeOverlays = true,
+        forPreview = false,
+        context = context,
+      )
+    assertEquals(2, exportDelayed.sequences.size)
+    // Export uses a real gap item before the delayed audio clip
+    assertEquals(2, exportDelayed.sequences[1].editedMediaItems.size)
+    assertNull(exportDelayed.sequences[1].editedMediaItems[0].mediaItem.localConfiguration)
+
+    // Non-overlapping sequential audio clips [0..2000ms] and [3000..5000ms] pack into 1 audio lane (2 sequences total)
+    val sequentialDoc =
+      delayedAudioDoc.copy(
+        audioClips =
+          listOf(
+            AudioTrackClip(
+              id = 1L,
+              uriString = "/tmp/a1.mp3",
+              displayName = "a1.mp3",
+              sourceDurationMs = 3_000L,
+              timelineStartMs = 0L,
+              trimStartMs = 0L,
+              trimEndMs = 2_000L,
+            ),
+            AudioTrackClip(
+              id = 2L,
+              uriString = "/tmp/a2.mp3",
+              displayName = "a2.mp3",
+              sourceDurationMs = 3_000L,
+              timelineStartMs = 3_000L,
+              trimStartMs = 0L,
+              trimEndMs = 2_000L,
+            ),
+          ),
+      )
+    val sequentialComp =
+      VideoEditorEngine.buildComposition(sequentialDoc, includeOverlays = true, forPreview = false, context = context)
+    assertEquals(2, sequentialComp.sequences.size)
+
+    // Overlapping audio clips [0..4000ms] and [1500..5500ms] pack into 2 parallel lanes (3 sequences total)
+    val overlappingDoc =
+      sequentialDoc.copy(
+        audioClips =
+          listOf(
+            AudioTrackClip(
+              id = 1L,
+              uriString = "/tmp/a1.mp3",
+              displayName = "a1.mp3",
+              sourceDurationMs = 5_000L,
+              timelineStartMs = 0L,
+              trimStartMs = 0L,
+              trimEndMs = 4_000L,
+            ),
+            AudioTrackClip(
+              id = 2L,
+              uriString = "/tmp/a2.mp3",
+              displayName = "a2.mp3",
+              sourceDurationMs = 5_000L,
+              timelineStartMs = 1_500L,
+              trimStartMs = 0L,
+              trimEndMs = 4_000L,
+            ),
+          ),
+      )
+    val overlappingExport =
+      VideoEditorEngine.buildComposition(overlappingDoc, includeOverlays = true, forPreview = false, context = context)
+    assertEquals(3, overlappingExport.sequences.size)
+    // Neither track had its head truncated (lane 2 starts cleanly at 0ms clip trimStartMs after gap)
+    val lane2TrackItem = overlappingExport.sequences[2].editedMediaItems[1]
+    assertEquals(0L, lane2TrackItem.mediaItem.clippingConfiguration.startPositionMs)
+    assertEquals(4_000L, lane2TrackItem.mediaItem.clippingConfiguration.endPositionMs)
+
+    val overlappingPreview =
+      VideoEditorEngine.buildComposition(overlappingDoc, includeOverlays = false, forPreview = true, context = context)
+    assertEquals(3, overlappingPreview.sequences.size)
   }
 }

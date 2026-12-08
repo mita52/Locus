@@ -12,7 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,6 +95,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ImageEditorScreen(
   item: StorageItem,
+  backHandlerEnabled: Boolean = true,
   onClose: () -> Unit,
   onSaveAsCopy: suspend (StorageItem, String, ByteArray) -> Boolean,
   onSaveOverwrite: suspend (StorageItem, ByteArray) -> Boolean,
@@ -269,7 +273,7 @@ fun ImageEditorScreen(
     }
   }
 
-  BackHandler(enabled = !isSaving) {
+  BackHandler(enabled = backHandlerEnabled && !isSaving) {
     handleAttemptClose()
   }
 
@@ -1030,9 +1034,15 @@ private fun EditorInteractiveCanvas(
           )
         }
         .pointerInput(Unit) {
-          detectDragGestures(
-            onDragStart = { startOffset ->
-              if (latestPrimaryMode == EditorPrimaryMode.ADJUST) return@detectDragGestures
+          val touchSlop = viewConfiguration.touchSlop
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (latestPrimaryMode == EditorPrimaryMode.ADJUST) return@awaitEachGesture
+
+            var dragStarted = false
+            var accumDrag = Offset.Zero
+
+            fun startDragAt(startOffset: Offset) {
               dragSnapshotDoc = latestDoc
               if (latestPrimaryMode == EditorPrimaryMode.CROP) {
                 isDraggingCropOrCorner = true
@@ -1088,10 +1098,9 @@ private fun EditorInteractiveCanvas(
                   }
                 }
               }
-            },
-            onDrag = { change, dragAmount ->
-              if (latestPrimaryMode == EditorPrimaryMode.ADJUST) return@detectDragGestures
-              change.consume()
+            }
+
+            fun applyDragDelta(currentPosition: Offset, dragAmount: Offset) {
               if (latestPrimaryMode == EditorPrimaryMode.CROP) {
                 val box = latestCropModeRect
                 val dx = dragAmount.x / box.width().coerceAtLeast(1f)
@@ -1144,8 +1153,8 @@ private fun EditorInteractiveCanvas(
                 } else {
                   val stroke = currentDrawingStroke
                   if (stroke != null) {
-                    val nx = (c.left + ((change.position.x - vp.left) / stageViewW)).coerceIn(0f, 1f)
-                    val ny = (c.top + ((change.position.y - vp.top) / stageViewH)).coerceIn(0f, 1f)
+                    val nx = (c.left + ((currentPosition.x - vp.left) / stageViewW)).coerceIn(0f, 1f)
+                    val ny = (c.top + ((currentPosition.y - vp.top) / stageViewH)).coerceIn(0f, 1f)
                     val lastPt = stroke.points.last()
                     val distPx = hypot((nx - lastPt.x) * stageViewW, (ny - lastPt.y) * stageViewH)
                     if (distPx >= 2.5f) {
@@ -1156,40 +1165,66 @@ private fun EditorInteractiveCanvas(
                   }
                 }
               }
-            },
-            onDragEnd = {
+            }
+
+            try {
+              while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed()) {
+                  if (dragStarted) {
+                    change.consume()
+                  }
+                  break
+                }
+                if (latestPrimaryMode == EditorPrimaryMode.ADJUST) {
+                  break
+                }
+                val delta = change.positionChange()
+                accumDrag += delta
+                if (!dragStarted && accumDrag.getDistance() > touchSlop) {
+                  dragStarted = true
+                  startDragAt(down.position)
+                  change.consume()
+                  applyDragDelta(change.position, accumDrag)
+                } else if (dragStarted && delta != Offset.Zero) {
+                  change.consume()
+                  applyDragDelta(change.position, delta)
+                }
+              }
+            } finally {
               isDraggingCropOrCorner = false
               val snapshot = dragSnapshotDoc
               dragSnapshotDoc = null
-              if (latestPrimaryMode == EditorPrimaryMode.ADJUST) return@detectDragGestures
-              if (latestPrimaryMode == EditorPrimaryMode.CROP) {
-                activeCropHandle = CropDragHandle.NONE
-                activeFreeHandle = null
-                if (snapshot != null) {
-                  onCommitCrop(snapshot, latestDoc)
+              if (dragStarted && latestPrimaryMode != EditorPrimaryMode.ADJUST) {
+                if (latestPrimaryMode == EditorPrimaryMode.CROP) {
+                  activeCropHandle = CropDragHandle.NONE
+                  activeFreeHandle = null
+                  if (snapshot != null) {
+                    onCommitCrop(snapshot, latestDoc)
+                  }
+                } else {
+                  val finishedStroke = currentDrawingStroke
+                  currentDrawingStroke = null
+                  val movedTextId = draggingTextId
+                  draggingTextId = null
+                  if (finishedStroke != null) {
+                    onCommitStroke(finishedStroke)
+                  } else if (movedTextId != null && snapshot != null) {
+                    onCommitTexts(snapshot, latestDoc)
+                  }
                 }
               } else {
-                val finishedStroke = currentDrawingStroke
-                currentDrawingStroke = null
-                val movedTextId = draggingTextId
-                draggingTextId = null
-                if (finishedStroke != null) {
-                  onCommitStroke(finishedStroke)
-                } else if (movedTextId != null && snapshot != null) {
-                  onCommitTexts(snapshot, latestDoc)
+                activeCropHandle = CropDragHandle.NONE
+                activeFreeHandle = null
+                if (currentDrawingStroke != null) {
+                  currentDrawingStroke = null
+                  onActiveStrokeChange(null)
                 }
+                draggingTextId = null
               }
-            },
-            onDragCancel = {
-              isDraggingCropOrCorner = false
-              dragSnapshotDoc = null
-              activeCropHandle = CropDragHandle.NONE
-              activeFreeHandle = null
-              currentDrawingStroke = null
-              onActiveStrokeChange(null)
-              draggingTextId = null
-            },
-          )
+            }
+          }
         }
         .testTag("image_editor_canvas"),
   ) {

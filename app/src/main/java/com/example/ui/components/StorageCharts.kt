@@ -61,6 +61,7 @@ data class StorageChartSegment(
 fun storageSliceChartColor(category: StorageSliceCategory, colors: ColorScheme): Color =
   when (category) {
     StorageSliceCategory.SYSTEM -> Color(0xFF64748B)
+    StorageSliceCategory.APPS -> Color(0xFF06B6D4)
     StorageSliceCategory.VIDEO -> Color(0xFFEF4444)
     StorageSliceCategory.IMAGE -> Color(0xFF10B981)
     StorageSliceCategory.AUDIO -> Color(0xFF8B5CF6)

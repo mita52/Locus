@@ -776,10 +776,12 @@ class AllFilesRepository(private val context: Context) : FileRepository {
         val totalBytes = localRoots.sumOf { (it.totalBytes ?: 0L).coerceAtLeast(0L) }
         val availableBytes = localRoots.sumOf { (it.availableBytes ?: 0L).coerceAtLeast(0L) }
         val allFiles = if (hasAllFilesAccess()) scanAllAccessibleFiles() else emptyList()
+        val installedApps = InstalledAppsHelper.listInstalledApps(context, includeSystemApps = true)
         StorageAnalyzer.buildReport(
           totalBytes = totalBytes,
           availableBytes = availableBytes,
           files = allFiles,
+          installedApps = installedApps,
         )
       }
     }

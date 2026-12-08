@@ -30,7 +30,7 @@ import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircleOutline
@@ -754,5 +754,5 @@ fun analysisTypeIcon(type: AnalysisFileType): ImageVector =
     AnalysisFileType.AUDIO -> Icons.Outlined.AudioFile
     AnalysisFileType.DOCUMENT -> Icons.Outlined.Description
     AnalysisFileType.ARCHIVE -> Icons.Outlined.FolderZip
-    AnalysisFileType.OTHER -> Icons.Outlined.InsertDriveFile
+    AnalysisFileType.OTHER -> Icons.AutoMirrored.Outlined.InsertDriveFile
   }

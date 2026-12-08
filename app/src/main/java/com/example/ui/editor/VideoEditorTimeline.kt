@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -91,6 +93,17 @@ fun VideoEditorTimeline(
   onTrimDragStart: () -> Unit,
   onTrimDragUpdate: (clipId: Long, trimStartMs: Long, trimEndMs: Long) -> Unit,
   onTrimDragEnd: () -> Unit,
+  onClipReorderStart: () -> Unit = {},
+  onClipReorderTo: (clipId: Long, targetIndex: Int) -> Unit = { _, _ -> },
+  onClipReorderEnd: () -> Unit = {},
+  onAudioDragStart: (audioId: Long) -> Unit = {},
+  onAudioMoveUpdate: (audioId: Long, timelineStartMs: Long) -> Unit = { _, _ -> },
+  onAudioTrimUpdate: (audioId: Long, timelineStartMs: Long, trimStartMs: Long, trimEndMs: Long) -> Unit = { _, _, _, _ -> },
+  onAudioDragEnd: () -> Unit = {},
+  onCaptionDragStart: (captionId: Long) -> Unit = {},
+  onCaptionMoveUpdate: (captionId: Long, startTimeMs: Long) -> Unit = { _, _ -> },
+  onCaptionTrimUpdate: (captionId: Long, startTimeMs: Long, endTimeMs: Long) -> Unit = { _, _, _ -> },
+  onCaptionDragEnd: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -192,6 +205,8 @@ fun VideoEditorTimeline(
                 val isSelected = clip.id == selectedClipId
                 VideoClipTrackSegment(
                   clip = clip,
+                  clipIndex = range.index,
+                  clipCount = clipRanges.size,
                   widthDp = clipWidthDp,
                   isSelected = isSelected,
                   showTrimHandles = isTrimHandlesVisible && isSelected,
@@ -206,6 +221,14 @@ fun VideoEditorTimeline(
                     onTrimDragUpdate(clip.id, newStart, newEnd)
                   },
                   onTrimDragEnd = onTrimDragEnd,
+                  onReorderStart = {
+                    onSelectClip(clip.id)
+                    onClipReorderStart()
+                  },
+                  onReorderTo = { targetIdx ->
+                    onClipReorderTo(clip.id, targetIdx)
+                  },
+                  onReorderEnd = onClipReorderEnd,
                 )
               }
 
@@ -236,14 +259,21 @@ fun VideoEditorTimeline(
             // Secondary Audio Track Lane
             if (doc.audioClips.isNotEmpty()) {
               Box(
-                modifier = Modifier.width(totalTrackWidthDp).height(30.dp),
+                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(36.dp),
               ) {
                 doc.audioClips.forEach { audio ->
                   AudioTrackLanePill(
                     audio = audio,
                     dpPerSecond = dpPerSecond.value,
+                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
                     isSelected = audio.id == selectedAudioId,
                     onClick = { onSelectAudio(audio.id) },
+                    onDragStart = { onAudioDragStart(audio.id) },
+                    onMoveUpdate = { nextStartMs -> onAudioMoveUpdate(audio.id, nextStartMs) },
+                    onTrimUpdate = { nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
+                      onAudioTrimUpdate(audio.id, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs)
+                    },
+                    onDragEnd = onAudioDragEnd,
                   )
                 }
               }
@@ -252,17 +282,24 @@ fun VideoEditorTimeline(
             // Captions Track Lane
             if (doc.captions.isNotEmpty()) {
               Box(
-                modifier = Modifier.width(totalTrackWidthDp).height(28.dp),
+                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(34.dp),
               ) {
                 doc.captions.forEach { caption ->
                   CaptionTrackLanePill(
                     caption = caption,
                     dpPerSecond = dpPerSecond.value,
+                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
                     isSelected = caption.id == selectedCaptionId,
                     onClick = {
                       onSelectCaption(caption.id)
                       onScrubTimeline(caption.startTimeMs)
                     },
+                    onDragStart = { onCaptionDragStart(caption.id) },
+                    onMoveUpdate = { nextStartMs -> onCaptionMoveUpdate(caption.id, nextStartMs) },
+                    onTrimUpdate = { nextStartMs, nextEndMs ->
+                      onCaptionTrimUpdate(caption.id, nextStartMs, nextEndMs)
+                    },
+                    onDragEnd = onCaptionDragEnd,
                   )
                 }
               }
@@ -276,8 +313,8 @@ fun VideoEditorTimeline(
       // Fixed centered playhead cursor needle
       val totalLaneHeight =
         62.dp +
-          (if (doc.audioClips.isNotEmpty()) 36.dp else 0.dp) +
-          (if (doc.captions.isNotEmpty()) 34.dp else 0.dp)
+          (if (doc.audioClips.isNotEmpty()) 42.dp else 0.dp) +
+          (if (doc.captions.isNotEmpty()) 40.dp else 0.dp)
       Box(
         modifier =
           Modifier.align(Alignment.TopCenter)
@@ -294,6 +331,8 @@ fun VideoEditorTimeline(
 @Composable
 private fun VideoClipTrackSegment(
   clip: VideoClipSegment,
+  clipIndex: Int,
+  clipCount: Int,
   widthDp: Dp,
   isSelected: Boolean,
   showTrimHandles: Boolean,
@@ -301,17 +340,24 @@ private fun VideoClipTrackSegment(
   onTrimDragStart: () -> Unit,
   onTrimDragUpdate: (Long, Long) -> Unit,
   onTrimDragEnd: () -> Unit,
+  onReorderStart: () -> Unit,
+  onReorderTo: (Int) -> Unit,
+  onReorderEnd: () -> Unit,
 ) {
   val context = LocalContext.current
   val colors = MaterialTheme.colorScheme
   val density = LocalDensity.current
   val frameCount = (widthDp.value / 44f).roundToInt().coerceIn(2, 16)
+  val effectiveWidthDp = if (showTrimHandles) widthDp.coerceAtLeast(48.dp) else widthDp
 
-  var thumbnails by remember(clip.id, clip.uriString, clip.trimStartMs, clip.trimEndMs, frameCount) {
+  var thumbnails by remember(clip.id, clip.uriString) {
     mutableStateOf<List<Bitmap>>(emptyList())
   }
 
-  LaunchedEffect(clip.uriString, clip.trimStartMs, clip.trimEndMs, frameCount) {
+  LaunchedEffect(clip.uriString, clip.trimStartMs / 250L, clip.trimEndMs / 250L, frameCount) {
+    if (thumbnails.isNotEmpty()) {
+      kotlinx.coroutines.delay(140)
+    }
     thumbnails =
       VideoEditorEngine.extractClipThumbnailStrip(
         context = context,
@@ -325,27 +371,77 @@ private fun VideoClipTrackSegment(
   val shape = RoundedCornerShape(8.dp)
   val pxPerSourceMs =
     with(density) { (56.dp.toPx() / 1000f) / clip.speed.coerceAtLeast(VideoTimelineUtils.MIN_SPEED) }
+  val clipWidthPx = with(density) { effectiveWidthDp.toPx() }
 
   val currentClip by rememberUpdatedState(clip)
+  val currentPxPerSourceMs by rememberUpdatedState(pxPerSourceMs)
+  val currentClipIndex by rememberUpdatedState(clipIndex)
+  val currentClipCount by rememberUpdatedState(clipCount)
+  val currentClipWidthPx by rememberUpdatedState(clipWidthPx)
   val currentDragStart by rememberUpdatedState(onTrimDragStart)
   val currentDragUpdate by rememberUpdatedState(onTrimDragUpdate)
   val currentDragEnd by rememberUpdatedState(onTrimDragEnd)
+  val currentReorderStart by rememberUpdatedState(onReorderStart)
+  val currentReorderTo by rememberUpdatedState(onReorderTo)
+  val currentReorderEnd by rememberUpdatedState(onReorderEnd)
 
-  var dragStartTrimMs by remember { mutableLongStateOf(clip.trimStartMs) }
-  var dragEndTrimMs by remember { mutableLongStateOf(clip.trimEndMs) }
+  var dragStartTrimMs by remember(clip.id) { mutableLongStateOf(clip.trimStartMs) }
+  var dragEndTrimMs by remember(clip.id) { mutableLongStateOf(clip.trimEndMs) }
+  var isReordering by remember(clip.id) { mutableStateOf(false) }
 
   Box(
     modifier =
-      Modifier.width(widthDp)
+      Modifier.width(effectiveWidthDp)
         .fillMaxHeight()
         .clip(shape)
         .background(colors.surfaceContainerHighest)
         .border(
-          width = if (isSelected) 2.dp else 1.dp,
-          color = if (isSelected) colors.primary else colors.outlineVariant.copy(alpha = 0.7f),
+          width = if (isReordering || isSelected) 2.dp else 1.dp,
+          color =
+            when {
+              isReordering -> colors.tertiary
+              isSelected -> colors.primary
+              else -> colors.outlineVariant.copy(alpha = 0.7f)
+            },
           shape = shape,
         )
         .clickable(onClick = onClick)
+        .pointerInput(clip.id) {
+          var accumReorderPx = 0f
+          detectDragGesturesAfterLongPress(
+            onDragStart = {
+              if (currentClipCount <= 1) return@detectDragGesturesAfterLongPress
+              isReordering = true
+              accumReorderPx = 0f
+              currentReorderStart()
+            },
+            onDragEnd = {
+              if (isReordering) {
+                isReordering = false
+                currentReorderEnd()
+              }
+            },
+            onDragCancel = {
+              if (isReordering) {
+                isReordering = false
+                currentReorderEnd()
+              }
+            },
+            onDrag = { change, dragAmount ->
+              if (!isReordering || currentClipCount <= 1) return@detectDragGesturesAfterLongPress
+              change.consume()
+              accumReorderPx += dragAmount.x
+              val thresholdPx = (currentClipWidthPx * 0.55f).coerceAtLeast(36f)
+              if (accumReorderPx >= thresholdPx && currentClipIndex < currentClipCount - 1) {
+                currentReorderTo(currentClipIndex + 1)
+                accumReorderPx -= thresholdPx
+              } else if (accumReorderPx <= -thresholdPx && currentClipIndex > 0) {
+                currentReorderTo(currentClipIndex - 1)
+                accumReorderPx += thresholdPx
+              }
+            },
+          )
+        }
         .testTag("video_clip_segment_${clip.id}"),
   ) {
     if (thumbnails.isNotEmpty()) {
@@ -395,10 +491,10 @@ private fun VideoClipTrackSegment(
       Box(
         modifier =
           Modifier.align(Alignment.CenterStart)
-            .width(14.dp)
+            .width(16.dp)
             .fillMaxHeight()
             .background(colors.primary)
-            .pointerInput(clip.id, pxPerSourceMs) {
+            .pointerInput(clip.id) {
               var accumPx = 0f
               detectHorizontalDragGestures(
                 onDragStart = {
@@ -412,7 +508,7 @@ private fun VideoClipTrackSegment(
                 onHorizontalDrag = { change, dragAmount ->
                   change.consume()
                   accumPx += dragAmount
-                  val deltaMs = (accumPx / pxPerSourceMs).roundToLong()
+                  val deltaMs = (accumPx / currentPxPerSourceMs).roundToLong()
                   val maxAllowedStart =
                     (dragEndTrimMs - VideoTimelineUtils.MIN_CLIP_DURATION_MS).coerceAtLeast(0L)
                   val nextStart = (dragStartTrimMs + deltaMs).coerceIn(0L, maxAllowedStart)
@@ -433,10 +529,10 @@ private fun VideoClipTrackSegment(
       Box(
         modifier =
           Modifier.align(Alignment.CenterEnd)
-            .width(14.dp)
+            .width(16.dp)
             .fillMaxHeight()
             .background(colors.primary)
-            .pointerInput(clip.id, pxPerSourceMs) {
+            .pointerInput(clip.id) {
               var accumPx = 0f
               detectHorizontalDragGestures(
                 onDragStart = {
@@ -450,7 +546,7 @@ private fun VideoClipTrackSegment(
                 onHorizontalDrag = { change, dragAmount ->
                   change.consume()
                   accumPx += dragAmount
-                  val deltaMs = (accumPx / pxPerSourceMs).roundToLong()
+                  val deltaMs = (accumPx / currentPxPerSourceMs).roundToLong()
                   val minAllowedEnd =
                     (dragStartTrimMs + VideoTimelineUtils.MIN_CLIP_DURATION_MS)
                       .coerceAtMost(currentClip.sourceDurationMs)
@@ -476,31 +572,70 @@ private fun VideoClipTrackSegment(
 private fun AudioTrackLanePill(
   audio: AudioTrackClip,
   dpPerSecond: Float,
+  totalTimelineDurationMs: Long,
   isSelected: Boolean,
   onClick: () -> Unit,
+  onDragStart: () -> Unit,
+  onMoveUpdate: (Long) -> Unit,
+  onTrimUpdate: (timelineStartMs: Long, trimStartMs: Long, trimEndMs: Long) -> Unit,
+  onDragEnd: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  val density = LocalDensity.current
+  val pxPerMs = with(density) { (dpPerSecond.dp.toPx() / 1000f) }.coerceAtLeast(0.001f)
   val startOffsetDp = ((audio.timelineStartMs / 1000f) * dpPerSecond).dp
-  val widthDp = ((audio.effectiveDurationMs / 1000f) * dpPerSecond).dp.coerceAtLeast(36.dp)
+  val minPillWidth = if (isSelected) 56.dp else 36.dp
+  val widthDp = ((audio.effectiveDurationMs / 1000f) * dpPerSecond).dp.coerceAtLeast(minPillWidth)
 
-  Surface(
-    shape = RoundedCornerShape(7.dp),
-    color = if (isSelected) colors.secondaryContainer else colors.surfaceContainerHigh,
-    border =
-      BorderStroke(
-        width = if (isSelected) 1.5.dp else 1.dp,
-        color = if (isSelected) colors.secondary else colors.outlineVariant,
-      ),
+  val currentAudio by rememberUpdatedState(audio)
+  val currentPxPerMs by rememberUpdatedState(pxPerMs)
+  val currentTotalDurationMs by rememberUpdatedState(totalTimelineDurationMs)
+  val currentDragStart by rememberUpdatedState(onDragStart)
+  val currentMoveUpdate by rememberUpdatedState(onMoveUpdate)
+  val currentTrimUpdate by rememberUpdatedState(onTrimUpdate)
+  val currentDragEnd by rememberUpdatedState(onDragEnd)
+
+  Box(
     modifier =
       Modifier.offset(x = startOffsetDp)
         .width(widthDp)
         .fillMaxHeight()
         .clip(RoundedCornerShape(7.dp))
+        .background(if (isSelected) colors.secondaryContainer else colors.surfaceContainerHigh)
+        .border(
+          width = if (isSelected) 1.5.dp else 1.dp,
+          color = if (isSelected) colors.secondary else colors.outlineVariant,
+          shape = RoundedCornerShape(7.dp),
+        )
         .clickable(onClick = onClick)
+        .pointerInput(audio.id) {
+          var accumPx = 0f
+          var initialTimelineStartMs = 0L
+          detectHorizontalDragGestures(
+            onDragStart = {
+              accumPx = 0f
+              initialTimelineStartMs = currentAudio.timelineStartMs
+              currentDragStart()
+            },
+            onDragEnd = { currentDragEnd() },
+            onDragCancel = { currentDragEnd() },
+            onHorizontalDrag = { change, dragAmount ->
+              change.consume()
+              accumPx += dragAmount
+              val deltaMs = (accumPx / currentPxPerMs).roundToLong()
+              val maxStart =
+                (currentTotalDurationMs - VideoTimelineUtils.MIN_CLIP_DURATION_MS).coerceAtLeast(0L)
+              val nextStart = (initialTimelineStartMs + deltaMs).coerceIn(0L, maxStart)
+              currentMoveUpdate(nextStart)
+            },
+          )
+        }
         .testTag("video_audio_track_${audio.id}"),
   ) {
     Row(
-      modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+      modifier =
+        Modifier.fillMaxSize()
+          .padding(horizontal = if (isSelected) 16.dp else 6.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -519,6 +654,100 @@ private fun AudioTrackLanePill(
         overflow = TextOverflow.Ellipsis,
       )
     }
+
+    if (isSelected) {
+      // Left edge handle: shifts timelineStartMs & trimStartMs while keeping timelineEndMs fixed
+      Box(
+        modifier =
+          Modifier.align(Alignment.CenterStart)
+            .width(14.dp)
+            .fillMaxHeight()
+            .background(colors.secondary)
+            .pointerInput(audio.id) {
+              var accumPx = 0f
+              var origTimelineStartMs = 0L
+              var origTrimStartMs = 0L
+              var origTrimEndMs = 0L
+              detectHorizontalDragGestures(
+                onDragStart = {
+                  accumPx = 0f
+                  origTimelineStartMs = currentAudio.timelineStartMs
+                  origTrimStartMs = currentAudio.trimStartMs
+                  origTrimEndMs = currentAudio.trimEndMs
+                  currentDragStart()
+                },
+                onDragEnd = { currentDragEnd() },
+                onDragCancel = { currentDragEnd() },
+                onHorizontalDrag = { change, dragAmount ->
+                  change.consume()
+                  accumPx += dragAmount
+                  val rawDeltaMs = (accumPx / currentPxPerMs).roundToLong()
+                  val minDelta = maxOf(-origTimelineStartMs, -origTrimStartMs)
+                  val maxDelta =
+                    (origTrimEndMs - origTrimStartMs - VideoTimelineUtils.MIN_CLIP_DURATION_MS)
+                      .coerceAtLeast(minDelta)
+                  val clampedDelta = rawDeltaMs.coerceIn(minDelta, maxDelta)
+                  currentTrimUpdate(
+                    origTimelineStartMs + clampedDelta,
+                    origTrimStartMs + clampedDelta,
+                    origTrimEndMs,
+                  )
+                },
+              )
+            }
+            .testTag("video_audio_left_handle_${audio.id}"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier =
+            Modifier.width(2.dp).height(14.dp).background(colors.onSecondary, RoundedCornerShape(1.dp)),
+        )
+      }
+
+      // Right edge handle: adjusts trimEndMs
+      Box(
+        modifier =
+          Modifier.align(Alignment.CenterEnd)
+            .width(14.dp)
+            .fillMaxHeight()
+            .background(colors.secondary)
+            .pointerInput(audio.id) {
+              var accumPx = 0f
+              var origTimelineStartMs = 0L
+              var origTrimStartMs = 0L
+              var origTrimEndMs = 0L
+              detectHorizontalDragGestures(
+                onDragStart = {
+                  accumPx = 0f
+                  origTimelineStartMs = currentAudio.timelineStartMs
+                  origTrimStartMs = currentAudio.trimStartMs
+                  origTrimEndMs = currentAudio.trimEndMs
+                  currentDragStart()
+                },
+                onDragEnd = { currentDragEnd() },
+                onDragCancel = { currentDragEnd() },
+                onHorizontalDrag = { change, dragAmount ->
+                  change.consume()
+                  accumPx += dragAmount
+                  val deltaMs = (accumPx / currentPxPerMs).roundToLong()
+                  val minAllowedEnd =
+                    (origTrimStartMs + VideoTimelineUtils.MIN_CLIP_DURATION_MS)
+                      .coerceAtMost(currentAudio.sourceDurationMs)
+                  val nextEnd =
+                    (origTrimEndMs + deltaMs).coerceIn(minAllowedEnd, currentAudio.sourceDurationMs)
+                  currentTrimUpdate(origTimelineStartMs, origTrimStartMs, nextEnd)
+                },
+              )
+            }
+            .testTag("video_audio_right_handle_${audio.id}"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier =
+            Modifier.width(2.dp).height(14.dp).background(colors.onSecondary, RoundedCornerShape(1.dp)),
+        )
+      }
+    }
   }
 }
 
@@ -526,31 +755,71 @@ private fun AudioTrackLanePill(
 private fun CaptionTrackLanePill(
   caption: VideoCaptionOverlay,
   dpPerSecond: Float,
+  totalTimelineDurationMs: Long,
   isSelected: Boolean,
   onClick: () -> Unit,
+  onDragStart: () -> Unit,
+  onMoveUpdate: (Long) -> Unit,
+  onTrimUpdate: (startTimeMs: Long, endTimeMs: Long) -> Unit,
+  onDragEnd: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  val density = LocalDensity.current
+  val pxPerMs = with(density) { (dpPerSecond.dp.toPx() / 1000f) }.coerceAtLeast(0.001f)
   val startOffsetDp = ((caption.startTimeMs / 1000f) * dpPerSecond).dp
-  val widthDp = ((caption.durationMs / 1000f) * dpPerSecond).dp.coerceAtLeast(36.dp)
+  val minPillWidth = if (isSelected) 56.dp else 36.dp
+  val widthDp = ((caption.durationMs / 1000f) * dpPerSecond).dp.coerceAtLeast(minPillWidth)
 
-  Surface(
-    shape = RoundedCornerShape(7.dp),
-    color = if (isSelected) colors.tertiaryContainer else colors.surfaceContainerHigh,
-    border =
-      BorderStroke(
-        width = if (isSelected) 1.5.dp else 1.dp,
-        color = if (isSelected) colors.tertiary else colors.outlineVariant,
-      ),
+  val currentCaption by rememberUpdatedState(caption)
+  val currentPxPerMs by rememberUpdatedState(pxPerMs)
+  val currentTotalDurationMs by rememberUpdatedState(totalTimelineDurationMs)
+  val currentDragStart by rememberUpdatedState(onDragStart)
+  val currentMoveUpdate by rememberUpdatedState(onMoveUpdate)
+  val currentTrimUpdate by rememberUpdatedState(onTrimUpdate)
+  val currentDragEnd by rememberUpdatedState(onDragEnd)
+
+  Box(
     modifier =
       Modifier.offset(x = startOffsetDp)
         .width(widthDp)
         .fillMaxHeight()
         .clip(RoundedCornerShape(7.dp))
+        .background(if (isSelected) colors.tertiaryContainer else colors.surfaceContainerHigh)
+        .border(
+          width = if (isSelected) 1.5.dp else 1.dp,
+          color = if (isSelected) colors.tertiary else colors.outlineVariant,
+          shape = RoundedCornerShape(7.dp),
+        )
         .clickable(onClick = onClick)
+        .pointerInput(caption.id) {
+          var accumPx = 0f
+          var initialStartMs = 0L
+          var initialDurationMs = 0L
+          detectHorizontalDragGestures(
+            onDragStart = {
+              accumPx = 0f
+              initialStartMs = currentCaption.startTimeMs
+              initialDurationMs = currentCaption.durationMs
+              currentDragStart()
+            },
+            onDragEnd = { currentDragEnd() },
+            onDragCancel = { currentDragEnd() },
+            onHorizontalDrag = { change, dragAmount ->
+              change.consume()
+              accumPx += dragAmount
+              val deltaMs = (accumPx / currentPxPerMs).roundToLong()
+              val maxStart = (currentTotalDurationMs - initialDurationMs).coerceAtLeast(0L)
+              val nextStart = (initialStartMs + deltaMs).coerceIn(0L, maxStart)
+              currentMoveUpdate(nextStart)
+            },
+          )
+        }
         .testTag("video_caption_track_${caption.id}"),
   ) {
     Row(
-      modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+      modifier =
+        Modifier.fillMaxSize()
+          .padding(horizontal = if (isSelected) 16.dp else 6.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -568,6 +837,89 @@ private fun CaptionTrackLanePill(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+
+    if (isSelected) {
+      // Left edge handle: adjusts startTimeMs
+      Box(
+        modifier =
+          Modifier.align(Alignment.CenterStart)
+            .width(14.dp)
+            .fillMaxHeight()
+            .background(colors.tertiary)
+            .pointerInput(caption.id) {
+              var accumPx = 0f
+              var origStartMs = 0L
+              var origEndMs = 0L
+              detectHorizontalDragGestures(
+                onDragStart = {
+                  accumPx = 0f
+                  origStartMs = currentCaption.startTimeMs
+                  origEndMs = currentCaption.endTimeMs
+                  currentDragStart()
+                },
+                onDragEnd = { currentDragEnd() },
+                onDragCancel = { currentDragEnd() },
+                onHorizontalDrag = { change, dragAmount ->
+                  change.consume()
+                  accumPx += dragAmount
+                  val deltaMs = (accumPx / currentPxPerMs).roundToLong()
+                  val maxAllowedStart =
+                    (origEndMs - VideoTimelineUtils.MIN_CAPTION_DURATION_MS).coerceAtLeast(0L)
+                  val nextStart = (origStartMs + deltaMs).coerceIn(0L, maxAllowedStart)
+                  currentTrimUpdate(nextStart, origEndMs)
+                },
+              )
+            }
+            .testTag("video_caption_left_handle_${caption.id}"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier =
+            Modifier.width(2.dp).height(14.dp).background(colors.onTertiary, RoundedCornerShape(1.dp)),
+        )
+      }
+
+      // Right edge handle: adjusts endTimeMs
+      Box(
+        modifier =
+          Modifier.align(Alignment.CenterEnd)
+            .width(14.dp)
+            .fillMaxHeight()
+            .background(colors.tertiary)
+            .pointerInput(caption.id) {
+              var accumPx = 0f
+              var origStartMs = 0L
+              var origEndMs = 0L
+              detectHorizontalDragGestures(
+                onDragStart = {
+                  accumPx = 0f
+                  origStartMs = currentCaption.startTimeMs
+                  origEndMs = currentCaption.endTimeMs
+                  currentDragStart()
+                },
+                onDragEnd = { currentDragEnd() },
+                onDragCancel = { currentDragEnd() },
+                onHorizontalDrag = { change, dragAmount ->
+                  change.consume()
+                  accumPx += dragAmount
+                  val deltaMs = (accumPx / currentPxPerMs).roundToLong()
+                  val totalDur = currentTotalDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CAPTION_DURATION_MS)
+                  val minAllowedEnd =
+                    (origStartMs + VideoTimelineUtils.MIN_CAPTION_DURATION_MS).coerceAtMost(totalDur)
+                  val nextEnd = (origEndMs + deltaMs).coerceIn(minAllowedEnd, totalDur)
+                  currentTrimUpdate(origStartMs, nextEnd)
+                },
+              )
+            }
+            .testTag("video_caption_right_handle_${caption.id}"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier =
+            Modifier.width(2.dp).height(14.dp).background(colors.onTertiary, RoundedCornerShape(1.dp)),
+        )
+      }
     }
   }
 }

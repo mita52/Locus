@@ -70,9 +70,33 @@ object TextEncodingUtils {
     return String(bytes, startOffset, bytes.size - startOffset, charset)
   }
 
-  fun encodeWithCharset(text: String, charsetName: String): ByteArray {
+  fun hasBom(bytes: ByteArray): Boolean {
+    val utf8Bom =
+      bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    val utf16BeBom = bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()
+    val utf16LeBom = bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()
+    return utf8Bom || utf16BeBom || utf16LeBom
+  }
+
+  fun encodeWithCharset(
+    text: String,
+    charsetName: String,
+    includeBom: Boolean = charsetName.startsWith("UTF-16", ignoreCase = true),
+  ): ByteArray {
     val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
-    return text.toByteArray(charset)
+    val body = text.toByteArray(charset)
+    if (!includeBom) return body
+    val bom =
+      when (charsetName.uppercase()) {
+        "UTF-8" -> byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        "UTF-16BE" -> byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+        "UTF-16LE" -> byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        else -> ByteArray(0)
+      }
+    return if (bom.isEmpty()) body else bom + body
   }
 
   private fun decodeStrict(bytes: ByteArray, charset: Charset): String? {

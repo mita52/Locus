@@ -48,9 +48,10 @@ import com.example.R
 
 @Composable
 fun AboutAppScreen(
+  backHandlerEnabled: Boolean = true,
   onBack: () -> Unit,
 ) {
-  BackHandler { onBack() }
+  BackHandler(enabled = backHandlerEnabled) { onBack() }
 
   val context = LocalContext.current
   val colors = MaterialTheme.colorScheme

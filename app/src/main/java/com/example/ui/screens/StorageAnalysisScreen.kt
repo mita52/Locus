@@ -290,6 +290,7 @@ private fun StorageAnalysisOverviewContent(
   val typography = MaterialTheme.typography
 
   val systemLabel = stringResource(R.string.storage_slice_system)
+  val appsLabel = stringResource(R.string.storage_slice_apps)
   val videoLabel = stringResource(R.string.storage_slice_video)
   val imageLabel = stringResource(R.string.storage_slice_image)
   val audioLabel = stringResource(R.string.storage_slice_audio)
@@ -303,6 +304,7 @@ private fun StorageAnalysisOverviewContent(
         val label =
           when (slice.category) {
             StorageSliceCategory.SYSTEM -> systemLabel
+            StorageSliceCategory.APPS -> appsLabel
             StorageSliceCategory.VIDEO -> videoLabel
             StorageSliceCategory.IMAGE -> imageLabel
             StorageSliceCategory.AUDIO -> audioLabel

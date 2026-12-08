@@ -16,20 +16,21 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -62,14 +63,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,6 +96,7 @@ import com.example.data.ImageEditorPalette
 import com.example.data.NormalizedPoint
 import com.example.data.NormalizedRect
 import com.example.data.StorageItem
+import com.example.data.VideoCaptionLayoutSpec
 import com.example.data.VideoCaptionOverlay
 import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
@@ -121,6 +125,7 @@ private sealed interface VideoCaptionDialogState {
 @Composable
 fun VideoEditorScreen(
   item: StorageItem,
+  backHandlerEnabled: Boolean = true,
   onClose: () -> Unit,
   onSaveAsCopy: suspend (StorageItem, String, File) -> Boolean,
   onSaveOverwrite: suspend (StorageItem, File) -> Boolean,
@@ -266,7 +271,13 @@ fun VideoEditorScreen(
       }
       val prepared =
         runCatching {
-          val comp = VideoEditorEngine.buildComposition(docSnapshot, includeOverlays = false, forPreview = true)
+          val comp =
+            VideoEditorEngine.buildComposition(
+              doc = docSnapshot,
+              includeOverlays = false,
+              forPreview = true,
+              context = context,
+            )
           compPlayer.setComposition(comp)
           compPlayer.prepare()
           compPlayer.seekTo(resumePos)
@@ -504,7 +515,11 @@ fun VideoEditorScreen(
       coroutineScope.launch {
         val uriStr = uri.toString()
         val displayName = resolveUriDisplayName(context, uri) ?: "audio"
-        val dur = VideoEditorEngine.probeAudioDurationMs(context, uriStr)
+        val measuredDur = VideoEditorEngine.probeAudioDurationOrNull(context, uriStr)
+        val dur =
+          measuredDur
+            ?: (liveDoc.totalDurationMs - playheadMs)
+              .coerceIn(VideoTimelineUtils.MIN_CLIP_DURATION_MS, 10_000L)
         val newId = allocateId()
         val updated =
           VideoTimelineUtils.addAudioClip(
@@ -517,6 +532,11 @@ fun VideoEditorScreen(
           )
         commitDoc(updated)
         selectedAudioId = newId
+        if (measuredDur == null && !VideoEditorEngine.isRobolectricEnvironment()) {
+          snackbarHostState.showSnackbar(
+            context.getString(R.string.video_editor_audio_duration_fallback),
+          )
+        }
       }
     }
 
@@ -579,7 +599,7 @@ fun VideoEditorScreen(
       }
   }
 
-  BackHandler(enabled = !isExporting) {
+  BackHandler(enabled = backHandlerEnabled && !isExporting) {
     handleAttemptClose()
   }
 
@@ -625,14 +645,13 @@ fun VideoEditorScreen(
     BoxWithConstraints(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
     ) {
-      val minStageHeight = (maxHeight * 0.27f).coerceIn(112.dp, 250.dp)
-      val maxBottomPanelHeight = (maxHeight - minStageHeight).coerceAtLeast(160.dp)
+      val fixedStageHeight = (maxHeight - 312.dp).coerceIn(96.dp, maxHeight * 0.42f)
       val controlsScrollState = rememberScrollState()
 
       Column(modifier = Modifier.fillMaxSize()) {
         Box(
           modifier =
-            Modifier.weight(1f)
+            Modifier.height(fixedStageHeight)
               .fillMaxWidth()
               .background(Color.Black)
               .testTag("video_editor_canvas_area"),
@@ -698,7 +717,8 @@ fun VideoEditorScreen(
                   primaryTab = VideoEditorPrimaryTab.CAPTION
                   captionDialogTarget = VideoCaptionDialogState.EditExisting(cap)
                 },
-                onCaptionMoveStart = {
+                onCaptionMoveStart = { capId ->
+                  selectedCaptionId = capId
                   if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
                 },
                 onCaptionMoveUpdate = { capId, nextCenter ->
@@ -721,9 +741,9 @@ fun VideoEditorScreen(
         Surface(
           color = colors.surface,
           tonalElevation = 1.dp,
-          modifier = Modifier.fillMaxWidth().heightIn(max = maxBottomPanelHeight),
+          modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-          Column(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.fillMaxSize()) {
             // Middle transport bar: Play/Pause | Time | Undo/Redo
             VideoEditorTransportBar(
               isPlaying = isPlaying,
@@ -746,9 +766,7 @@ fun VideoEditorScreen(
               selectedClipId = activeClip?.id,
               selectedAudioId = selectedAudioId,
               selectedCaptionId = selectedCaptionId,
-              isTrimHandlesVisible =
-                primaryTab == VideoEditorPrimaryTab.EDITOR &&
-                  editorSubTool == VideoEditorSubTool.TRIM_CUT,
+              isTrimHandlesVisible = primaryTab == VideoEditorPrimaryTab.EDITOR,
               onScrubTimeline = { nextMs ->
                 if (isPlaying) {
                   isPlaying = false
@@ -786,6 +804,59 @@ fun VideoEditorScreen(
                   sliderDragSnapshot = null
                 }
               },
+              onClipReorderStart = {
+                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+              },
+              onClipReorderTo = { clipId, targetIndex ->
+                selectedClipId = clipId
+                liveDoc = VideoTimelineUtils.reorderClip(liveDoc, clipId, targetIndex)
+              },
+              onClipReorderEnd = {
+                sliderDragSnapshot?.let { prev ->
+                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                  sliderDragSnapshot = null
+                }
+              },
+              onAudioDragStart = { audioId ->
+                selectedAudioId = audioId
+                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+              },
+              onAudioMoveUpdate = { audioId, nextTimelineStartMs ->
+                liveDoc = VideoTimelineUtils.moveAudioClip(liveDoc, audioId, nextTimelineStartMs)
+              },
+              onAudioTrimUpdate = { audioId, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
+                liveDoc =
+                  VideoTimelineUtils.trimAudioClipEdges(
+                    doc = liveDoc,
+                    audioId = audioId,
+                    newTimelineStartMs = nextTimelineStartMs,
+                    newTrimStartMs = nextTrimStartMs,
+                    newTrimEndMs = nextTrimEndMs,
+                  )
+              },
+              onAudioDragEnd = {
+                sliderDragSnapshot?.let { prev ->
+                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                  sliderDragSnapshot = null
+                }
+              },
+              onCaptionDragStart = { captionId ->
+                selectedCaptionId = captionId
+                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+              },
+              onCaptionMoveUpdate = { captionId, nextStartMs ->
+                liveDoc = VideoTimelineUtils.moveCaptionRange(liveDoc, captionId, nextStartMs)
+              },
+              onCaptionTrimUpdate = { captionId, nextStartMs, nextEndMs ->
+                liveDoc =
+                  VideoTimelineUtils.trimCaptionRange(liveDoc, captionId, nextStartMs, nextEndMs)
+              },
+              onCaptionDragEnd = {
+                sliderDragSnapshot?.let { prev ->
+                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                  sliderDragSnapshot = null
+                }
+              },
             )
           }
 
@@ -793,7 +864,7 @@ fun VideoEditorScreen(
             targetState = primaryTab,
             transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
             label = "VideoEditorTabPanel",
-            modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
           ) { tab ->
             when (tab) {
               VideoEditorPrimaryTab.EDITOR -> {
@@ -1154,12 +1225,14 @@ fun VideoEditorScreen(
               }
 
               VideoEditorPrimaryTab.ASPECT_RATIO -> {
-                VideoAspectRatioPanel(
-                  selectedAspectRatio = liveDoc.aspectRatio,
-                  onSelectAspectRatio = { ratio ->
-                    commitDoc(liveDoc.copy(aspectRatio = ratio))
-                  },
-                )
+                Column(modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState)) {
+                  VideoAspectRatioPanel(
+                    selectedAspectRatio = liveDoc.aspectRatio,
+                    onSelectAspectRatio = { ratio ->
+                      commitDoc(liveDoc.copy(aspectRatio = ratio))
+                    },
+                  )
+                }
               }
 
               VideoEditorPrimaryTab.ADJUST -> {
@@ -1285,7 +1358,7 @@ private fun VideoStageViewport(
   onCropDragEnd: () -> Unit,
   onSelectCaption: (Long) -> Unit,
   onDoubleTapCaption: (VideoCaptionOverlay) -> Unit,
-  onCaptionMoveStart: () -> Unit,
+  onCaptionMoveStart: (Long) -> Unit,
   onCaptionMoveUpdate: (Long, NormalizedPoint) -> Unit,
   onCaptionMoveEnd: () -> Unit,
 ) {
@@ -1298,7 +1371,15 @@ private fun VideoStageViewport(
   val clipH = displayClip?.sourceHeightPx?.coerceAtLeast(1) ?: 9
   val swapped = ((displayClip?.rotationQuarterTurns ?: 0) % 2) != 0
   val naturalRatio = if (swapped) clipH.toFloat() / clipW.toFloat() else clipW.toFloat() / clipH.toFloat()
-  val targetRatio = doc.aspectRatio.ratio ?: naturalRatio
+  val effectiveNaturalRatio =
+    if (!showCropOverlay && displayClip != null && !displayClip.cropRect.isFull) {
+      val cropW = displayClip.cropRect.width.coerceAtLeast(0.04f)
+      val cropH = displayClip.cropRect.height.coerceAtLeast(0.04f)
+      naturalRatio * (cropW / cropH)
+    } else {
+      naturalRatio
+    }
+  val targetRatio = doc.aspectRatio.ratio ?: effectiveNaturalRatio
 
   BoxWithConstraints(
     modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
@@ -1403,80 +1484,138 @@ private fun VideoStageViewport(
         remember(doc.captions, playheadMs) {
           doc.captions.filter { it.isVisibleAt(playheadMs) }
         }
+      val currentStageW by rememberUpdatedState(stageWidthPx.coerceAtLeast(1f))
+      val currentStageH by rememberUpdatedState(stageHeightPx.coerceAtLeast(1f))
       visibleCaptions.forEach { caption ->
         val isSelected = caption.id == selectedCaptionId
         val currentCap by rememberUpdatedState(caption)
+        val currentSelectCaption by rememberUpdatedState(onSelectCaption)
+        val currentDoubleTapCaption by rememberUpdatedState(onDoubleTapCaption)
         val currentMoveStart by rememberUpdatedState(onCaptionMoveStart)
         val currentMoveUpdate by rememberUpdatedState(onCaptionMoveUpdate)
         val currentMoveEnd by rememberUpdatedState(onCaptionMoveEnd)
 
-        val baseSp = (min(stageWidthDp.value, stageHeightDp.value) * 0.055f).coerceIn(13f, 26f)
-        val textSizeSp = (baseSp * caption.fontScale).sp
+        val textSizePx =
+          VideoCaptionLayoutSpec.resolveTextSizePx(
+            stageWidthPx = stageWidthPx,
+            stageHeightPx = stageHeightPx,
+            fontScale = caption.fontScale,
+          )
+        val spScaleFactor = (density.density * density.fontScale).coerceAtLeast(0.5f)
+        val textSizeSp = (textSizePx / spScaleFactor).sp
+        val lineHeightSp =
+          ((textSizePx * VideoCaptionLayoutSpec.LINE_HEIGHT_MULTIPLIER) / spScaleFactor).sp
+        val padXDp = with(density) { (textSizePx * VideoCaptionLayoutSpec.PAD_X_RATIO).toDp() }
+        val padYDp = with(density) { (textSizePx * VideoCaptionLayoutSpec.PAD_Y_RATIO).toDp() }
+        val cornerRadiusDp =
+          with(density) { (textSizePx * VideoCaptionLayoutSpec.CORNER_RADIUS_RATIO).toDp() }
+        val maxTextWidthDp =
+          with(density) {
+            VideoCaptionLayoutSpec.resolveMaxTextWidthPx(stageWidthPx, textSizePx).toDp()
+          }
         val posX = (caption.center.x * stageWidthPx).roundToInt()
         val posY = (caption.center.y * stageHeightPx).roundToInt()
 
-        var dragCenter by remember(caption.id) { mutableStateOf(caption.center) }
+        var lastTapUptimeMs by remember(caption.id) { mutableLongStateOf(0L) }
 
-        Box(
-          modifier =
-            Modifier.offset { IntOffset(posX, posY) }
-              .offset(x = (-120).dp, y = (-20).dp)
-              .size(width = 240.dp, height = 40.dp)
-              .pointerInput(caption.id, stageWidthPx, stageHeightPx) {
-                detectTapGestures(
-                  onTap = { onSelectCaption(currentCap.id) },
-                  onDoubleTap = { onDoubleTapCaption(currentCap) },
+        Layout(
+          modifier = Modifier.fillMaxSize(),
+          content = {
+            Box(
+              modifier =
+                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                  .pointerInput(caption.id) {
+                    awaitEachGesture {
+                      val down = awaitFirstDown(requireUnconsumed = false)
+                      val touchSlop = viewConfiguration.touchSlop
+                      var accumDrag = Offset.Zero
+                      var dragging = false
+                      var startCenter = currentCap.center
+                      var liftedCleanly = false
+                      while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.changedToUpIgnoreConsumed()) {
+                          if (dragging) {
+                            change.consume()
+                          }
+                          liftedCleanly = true
+                          break
+                        }
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        accumDrag += delta
+                        if (!dragging && accumDrag.getDistance() > touchSlop) {
+                          dragging = true
+                          startCenter = currentCap.center
+                          currentMoveStart(currentCap.id)
+                        }
+                        if (dragging && delta != Offset.Zero) {
+                          change.consume()
+                          val nx = (startCenter.x + accumDrag.x / currentStageW).coerceIn(0.08f, 0.92f)
+                          val ny = (startCenter.y + accumDrag.y / currentStageH).coerceIn(0.08f, 0.92f)
+                          currentMoveUpdate(currentCap.id, NormalizedPoint(nx, ny))
+                        }
+                      }
+                      if (dragging) {
+                        currentMoveEnd()
+                        lastTapUptimeMs = 0L
+                      } else if (liftedCleanly) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (lastTapUptimeMs != 0L && now - lastTapUptimeMs <= viewConfiguration.doubleTapTimeoutMillis) {
+                          lastTapUptimeMs = 0L
+                          currentDoubleTapCaption(currentCap)
+                        } else {
+                          lastTapUptimeMs = now
+                          currentSelectCaption(currentCap.id)
+                        }
+                      }
+                    }
+                  }
+                  .testTag("video_stage_caption_${caption.id}"),
+              contentAlignment = Alignment.Center,
+            ) {
+              val shape = RoundedCornerShape(cornerRadiusDp)
+              val bgColor =
+                if (caption.hasBackground) Color.Black.copy(alpha = 0.72f) else Color.Transparent
+              val borderMod =
+                if (isSelected) Modifier.border(1.5.dp, colors.primary, shape) else Modifier
+              Box(
+                modifier =
+                  Modifier.clip(shape)
+                    .background(bgColor)
+                    .then(borderMod)
+                    .padding(horizontal = padXDp, vertical = padYDp),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = caption.text,
+                  color = Color(caption.colorArgb),
+                  fontSize = textSizeSp,
+                  lineHeight = lineHeightSp,
+                  fontWeight = FontWeight.Bold,
+                  textAlign = TextAlign.Center,
+                  modifier = Modifier.widthIn(max = maxTextWidthDp),
+                  style =
+                    MaterialTheme.typography.bodyLarge.copy(
+                      shadow =
+                        if (!caption.hasBackground) {
+                          Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 2f), 4f)
+                        } else {
+                          null
+                        },
+                    ),
                 )
               }
-              .pointerInput(caption.id, stageWidthPx, stageHeightPx) {
-                detectDragGestures(
-                  onDragStart = {
-                    dragCenter = currentCap.center
-                    onSelectCaption(currentCap.id)
-                    currentMoveStart()
-                  },
-                  onDragEnd = { currentMoveEnd() },
-                  onDragCancel = { currentMoveEnd() },
-                  onDrag = { change, dragAmount ->
-                    change.consume()
-                    val nx = (dragCenter.x + dragAmount.x / stageWidthPx).coerceIn(0.08f, 0.92f)
-                    val ny = (dragCenter.y + dragAmount.y / stageHeightPx).coerceIn(0.08f, 0.92f)
-                    dragCenter = NormalizedPoint(nx, ny)
-                    currentMoveUpdate(currentCap.id, dragCenter)
-                  },
-                )
-              }
-              .testTag("video_stage_caption_${caption.id}"),
-          contentAlignment = Alignment.Center,
-        ) {
-          val shape = RoundedCornerShape(8.dp)
-          val bgColor =
-            if (caption.hasBackground) Color.Black.copy(alpha = 0.72f) else Color.Transparent
-          val borderMod =
-            if (isSelected) Modifier.border(1.5.dp, colors.primary, shape) else Modifier
-          Box(
-            modifier =
-              Modifier.clip(shape)
-                .background(bgColor)
-                .then(borderMod)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = caption.text,
-              color = Color(caption.colorArgb),
-              fontSize = textSizeSp,
-              fontWeight = FontWeight.Bold,
-              textAlign = TextAlign.Center,
-              style =
-                MaterialTheme.typography.bodyLarge.copy(
-                  shadow =
-                    if (!caption.hasBackground) {
-                      Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 2f), 4f)
-                    } else {
-                      null
-                    },
-                ),
+            }
+          },
+        ) { measurables, constraints ->
+          val loose = constraints.copy(minWidth = 0, minHeight = 0)
+          val placeable = measurables[0].measure(loose)
+          layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable.placeRelative(
+              x = posX - placeable.width / 2,
+              y = posY - placeable.height / 2,
             )
           }
         }
@@ -1498,6 +1637,8 @@ private fun VideoCropOverlay(
   val density = LocalDensity.current
   val touchRadiusPx = with(density) { 28.dp.toPx() }
   val currentRect by rememberUpdatedState(cropRect)
+  val currentStageW by rememberUpdatedState(stageWidthPx.coerceAtLeast(1f))
+  val currentStageH by rememberUpdatedState(stageHeightPx.coerceAtLeast(1f))
   val currentStart by rememberUpdatedState(onDragStart)
   val currentUpdate by rememberUpdatedState(onCropUpdate)
   val currentEnd by rememberUpdatedState(onDragEnd)
@@ -1508,58 +1649,79 @@ private fun VideoCropOverlay(
   Canvas(
     modifier =
       Modifier.fillMaxSize()
-        .pointerInput(stageWidthPx, stageHeightPx) {
-          detectDragGestures(
-            onDragStart = { offset ->
-              val r = currentRect
-              dragRect = r
-              val left = r.left * stageWidthPx
-              val top = r.top * stageHeightPx
-              val right = r.right * stageWidthPx
-              val bottom = r.bottom * stageWidthPx
-              activeHandle =
-                when {
-                  hypot(offset.x - left, offset.y - top) <= touchRadiusPx -> CropDragHandle.TOP_LEFT
-                  hypot(offset.x - right, offset.y - top) <= touchRadiusPx -> CropDragHandle.TOP_RIGHT
-                  hypot(offset.x - left, offset.y - bottom) <= touchRadiusPx -> CropDragHandle.BOTTOM_LEFT
-                  hypot(offset.x - right, offset.y - bottom) <= touchRadiusPx -> CropDragHandle.BOTTOM_RIGHT
-                  offset.x in left..right && offset.y in top..bottom -> CropDragHandle.MOVE
-                  else -> CropDragHandle.NONE
-                }
-              if (activeHandle != CropDragHandle.NONE) {
+        .pointerInput(Unit) {
+          val touchSlop = viewConfiguration.touchSlop
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val r = currentRect
+            dragRect = r
+            val left = r.left * currentStageW
+            val top = r.top * currentStageH
+            val right = r.right * currentStageW
+            val bottom = r.bottom * currentStageH
+            val hitHandle =
+              when {
+                hypot(down.position.x - left, down.position.y - top) <= touchRadiusPx ->
+                  CropDragHandle.TOP_LEFT
+                hypot(down.position.x - right, down.position.y - top) <= touchRadiusPx ->
+                  CropDragHandle.TOP_RIGHT
+                hypot(down.position.x - left, down.position.y - bottom) <= touchRadiusPx ->
+                  CropDragHandle.BOTTOM_LEFT
+                hypot(down.position.x - right, down.position.y - bottom) <= touchRadiusPx ->
+                  CropDragHandle.BOTTOM_RIGHT
+                down.position.x in left..right && down.position.y in top..bottom ->
+                  CropDragHandle.MOVE
+                else -> CropDragHandle.NONE
+              }
+            if (hitHandle == CropDragHandle.NONE) return@awaitEachGesture
+
+            activeHandle = hitHandle
+            var dragStarted = false
+            var accumDrag = Offset.Zero
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (change.changedToUpIgnoreConsumed()) {
+                change.consume()
+                break
+              }
+              val delta = change.positionChange()
+              accumDrag += delta
+              if (!dragStarted && accumDrag.getDistance() > touchSlop) {
+                dragStarted = true
                 currentStart()
+                change.consume()
+                val stageAspect = (currentStageW / currentStageH).coerceAtLeast(0.1f)
+                dragRect =
+                  CropGeometryUtils.resizeCropRect(
+                    current = dragRect,
+                    handle = hitHandle,
+                    dx = accumDrag.x / currentStageW,
+                    dy = accumDrag.y / currentStageH,
+                    targetVisualAspect = null,
+                    stageAspect = stageAspect,
+                  )
+                currentUpdate(dragRect)
+              } else if (dragStarted && delta != Offset.Zero) {
+                change.consume()
+                val stageAspect = (currentStageW / currentStageH).coerceAtLeast(0.1f)
+                dragRect =
+                  CropGeometryUtils.resizeCropRect(
+                    current = dragRect,
+                    handle = hitHandle,
+                    dx = delta.x / currentStageW,
+                    dy = delta.y / currentStageH,
+                    targetVisualAspect = null,
+                    stageAspect = stageAspect,
+                  )
+                currentUpdate(dragRect)
               }
-            },
-            onDragEnd = {
-              if (activeHandle != CropDragHandle.NONE) {
-                currentEnd()
-                activeHandle = CropDragHandle.NONE
-              }
-            },
-            onDragCancel = {
-              if (activeHandle != CropDragHandle.NONE) {
-                currentEnd()
-                activeHandle = CropDragHandle.NONE
-              }
-            },
-            onDrag = { change, dragAmount ->
-              if (activeHandle == CropDragHandle.NONE) return@detectDragGestures
-              change.consume()
-              val dx = dragAmount.x / stageWidthPx.coerceAtLeast(1f)
-              val dy = dragAmount.y / stageHeightPx.coerceAtLeast(1f)
-              val stageAspect = (stageWidthPx / stageHeightPx.coerceAtLeast(1f)).coerceAtLeast(0.1f)
-              dragRect =
-                CropGeometryUtils.resizeCropRect(
-                  current = dragRect,
-                  handle = activeHandle,
-                  dx = dx,
-                  dy = dy,
-                  targetVisualAspect = null,
-                  stageAspect = stageAspect,
-                )
-              currentUpdate(dragRect)
-            },
-          )
+            }
+            if (dragStarted) {
+              currentEnd()
+            }
+            activeHandle = CropDragHandle.NONE
+          }
         }
         .testTag("video_crop_overlay"),
   ) {

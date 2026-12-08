@@ -120,6 +120,7 @@ fun VideoPlayerScreen(
   val seekStepSeconds =
     appSettings.videoSeekSeconds.takeIf { it > 0 } ?: AppSettings.DEFAULT_VIDEO_SEEK_SECONDS
 
+  val itemContentKey = Triple(item.path, item.lastModifiedMillis ?: 0L, item.sizeBytes ?: 0L)
   var isFullscreen by rememberSaveable(item.path) { mutableStateOf(false) }
   var manualOrientationName by rememberSaveable(item.path) { mutableStateOf<String?>(null) }
   val manualOrientationOverride =
@@ -129,11 +130,11 @@ fun VideoPlayerScreen(
 
   var showControls by remember { mutableStateOf(true) }
   var isPlaying by remember { mutableStateOf(false) }
-  var shouldResumeAfterRecreate by rememberSaveable(item.path) { mutableStateOf(false) }
+  var shouldResumeAfterRecreate by rememberSaveable(itemContentKey) { mutableStateOf(false) }
   var isBuffering by remember { mutableStateOf(true) }
-  var savedPositionMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
-  var currentPositionMs by remember(item.path) { mutableLongStateOf(savedPositionMs) }
-  var durationMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
+  var savedPositionMs by rememberSaveable(itemContentKey) { mutableLongStateOf(0L) }
+  var currentPositionMs by remember(itemContentKey) { mutableLongStateOf(savedPositionMs) }
+  var durationMs by rememberSaveable(itemContentKey) { mutableLongStateOf(0L) }
   var isScrubbing by remember { mutableStateOf(false) }
   var scrubPositionMs by remember { mutableLongStateOf(0L) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -148,7 +149,7 @@ fun VideoPlayerScreen(
   var seekFeedbackSeconds by remember { mutableIntStateOf(0) }
   var seekFeedbackEventId by remember { mutableIntStateOf(0) }
 
-  LaunchedEffect(item.path) {
+  LaunchedEffect(itemContentKey) {
     AudioPlaybackService.stopPlayback(context)
   }
 
@@ -156,9 +157,9 @@ fun VideoPlayerScreen(
     isLoopEnabled = appSettings.videoLoopEnabled
   }
 
-  val mediaUri = remember(item.path) { FileOpener.resolveInternalPlaybackUri(item) }
+  val mediaUri = remember(itemContentKey) { FileOpener.resolveInternalPlaybackUri(item) }
 
-  val exoPlayer = remember(item.path) {
+  val exoPlayer = remember(itemContentKey) {
     ExoPlayer.Builder(context).build().apply {
       setMediaItem(MediaItem.fromUri(mediaUri))
       if (savedPositionMs > 0L) {

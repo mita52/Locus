@@ -23,8 +23,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,8 +54,8 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,6 +85,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +96,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -126,6 +131,7 @@ import kotlinx.coroutines.withContext
 fun ImageViewerScreen(
   items: List<StorageItem>,
   initialIndex: Int,
+  isActive: Boolean = true,
   onBack: () -> Unit,
   onOpenExternal: (StorageItem) -> Unit,
   onViewDetails: (StorageItem) -> Unit,
@@ -134,6 +140,12 @@ fun ImageViewerScreen(
   onDelete: (StorageItem) -> Unit = {},
   onAddToCollection: (StorageItem) -> Unit = {},
 ) {
+  val currentOnBack by rememberUpdatedState(onBack)
+  if (items.isEmpty()) {
+    LaunchedEffect(Unit) { currentOnBack() }
+    return
+  }
+
   val context = LocalContext.current
   val colors = MaterialTheme.colorScheme
   val coroutineScope = rememberCoroutineScope()
@@ -200,6 +212,7 @@ fun ImageViewerScreen(
   ViewerScaffold(
     title = currentItem.displayName,
     subtitle = subtitle,
+    backHandlerEnabled = isActive,
     onBack = onBack,
     onOpenExternal = { onOpenExternal(currentItem) },
     onViewDetails = { onViewDetails(currentItem) },
@@ -435,7 +448,7 @@ private fun ImagePreviewBottomBar(
             modifier = Modifier.minimumInteractiveComponentSize().testTag("image_bottom_rotate"),
           ) {
             Icon(
-              imageVector = Icons.Rounded.RotateRight,
+              imageVector = Icons.AutoMirrored.Rounded.RotateRight,
               contentDescription = stringResource(R.string.image_action_rotate),
               tint = colors.onSurface,
             )
@@ -825,23 +838,60 @@ private fun ZoomableImagePage(
           )
         }
         .pointerInput(item.path) {
-          detectTransformGestures { _, pan, zoom, _ ->
-            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-            if (nextScale <= 1.02f) {
-              scale = 1f
-              offset = Offset.Zero
-            } else {
-              val maxX = (containerSize.width * (nextScale - 1f)) / 2f
-              val maxY = (containerSize.height * (nextScale - 1f)) / 2f
-              val nextOffset = offset + pan
-              offset =
-                Offset(
-                  x = nextOffset.x.coerceIn(-maxX, maxX),
-                  y = nextOffset.y.coerceIn(-maxY, maxY),
-                )
-              scale = nextScale
-            }
-            onScaleChanged(scale)
+          awaitEachGesture {
+            val firstDown = awaitFirstDown(requireUnconsumed = false)
+            var panStarted = false
+            var accumulatedPan = Offset.Zero
+            do {
+              val event = awaitPointerEvent()
+              val pressedCount = event.changes.count { it.pressed }
+              if (pressedCount >= 2) {
+                panStarted = true
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                if (nextScale <= 1.02f) {
+                  scale = 1f
+                  offset = Offset.Zero
+                } else {
+                  val maxX = (containerSize.width * (nextScale - 1f)) / 2f
+                  val maxY = (containerSize.height * (nextScale - 1f)) / 2f
+                  val nextOffset = offset + panChange
+                  offset =
+                    Offset(
+                      x = nextOffset.x.coerceIn(-maxX, maxX),
+                      y = nextOffset.y.coerceIn(-maxY, maxY),
+                    )
+                  scale = nextScale
+                }
+                onScaleChanged(scale)
+                event.changes.forEach { it.consume() }
+              } else if (pressedCount == 1 && scale > 1.02f) {
+                val change =
+                  event.changes.firstOrNull { it.id == firstDown.id }
+                    ?: event.changes.firstOrNull()
+                if (change != null) {
+                  val delta = change.positionChange()
+                  if (!panStarted) {
+                    accumulatedPan += delta
+                    if (accumulatedPan.getDistance() > viewConfiguration.touchSlop) {
+                      panStarted = true
+                    }
+                  }
+                  if (panStarted && delta != Offset.Zero) {
+                    val maxX = (containerSize.width * (scale - 1f)) / 2f
+                    val maxY = (containerSize.height * (scale - 1f)) / 2f
+                    val nextOffset = offset + delta
+                    offset =
+                      Offset(
+                        x = nextOffset.x.coerceIn(-maxX, maxX),
+                        y = nextOffset.y.coerceIn(-maxY, maxY),
+                      )
+                    change.consume()
+                  }
+                }
+              }
+            } while (event.changes.any { it.pressed })
           }
         },
     contentAlignment = Alignment.Center,

@@ -304,7 +304,8 @@ class SideMenuAndActivityTest {
       scannedFilesTotalBytes = 128_000_000L,
       slices =
         listOf(
-          StorageCategorySlice(StorageSliceCategory.SYSTEM, 272_000_000L, 0, 27.2f),
+          StorageCategorySlice(StorageSliceCategory.SYSTEM, 232_000_000L, 0, 23.2f),
+          StorageCategorySlice(StorageSliceCategory.APPS, 40_000_000L, 12, 4.0f),
           StorageCategorySlice(StorageSliceCategory.VIDEO, 120_000_000L, 1, 12.0f),
           StorageCategorySlice(StorageSliceCategory.IMAGE, 8_000_000L, 2, 0.8f),
           StorageCategorySlice(StorageSliceCategory.FREE, 600_000_000L, 0, 60.0f),
@@ -655,6 +656,81 @@ class SideMenuAndActivityTest {
   }
 
   @Test
+  fun `storage analyzer separates user installed apps from system slice and excludes rom apks`() {
+    val fileItem =
+      StorageItem(
+        path = "/storage/emulated/0/Download/archive.zip",
+        parentPath = "/storage/emulated/0/Download",
+        displayName = "archive.zip",
+        extension = "zip",
+        mimeType = "application/zip",
+        sizeBytes = 1_000L,
+        lastModifiedMillis = 1_700_000_000_000L,
+        isDirectory = false,
+      )
+    val installedApps =
+      listOf(
+        InstalledAppInfo(
+          packageName = "com.example.userapp",
+          appName = "User App",
+          versionName = "1.0",
+          versionCode = 1L,
+          isSystemApp = false,
+          apkSizeBytes = 2_500L,
+          installedTimeMillis = 1_700_000_000_000L,
+          lastUpdateTimeMillis = 1_700_000_000_000L,
+          sourceApkPath = "/data/app/~~abc/com.example.userapp/base.apk",
+          hasLaunchIntent = true,
+        ),
+        InstalledAppInfo(
+          packageName = "com.google.updatedsys",
+          appName = "Updated System App",
+          versionName = "2.0",
+          versionCode = 2L,
+          isSystemApp = true,
+          apkSizeBytes = 500L,
+          installedTimeMillis = 1_700_000_000_000L,
+          lastUpdateTimeMillis = 1_700_000_000_000L,
+          sourceApkPath = "/data/app/~~def/com.google.updatedsys/base.apk",
+          hasLaunchIntent = true,
+        ),
+        InstalledAppInfo(
+          packageName = "com.android.romonly",
+          appName = "ROM System App",
+          versionName = "16",
+          versionCode = 16L,
+          isSystemApp = true,
+          apkSizeBytes = 1_200L,
+          installedTimeMillis = 1_700_000_000_000L,
+          lastUpdateTimeMillis = 1_700_000_000_000L,
+          sourceApkPath = "/system/priv-app/RomOnly/RomOnly.apk",
+          hasLaunchIntent = false,
+        ),
+      )
+
+    val report =
+      StorageAnalyzer.buildReport(
+        totalBytes = 10_000L,
+        availableBytes = 4_000L,
+        files = listOf(fileItem),
+        installedApps = installedApps,
+      )
+
+    assertEquals(2, report.installedAppCount)
+    assertEquals(3_000L, report.installedAppsTotalBytes)
+
+    val appsSlice = report.slices.first { it.category == StorageSliceCategory.APPS }
+    assertEquals(3_000L, appsSlice.bytes)
+    assertEquals(2, appsSlice.fileCount)
+    assertEquals(30f, appsSlice.percentage, 0.01f)
+
+    // System = used (6000) - scanned files (1000) - user/data apps (3000) = 2000
+    val systemSlice = report.slices.first { it.category == StorageSliceCategory.SYSTEM }
+    assertEquals(2_000L, systemSlice.bytes)
+    assertEquals(20f, systemSlice.percentage, 0.01f)
+  }
+
+  @Test
   fun `storage analysis screen navigates overview to format type picker to pie and bar chart`() {
     val report = sampleStorageReport()
     var destination by mutableStateOf<StorageAnalysisDestination>(StorageAnalysisDestination.Overview)
@@ -693,10 +769,11 @@ class SideMenuAndActivityTest {
     }
     composeRule.waitForIdle()
 
-    // Step 1: Overview pie chart & tool buttons
+    // Step 1: Overview pie chart & tool buttons & Apps slice legend
     composeRule.onNodeWithTag("storage_overview_pie_chart").assertIsDisplayed()
     composeRule.onNodeWithTag("storage_analysis_overview")
       .performScrollToNode(hasTestTag("storage_analysis_large_files_button"))
+    composeRule.onNodeWithText("アプリ").assertExists()
     composeRule.onNodeWithTag("storage_analysis_large_files_button").assertIsDisplayed()
     composeRule.onNodeWithTag("storage_analysis_overview")
       .performScrollToNode(hasTestTag("storage_analysis_duplicates_button"))

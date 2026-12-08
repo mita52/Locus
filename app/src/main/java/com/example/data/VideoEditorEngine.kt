@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.GLES20
@@ -41,7 +43,9 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -132,27 +136,63 @@ object VideoEditorEngine {
       }
     }
 
+  suspend fun probeAudioDurationOrNull(
+    context: Context,
+    uriString: String,
+  ): Long? =
+    withContext(Dispatchers.IO) {
+      if (isRobolectricEnvironment()) {
+        return@withContext null
+      }
+      val retriever = MediaMetadataRetriever()
+      val fromRetriever =
+        try {
+          setRetrieverDataSource(context, retriever, uriString)
+          retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?.coerceAtLeast(250L)
+        } catch (_: Throwable) {
+          null
+        } finally {
+          runCatching { retriever.release() }
+        }
+      if (fromRetriever != null) {
+        return@withContext fromRetriever
+      }
+
+      // Fallback to MediaExtractor (often succeeds on VBR/stream/content URIs where MMR returns null)
+      val extractor = MediaExtractor()
+      try {
+        setExtractorDataSource(context, extractor, uriString)
+        for (i in 0 until extractor.trackCount) {
+          val format = extractor.getTrackFormat(i)
+          val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+          if (mime.startsWith("audio/") && format.containsKey(MediaFormat.KEY_DURATION)) {
+            val durUs = format.getLong(MediaFormat.KEY_DURATION)
+            if (durUs > 0L) {
+              return@withContext (durUs / 1000L).coerceAtLeast(250L)
+            }
+          }
+        }
+      } catch (_: Throwable) {
+        // Ignore broken extractor
+      } finally {
+        runCatching { extractor.release() }
+      }
+      null
+    }
+
   suspend fun probeAudioDurationMs(
     context: Context,
     uriString: String,
     fallbackDurationMs: Long = 10_000L,
   ): Long =
-    withContext(Dispatchers.IO) {
-      if (isRobolectricEnvironment()) {
-        return@withContext fallbackDurationMs.coerceAtLeast(1_000L)
-      }
-      val retriever = MediaMetadataRetriever()
-      try {
-        setRetrieverDataSource(context, retriever, uriString)
-        retriever
-          .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-          ?.toLongOrNull()
-          ?.coerceAtLeast(250L) ?: fallbackDurationMs.coerceAtLeast(1_000L)
-      } catch (_: Throwable) {
-        fallbackDurationMs.coerceAtLeast(1_000L)
-      } finally {
-        runCatching { retriever.release() }
-      }
+    if (isRobolectricEnvironment()) {
+      fallbackDurationMs.coerceAtLeast(1_000L)
+    } else {
+      probeAudioDurationOrNull(context, uriString) ?: fallbackDurationMs.coerceAtLeast(1_000L)
     }
 
   suspend fun extractClipThumbnailStrip(
@@ -231,9 +271,41 @@ object VideoEditorEngine {
     uriString: String,
   ) {
     if (uriString.startsWith("content://", ignoreCase = true) || uriString.startsWith("file://", ignoreCase = true)) {
-      retriever.setDataSource(context, Uri.parse(uriString))
+      val uri = Uri.parse(uriString)
+      val directOk = runCatching { retriever.setDataSource(context, uri) }.isSuccess
+      if (!directOk) {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+          if (afd.declaredLength >= 0L) {
+            retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+          } else {
+            retriever.setDataSource(afd.fileDescriptor)
+          }
+        } ?: throw IllegalStateException("Cannot open media asset descriptor")
+      }
     } else {
       retriever.setDataSource(uriString)
+    }
+  }
+
+  private fun setExtractorDataSource(
+    context: Context,
+    extractor: MediaExtractor,
+    uriString: String,
+  ) {
+    if (uriString.startsWith("content://", ignoreCase = true) || uriString.startsWith("file://", ignoreCase = true)) {
+      val uri = Uri.parse(uriString)
+      val directOk = runCatching { extractor.setDataSource(context, uri, null) }.isSuccess
+      if (!directOk) {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+          if (afd.declaredLength >= 0L) {
+            extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+          } else {
+            extractor.setDataSource(afd.fileDescriptor)
+          }
+        } ?: throw IllegalStateException("Cannot open audio asset descriptor")
+      }
+    } else {
+      extractor.setDataSource(uriString)
     }
   }
 
@@ -257,6 +329,7 @@ object VideoEditorEngine {
     doc: VideoEditorDocumentState,
     includeOverlays: Boolean = true,
     forPreview: Boolean = false,
+    context: Context? = null,
   ): Composition {
     val videoItems =
       doc.clips.map { clip ->
@@ -331,10 +404,14 @@ object VideoEditorEngine {
     sequences.add(EditedMediaItemSequence.Builder(videoItems).build())
 
     if (doc.audioClips.isNotEmpty()) {
-      val audioSeqBuilder = buildAudioSequenceBuilder(doc, allowGaps = !forPreview)
-      if (audioSeqBuilder != null) {
-        sequences.add(audioSeqBuilder.build())
-      }
+      val silenceFile = if (forPreview && context != null) ensurePreviewSilenceWav(context) else null
+      val audioSeqs =
+        buildAudioSequences(
+          doc = doc,
+          allowGaps = !forPreview,
+          previewSilenceFile = silenceFile,
+        )
+      sequences.addAll(audioSeqs)
     }
 
     val compositionVideoEffects = mutableListOf<Effect>()
@@ -358,67 +435,187 @@ object VideoEditorEngine {
     return builder.build()
   }
 
-  private fun buildAudioSequenceBuilder(
+  private data class PlannedAudioSegment(
+    val clip: AudioTrackClip,
+    val timelineStartMs: Long,
+    val trimStartMs: Long,
+    val trimEndMs: Long,
+  ) {
+    val timelineEndMs: Long
+      get() = timelineStartMs + (trimEndMs - trimStartMs)
+  }
+
+  private fun buildAudioSequences(
     doc: VideoEditorDocumentState,
     allowGaps: Boolean = true,
-  ): EditedMediaItemSequence.Builder? {
+    previewSilenceFile: File? = null,
+  ): List<EditedMediaItemSequence> {
     val maxTimelineMs = doc.totalDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
     val sorted = doc.audioClips.sortedBy { it.timelineStartMs }
-    val seqBuilder = EditedMediaItemSequence.Builder()
-    var cursorUs = 0L
-    var addedAny = false
 
+    // Greedy interval packing into parallel lanes so overlapping tracks mix instead of truncating each other
+    val lanes = mutableListOf<Pair<Long, MutableList<PlannedAudioSegment>>>()
     for (audio in sorted) {
       val safeDurMs = audio.sourceDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
-      val desiredStartUs = (audio.timelineStartMs.coerceAtLeast(0L) * 1000L)
-      if (desiredStartUs >= maxTimelineMs * 1000L) continue
+      val desiredStartMs = audio.timelineStartMs.coerceAtLeast(0L)
+      if (desiredStartMs >= maxTimelineMs) continue
 
-      if (desiredStartUs > cursorUs) {
-        if (allowGaps) {
-          seqBuilder.addGap(desiredStartUs - cursorUs)
-        }
-        cursorUs = desiredStartUs
-      }
-
-      val overlapSkipMs = ((cursorUs - desiredStartUs) / 1000L).coerceAtLeast(0L)
-      val trimStartMs = (audio.trimStartMs + overlapSkipMs).coerceIn(0L, safeDurMs)
-      val maxEndByVideoTimeline =
-        trimStartMs + ((maxTimelineMs * 1000L - cursorUs) / 1000L).coerceAtLeast(0L)
+      val trimStartMs = audio.trimStartMs.coerceIn(0L, safeDurMs)
+      val maxEndByVideoTimeline = trimStartMs + (maxTimelineMs - desiredStartMs).coerceAtLeast(0L)
       val trimEndMs = min(audio.trimEndMs, min(safeDurMs, maxEndByVideoTimeline))
       if (trimEndMs - trimStartMs < 100L) continue
 
-      val mediaItem =
+      val segment =
+        PlannedAudioSegment(
+          clip = audio,
+          timelineStartMs = desiredStartMs,
+          trimStartMs = trimStartMs,
+          trimEndMs = trimEndMs,
+        )
+
+      val laneIdx = lanes.indexOfFirst { (cursorMs, _) -> cursorMs <= desiredStartMs }
+      if (laneIdx >= 0) {
+        val list = lanes[laneIdx].second
+        list.add(segment)
+        lanes[laneIdx] = segment.timelineEndMs to list
+      } else {
+        lanes.add(segment.timelineEndMs to mutableListOf(segment))
+      }
+    }
+
+    val built = mutableListOf<EditedMediaItemSequence>()
+    for ((_, laneSegments) in lanes) {
+      val seqBuilder = EditedMediaItemSequence.Builder()
+      var cursorMs = 0L
+      var addedAny = false
+
+      for (seg in laneSegments) {
+        if (seg.timelineStartMs > cursorMs) {
+          val gapMs = seg.timelineStartMs - cursorMs
+          if (allowGaps) {
+            seqBuilder.addGap(gapMs * 1000L)
+          } else if (previewSilenceFile != null) {
+            appendSilentAudioChunks(seqBuilder, previewSilenceFile, gapMs)
+          }
+          cursorMs = seg.timelineStartMs
+        }
+
+        val audio = seg.clip
+        val safeDurMs = audio.sourceDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
+        val mediaItem =
+          MediaItem.Builder()
+            .setUri(parseMediaUri(audio.uriString))
+            .setClippingConfiguration(
+              MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(seg.trimStartMs)
+                .setEndPositionMs(seg.trimEndMs)
+                .build(),
+            )
+            .build()
+
+        val gain = if (doc.isMasterMuted || audio.isMuted) 0f else audio.volume
+        val processors =
+          if (abs(gain - 1.0f) >= 0.005f) {
+            listOf<AudioProcessor>(GainAudioProcessor(gain))
+          } else {
+            emptyList()
+          }
+
+        val editedAudio =
+          EditedMediaItem.Builder(mediaItem)
+            .setDurationUs(safeDurMs * 1000L)
+            .setRemoveVideo(true)
+            .setEffects(Effects(processors, emptyList()))
+            .build()
+
+        seqBuilder.addItem(editedAudio)
+        cursorMs += (seg.trimEndMs - seg.trimStartMs)
+        addedAny = true
+      }
+
+      if (addedAny) {
+        built.add(seqBuilder.build())
+      }
+    }
+    return built
+  }
+
+  private fun appendSilentAudioChunks(
+    seqBuilder: EditedMediaItemSequence.Builder,
+    silenceFile: File,
+    totalGapMs: Long,
+  ) {
+    var remainingMs = totalGapMs.coerceAtLeast(0L)
+    val maxChunkMs = PREVIEW_SILENCE_CHUNK_MS
+    while (remainingMs > 0L) {
+      val chunkMs = min(remainingMs, maxChunkMs).coerceAtLeast(1L)
+      val silenceUri = Uri.fromFile(silenceFile)
+      val silenceMediaItem =
         MediaItem.Builder()
-          .setUri(parseMediaUri(audio.uriString))
+          .setUri(silenceUri)
           .setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
-              .setStartPositionMs(trimStartMs)
-              .setEndPositionMs(trimEndMs)
+              .setStartPositionMs(0L)
+              .setEndPositionMs(chunkMs)
               .build(),
           )
           .build()
-
-      val gain = if (doc.isMasterMuted || audio.isMuted) 0f else audio.volume
-      val processors =
-        if (abs(gain - 1.0f) >= 0.005f) {
-          listOf<AudioProcessor>(GainAudioProcessor(gain))
-        } else {
-          emptyList()
-        }
-
-      val editedAudio =
-        EditedMediaItem.Builder(mediaItem)
-          .setDurationUs(safeDurMs * 1000L)
+      val item =
+        EditedMediaItem.Builder(silenceMediaItem)
+          .setDurationUs(maxChunkMs * 1000L)
           .setRemoveVideo(true)
-          .setEffects(Effects(processors, emptyList()))
+          .setEffects(Effects(listOf(GainAudioProcessor(0f)), emptyList()))
           .build()
-
-      seqBuilder.addItem(editedAudio)
-      cursorUs += (trimEndMs - trimStartMs) * 1000L
-      addedAny = true
+      seqBuilder.addItem(item)
+      remainingMs -= chunkMs
     }
+  }
 
-    return if (addedAny) seqBuilder else null
+  private const val PREVIEW_SILENCE_CHUNK_MS = 5_000L
+  private const val PREVIEW_SILENCE_SAMPLE_RATE = 22_050
+
+  private fun ensurePreviewSilenceWav(context: Context): File? {
+    return runCatching {
+      val file = File(context.cacheDir, "locus_preview_silence_5s.wav")
+      val sampleCount = PREVIEW_SILENCE_SAMPLE_RATE * (PREVIEW_SILENCE_CHUNK_MS / 1000L).toInt()
+      val dataBytes = sampleCount * 2 // 16-bit mono PCM
+      val expectedTotalBytes = 44L + dataBytes
+      if (file.exists() && file.length() == expectedTotalBytes) {
+        return@runCatching file
+      }
+      val tmp = File(context.cacheDir, "locus_preview_silence_5s.wav.tmp")
+      val header =
+        ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+          put("RIFF".toByteArray(Charsets.US_ASCII))
+          putInt(36 + dataBytes)
+          put("WAVE".toByteArray(Charsets.US_ASCII))
+          put("fmt ".toByteArray(Charsets.US_ASCII))
+          putInt(16) // PCM chunk size
+          putShort(1) // PCM format
+          putShort(1) // Mono
+          putInt(PREVIEW_SILENCE_SAMPLE_RATE)
+          putInt(PREVIEW_SILENCE_SAMPLE_RATE * 2) // byte rate
+          putShort(2) // block align
+          putShort(16) // bits per sample
+          put("data".toByteArray(Charsets.US_ASCII))
+          putInt(dataBytes)
+        }.array()
+      FileOutputStream(tmp).use { fos ->
+        fos.write(header)
+        val zeroBuf = ByteArray(8192)
+        var left = dataBytes
+        while (left > 0) {
+          val toWrite = min(left, zeroBuf.size)
+          fos.write(zeroBuf, 0, toWrite)
+          left -= toWrite
+        }
+      }
+      if (!tmp.renameTo(file)) {
+        tmp.copyTo(file, overwrite = true)
+        tmp.delete()
+      }
+      file
+    }.getOrNull()
   }
 
   suspend fun exportEditedVideo(
@@ -434,7 +631,7 @@ object VideoEditorEngine {
         }
         outputFile.parentFile?.mkdirs()
 
-        val composition = buildComposition(doc, includeOverlays = true)
+        val composition = buildComposition(doc, includeOverlays = true, forPreview = false, context = context)
         suspendCancellableCoroutine { continuation ->
           var progressJob: Job? = null
           val progressHolder = ProgressHolder()
@@ -589,7 +786,6 @@ private class TimedCaptionsBitmapOverlay(
 
     val bmp = Bitmap.createBitmap(videoWidth, videoHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
-    val baseSize = min(videoWidth, videoHeight) * 0.06f
     val textPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -601,16 +797,32 @@ private class TimedCaptionsBitmapOverlay(
       if (caption.text.isBlank()) continue
       val cx = caption.center.x * videoWidth
       val cy = caption.center.y * videoHeight
-      val textSize = (baseSize * caption.fontScale).coerceIn(14f, baseSize * 3f)
+      val textSize =
+        VideoCaptionLayoutSpec.resolveTextSizePx(
+          stageWidthPx = videoWidth.toFloat(),
+          stageHeightPx = videoHeight.toFloat(),
+          fontScale = caption.fontScale,
+        )
       textPaint.textSize = textSize
       textPaint.color = caption.colorArgb
 
-      val lines = caption.text.split("\n")
-      val lineHeight = textSize * 1.24f
+      val maxTextW =
+        VideoCaptionLayoutSpec.resolveMaxTextWidthPx(
+          stageWidthPx = videoWidth.toFloat(),
+          textSizePx = textSize,
+        )
+      val lines =
+        VideoCaptionLayoutSpec.wrapLines(
+          text = caption.text,
+          maxTextWidthPx = maxTextW,
+          measureWidth = { line -> textPaint.measureText(line) },
+        )
+      val lineHeight = textSize * VideoCaptionLayoutSpec.LINE_HEIGHT_MULTIPLIER
       val maxLineWidth = lines.maxOfOrNull { textPaint.measureText(it) } ?: 0f
       val totalHeight = lineHeight * lines.size
-      val padX = textSize * 0.55f
-      val padY = textSize * 0.35f
+      val padX = textSize * VideoCaptionLayoutSpec.PAD_X_RATIO
+      val padY = textSize * VideoCaptionLayoutSpec.PAD_Y_RATIO
+      val cornerRadius = textSize * VideoCaptionLayoutSpec.CORNER_RADIUS_RATIO
       val boxRect =
         RectF(
           -maxLineWidth / 2f - padX,
@@ -625,7 +837,7 @@ private class TimedCaptionsBitmapOverlay(
       if (caption.hasBackground) {
         val isDark = ColorUtils.calculateLuminance(caption.colorArgb) < 0.45
         bgPaint.color = if (isDark) 0xE6FFFFFF.toInt() else 0xCC111318.toInt()
-        canvas.drawRoundRect(boxRect, textSize * 0.4f, textSize * 0.4f, bgPaint)
+        canvas.drawRoundRect(boxRect, cornerRadius, cornerRadius, bgPaint)
       }
 
       val fm = textPaint.fontMetrics

@@ -7,6 +7,7 @@ import java.util.Locale
 
 enum class StorageSliceCategory {
   SYSTEM,
+  APPS,
   VIDEO,
   IMAGE,
   AUDIO,
@@ -82,6 +83,8 @@ data class StorageAnalysisReport(
   val largeFiles: List<StorageItem>,
   val duplicateGroups: List<DuplicateFileGroup>,
   val fileTypeSummaries: Map<AnalysisFileType, FileTypeSummary>,
+  val installedAppCount: Int = 0,
+  val installedAppsTotalBytes: Long = 0L,
 ) {
   val totalReclaimableDuplicateBytes: Long
     get() = duplicateGroups.sumOf { it.wastedBytes }
@@ -98,6 +101,8 @@ data class StorageAnalysisReport(
         largeFiles = emptyList(),
         duplicateGroups = emptyList(),
         fileTypeSummaries = emptyMap(),
+        installedAppCount = 0,
+        installedAppsTotalBytes = 0L,
       )
   }
 }
@@ -111,6 +116,7 @@ object StorageAnalyzer {
     totalBytes: Long,
     availableBytes: Long,
     files: List<StorageItem>,
+    installedApps: List<InstalledAppInfo> = emptyList(),
     computeSha256: (StorageItem) -> String? = ::defaultSha256,
   ): StorageAnalysisReport {
     val nonDirFiles = files.filter { !it.isDirectory }
@@ -148,12 +154,23 @@ object StorageAnalyzer {
       filesByType[analysisType]?.add(item)
     }
 
+    // Count apps residing on user data storage (/data or non-system apps) separately from OS System
+    val userDataApps =
+      installedApps.filter { app ->
+        !app.isSystemApp || (app.sourceApkPath?.startsWith("/data/") == true)
+      }
+    val appsBytes = userDataApps.sumOf { (it.apkSizeBytes ?: 0L).coerceAtLeast(0L) }
+    val appsCount = userDataApps.size
+    bytesBySlice[StorageSliceCategory.APPS] = appsBytes
+    countsBySlice[StorageSliceCategory.APPS] = appsCount
+
     val safeAvail = availableBytes.coerceAtLeast(0L)
+    val accountedUsed = scannedTotal + appsBytes
     val effectiveTotal =
-      if (totalBytes > 0L) maxOf(totalBytes, scannedTotal + safeAvail)
-      else scannedTotal + safeAvail
-    val usedBytes = (effectiveTotal - safeAvail).coerceAtLeast(scannedTotal)
-    val systemBytes = (usedBytes - scannedTotal).coerceAtLeast(0L)
+      if (totalBytes > 0L) maxOf(totalBytes, accountedUsed + safeAvail)
+      else accountedUsed + safeAvail
+    val usedBytes = (effectiveTotal - safeAvail).coerceAtLeast(accountedUsed)
+    val systemBytes = (usedBytes - accountedUsed).coerceAtLeast(0L)
 
     bytesBySlice[StorageSliceCategory.SYSTEM] = systemBytes
     bytesBySlice[StorageSliceCategory.FREE] = safeAvail
@@ -161,6 +178,7 @@ object StorageAnalyzer {
     val orderedSliceCats =
       listOf(
         StorageSliceCategory.SYSTEM,
+        StorageSliceCategory.APPS,
         StorageSliceCategory.VIDEO,
         StorageSliceCategory.IMAGE,
         StorageSliceCategory.AUDIO,
@@ -214,6 +232,8 @@ object StorageAnalyzer {
       largeFiles = largeFiles,
       duplicateGroups = duplicateGroups,
       fileTypeSummaries = fileTypeSummaries,
+      installedAppCount = appsCount,
+      installedAppsTotalBytes = appsBytes,
     )
   }
 

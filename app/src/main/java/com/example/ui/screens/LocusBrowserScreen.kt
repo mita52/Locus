@@ -440,7 +440,10 @@ fun LocusBrowserScreen(
     }
 
     if (currentKey == "about") {
-      AboutAppScreen(onBack = onCloseAboutApp)
+      AboutAppScreen(
+        backHandlerEnabled = isCurrentScreen,
+        onBack = onCloseAboutApp,
+      )
       return@AnimatedContent
     }
 
@@ -453,6 +456,7 @@ fun LocusBrowserScreen(
             ImageViewerScreen(
               items = slotViewer.items,
               initialIndex = slotViewer.initialIndex,
+              isActive = isCurrentScreen,
               onBack = onCloseViewer,
               onOpenExternal = onOpenWithExternal,
               onViewDetails = onFileDetailsClick,
@@ -465,6 +469,7 @@ fun LocusBrowserScreen(
           is ActiveViewerState.ImageEditor -> {
             ImageEditorScreen(
               item = slotViewer.primaryItem,
+              backHandlerEnabled = isCurrentScreen,
               onClose = onCloseImageEditor,
               onSaveAsCopy = onSaveEditedImageAsCopy,
               onSaveOverwrite = onSaveEditedImageOverwrite,
@@ -486,6 +491,7 @@ fun LocusBrowserScreen(
           is ActiveViewerState.VideoEditor -> {
             VideoEditorScreen(
               item = slotViewer.primaryItem,
+              backHandlerEnabled = isCurrentScreen,
               onClose = onCloseVideoEditor,
               onSaveAsCopy = onSaveEditedVideoAsCopy,
               onSaveOverwrite = onSaveEditedVideoOverwrite,
@@ -504,6 +510,7 @@ fun LocusBrowserScreen(
           is ActiveViewerState.TextViewer -> {
             TextViewerScreen(
               state = slotViewer,
+              isActive = isCurrentScreen,
               onBack = onCloseViewer,
               onOpenExternal = onOpenWithExternal,
               onViewDetails = onFileDetailsClick,
@@ -599,6 +606,7 @@ fun LocusBrowserScreen(
         onViewDetails = onFileDetailsClick,
         onShareItem = onShareItem,
         onTogglePinCollection = onTogglePinCollection,
+        backHandlerEnabled = isCurrentScreen,
       )
       return@AnimatedContent
     }
@@ -887,6 +895,7 @@ fun LocusBrowserScreen(
                     else -> Unit
                   }
                 },
+                isActive = isCurrentScreen && uiState.selectedTab == MainTab.FILE_MANAGEMENT && !drawerState.isOpen,
               )
             }
             MainTab.CONVERT -> {
@@ -942,20 +951,10 @@ fun LocusBrowserScreen(
   if (!uiState.isBootstrappingSettings &&
     !uiState.showOnboarding &&
     !uiState.isSettingsOpen &&
-    !uiState.isStorageAnalysisOpen &&
     !uiState.isActivityOpen &&
     !uiState.isAboutAppOpen &&
     activeViewer == null
   ) {
-    val details = uiState.selectedFileDetails
-    if (details != null) {
-      FileDetailsBottomSheet(
-        details = details,
-        onDismiss = onDismissDetails,
-        onMoveClick = { onStartMove(details.item) },
-      )
-    }
-
     val moveState = uiState.movePickerState
     if (moveState != null) {
       MoveDestinationSheet(
@@ -969,6 +968,24 @@ fun LocusBrowserScreen(
         onBackFromConfirm = onBackFromMoveConfirm,
         onExecuteMove = onExecuteMove,
         onDismissConflict = onDismissConflictDialog,
+      )
+    }
+  }
+
+  if (!uiState.isBootstrappingSettings &&
+    !uiState.showOnboarding &&
+    !uiState.isSettingsOpen &&
+    !uiState.isStorageAnalysisOpen &&
+    !uiState.isActivityOpen &&
+    !uiState.isAboutAppOpen &&
+    activeViewer == null
+  ) {
+    val details = uiState.selectedFileDetails
+    if (details != null) {
+      FileDetailsBottomSheet(
+        details = details,
+        onDismiss = onDismissDetails,
+        onMoveClick = { onStartMove(details.item) },
       )
     }
 

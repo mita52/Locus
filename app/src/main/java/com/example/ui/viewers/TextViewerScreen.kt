@@ -1,5 +1,6 @@
 package com.example.ui.viewers
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -33,8 +35,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,7 @@ import com.example.ui.theme.LocusMonoFamily
 @Composable
 fun TextViewerScreen(
   state: ActiveViewerState.TextViewer,
+  isActive: Boolean = true,
   onBack: () -> Unit,
   onOpenExternal: (StorageItem) -> Unit,
   onViewDetails: (StorageItem) -> Unit,
@@ -76,8 +81,45 @@ fun TextViewerScreen(
     mutableStateOf(ext in setOf("json", "xml", "csv"))
   }
   var isEditing by remember(state.primaryItem.path) { mutableStateOf(false) }
-  var draftText by remember(state.primaryItem.path, state.content) { mutableStateOf(state.content) }
+  var draftText by remember(state.primaryItem.path) { mutableStateOf(state.content) }
   var charsetMenuExpanded by remember { mutableStateOf(false) }
+  var showDiscardDialog by remember(state.primaryItem.path) { mutableStateOf(false) }
+  var saveRequested by remember(state.primaryItem.path) { mutableStateOf(false) }
+  var wasSaving by remember(state.primaryItem.path) { mutableStateOf(false) }
+
+  LaunchedEffect(state.content, isEditing) {
+    if (!isEditing) {
+      draftText = state.content
+    }
+  }
+
+  LaunchedEffect(state.isSaving, state.content, saveRequested) {
+    if (!saveRequested) return@LaunchedEffect
+    if (state.isSaving) {
+      wasSaving = true
+    } else {
+      if (state.content == draftText) {
+        isEditing = false
+        saveRequested = false
+        wasSaving = false
+      } else if (wasSaving) {
+        saveRequested = false
+        wasSaving = false
+      }
+    }
+  }
+
+  val requestExitEdit = {
+    if (draftText == state.content) {
+      isEditing = false
+    } else {
+      showDiscardDialog = true
+    }
+  }
+
+  BackHandler(enabled = isActive && isEditing) {
+    requestExitEdit()
+  }
 
   val textStyle =
     if (useMonospace) {
@@ -94,7 +136,14 @@ fun TextViewerScreen(
         append(" • ")
         append(state.detectedCharsetName)
       },
-    onBack = onBack,
+    backHandlerEnabled = isActive && !isEditing,
+    onBack = {
+      if (isEditing) {
+        requestExitEdit()
+      } else {
+        onBack()
+      }
+    },
     onOpenExternal = { onOpenExternal(state.primaryItem) },
     onViewDetails = { onViewDetails(state.primaryItem) },
     onShare = { onShare(state.primaryItem) },
@@ -115,10 +164,8 @@ fun TextViewerScreen(
         if (!state.isTruncated) {
           if (isEditing) {
             IconButton(
-              onClick = {
-                draftText = state.content
-                isEditing = false
-              },
+              onClick = requestExitEdit,
+              enabled = !state.isSaving,
               modifier = Modifier.minimumInteractiveComponentSize().testTag("text_discard_button"),
             ) {
               Icon(
@@ -128,8 +175,8 @@ fun TextViewerScreen(
             }
             IconButton(
               onClick = {
+                saveRequested = true
                 onSaveContent(draftText)
-                isEditing = false
               },
               enabled = !state.isSaving,
               modifier = Modifier.minimumInteractiveComponentSize().testTag("text_save_button"),
@@ -313,5 +360,36 @@ fun TextViewerScreen(
         }
       }
     }
+  }
+
+  if (showDiscardDialog) {
+    AlertDialog(
+      onDismissRequest = { showDiscardDialog = false },
+      title = { Text(stringResource(R.string.editor_discard_title)) },
+      text = { Text(stringResource(R.string.editor_discard_message)) },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDiscardDialog = false
+            draftText = state.content
+            isEditing = false
+          },
+          modifier = Modifier.testTag("text_discard_confirm_button"),
+        ) {
+          Text(
+            text = stringResource(R.string.editor_discard_confirm),
+            color = colors.error,
+          )
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showDiscardDialog = false },
+          modifier = Modifier.testTag("text_discard_cancel_button"),
+        ) {
+          Text(stringResource(R.string.action_cancel))
+        }
+      },
+    )
   }
 }

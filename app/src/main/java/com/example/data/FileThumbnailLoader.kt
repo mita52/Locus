@@ -104,6 +104,24 @@ object FileThumbnailLoader {
     return negativeCache.get(cacheKey(item, targetPx)) == true
   }
 
+  fun invalidate(path: String) {
+    val prefix = "$path|"
+    runCatching {
+      bitmapCache.snapshot().keys.forEach { key ->
+        if (key.startsWith(prefix)) {
+          bitmapCache.remove(key)
+        }
+      }
+    }
+    runCatching {
+      negativeCache.snapshot().keys.forEach { key ->
+        if (key.startsWith(prefix)) {
+          negativeCache.remove(key)
+        }
+      }
+    }
+  }
+
   suspend fun loadThumbnail(
     context: Context,
     item: StorageItem,
@@ -224,7 +242,7 @@ object FileThumbnailLoader {
               ImageDecoder.createSource(context.contentResolver, Uri.parse(item.path))
             } else {
               val file = File(item.path)
-              if (!file.exists() || !file.canRead()) return null
+              if (!file.exists() || !file.canRead() || file.length() <= 0L) return null
               ImageDecoder.createSource(file)
             }
           ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -259,7 +277,7 @@ object FileThumbnailLoader {
       }
     } else {
       val file = File(item.path)
-      if (!file.exists() || !file.canRead()) return null
+      if (!file.exists() || !file.canRead() || file.length() <= 0L) return null
       val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
       if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
@@ -278,18 +296,75 @@ object FileThumbnailLoader {
         ExifInterface(path)
           .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
       }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    val degrees =
+    return applyExifTransformation(bitmap, orientation)
+  }
+
+  internal fun applyExifTransformation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return bitmap
+    val swapDimensions =
       when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-        else -> 0f
+        ExifInterface.ORIENTATION_ROTATE_90,
+        ExifInterface.ORIENTATION_ROTATE_270,
+        ExifInterface.ORIENTATION_TRANSPOSE,
+        ExifInterface.ORIENTATION_TRANSVERSE -> true
+        ExifInterface.ORIENTATION_ROTATE_180,
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL,
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> false
+        else -> return bitmap
       }
-    if (degrees == 0f) return bitmap
-    val matrix = Matrix().apply { postRotate(degrees) }
-    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-    if (rotated != bitmap) bitmap.recycle()
-    return rotated
+    val dstW = if (swapDimensions) h else w
+    val dstH = if (swapDimensions) w else h
+    val srcPixels = IntArray(w * h)
+    bitmap.getPixels(srcPixels, 0, w, 0, 0, w, h)
+    val dstPixels = IntArray(dstW * dstH)
+    for (sy in 0 until h) {
+      for (sx in 0 until w) {
+        val dx: Int
+        val dy: Int
+        when (orientation) {
+          ExifInterface.ORIENTATION_ROTATE_90 -> {
+            dx = h - 1 - sy
+            dy = sx
+          }
+          ExifInterface.ORIENTATION_ROTATE_180 -> {
+            dx = w - 1 - sx
+            dy = h - 1 - sy
+          }
+          ExifInterface.ORIENTATION_ROTATE_270 -> {
+            dx = sy
+            dy = w - 1 - sx
+          }
+          ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> {
+            dx = w - 1 - sx
+            dy = sy
+          }
+          ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            dx = sx
+            dy = h - 1 - sy
+          }
+          ExifInterface.ORIENTATION_TRANSPOSE -> {
+            dx = sy
+            dy = sx
+          }
+          ExifInterface.ORIENTATION_TRANSVERSE -> {
+            dx = h - 1 - sy
+            dy = w - 1 - sx
+          }
+          else -> {
+            dx = sx
+            dy = sy
+          }
+        }
+        dstPixels[dy * dstW + dx] = srcPixels[sy * w + sx]
+      }
+    }
+    val config = bitmap.config ?: Bitmap.Config.ARGB_8888
+    val out = Bitmap.createBitmap(dstW, dstH, config)
+    out.setPixels(dstPixels, 0, dstW, 0, 0, dstW, dstH)
+    if (out != bitmap) bitmap.recycle()
+    return out
   }
 
   private fun decodeVideoThumbnail(context: Context, item: StorageItem, targetPx: Int): Bitmap? {

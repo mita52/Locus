@@ -47,7 +47,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.VideoFile
@@ -144,11 +144,12 @@ fun FileManagementScreen(
   onOpenCollections: () -> Unit = {},
   onAddToCollection: (StorageItem) -> Unit = {},
   onEditItem: (StorageItem) -> Unit = {},
+  isActive: Boolean = true,
 ) {
   val selectedCategory = uiState.selectedCategory
 
   BackHandler(
-    enabled = selectedCategory != null && !uiState.isSelectionMode && !uiState.isTrashSelectionMode,
+    enabled = isActive && selectedCategory != null && !uiState.isSelectionMode && !uiState.isTrashSelectionMode,
   ) {
     if (selectedCategory != null && selectedCategory.isFolderGrouped && uiState.selectedCategoryFolderPath != null) {
       onCloseCategoryFolder()
@@ -656,7 +657,7 @@ private fun CategoryFilesScreen(
                     R.string.category_empty_subtitle
                   },
                 ),
-              icon = Icons.Outlined.InsertDriveFile,
+              icon = Icons.AutoMirrored.Outlined.InsertDriveFile,
             )
           }
           "folder_grid" -> {
@@ -1368,6 +1369,6 @@ private fun categoryMeta(category: ManagementCategory): Pair<Int, ImageVector> {
     ManagementCategory.ARCHIVES -> R.string.category_archives to Icons.Outlined.FolderZip
     ManagementCategory.RECENT -> R.string.category_recent to Icons.Outlined.Schedule
     ManagementCategory.TRASH -> R.string.category_trash to Icons.Outlined.DeleteOutline
-    ManagementCategory.OTHER -> R.string.category_other to Icons.Outlined.InsertDriveFile
+    ManagementCategory.OTHER -> R.string.category_other to Icons.AutoMirrored.Outlined.InsertDriveFile
   }
 }

@@ -119,10 +119,11 @@ fun CollectionsScreen(
   onViewDetails: (StorageItem) -> Unit,
   onShareItem: (StorageItem) -> Unit,
   onTogglePinCollection: (FileCollectionSummary) -> Unit = {},
+  backHandlerEnabled: Boolean = true,
 ) {
   val activeCollection = uiState.activeCollection
 
-  BackHandler(enabled = true) {
+  BackHandler(enabled = backHandlerEnabled) {
     when {
       uiState.isCollectionSelectionMode -> onClearEntrySelection()
       activeCollection != null -> onCloseCollectionDetail()

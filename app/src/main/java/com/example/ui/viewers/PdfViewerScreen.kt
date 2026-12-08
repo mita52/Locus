@@ -86,18 +86,22 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-private class PdfDocumentSession(
+internal class PdfDocumentSession(
   val descriptor: ParcelFileDescriptor,
   val renderer: PdfRenderer,
 ) {
   val pageCount: Int = renderer.pageCount
   val mutex = Mutex()
+  @Volatile
+  var isClosed: Boolean = false
+    private set
   val aspectRatioCache = ConcurrentHashMap<Int, Float>()
   val pageBitmapCache =
     object : LruCache<Int, ImageBitmap>(24 * 1024 * 1024) {
@@ -107,16 +111,25 @@ private class PdfDocumentSession(
     }
 
   suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Pair<ImageBitmap?, Float> {
+    if (isClosed) {
+      return null to (aspectRatioCache[pageIndex] ?: 0.707f)
+    }
     pageBitmapCache.get(pageIndex)?.let { cached ->
       val ratio = aspectRatioCache[pageIndex] ?: (cached.width.toFloat() / cached.height.coerceAtLeast(1))
       return cached to ratio
     }
     return withContext(Dispatchers.IO) {
+      if (isClosed) {
+        return@withContext null to (aspectRatioCache[pageIndex] ?: 0.707f)
+      }
       pageBitmapCache.get(pageIndex)?.let { cached ->
         val ratio = aspectRatioCache[pageIndex] ?: (cached.width.toFloat() / cached.height.coerceAtLeast(1))
         return@withContext cached to ratio
       }
       mutex.withLock {
+        if (isClosed) {
+          return@withLock null to (aspectRatioCache[pageIndex] ?: 0.707f)
+        }
         pageBitmapCache.get(pageIndex)?.let { cached ->
           val ratio = aspectRatioCache[pageIndex] ?: (cached.width.toFloat() / cached.height.coerceAtLeast(1))
           return@withLock cached to ratio
@@ -145,9 +158,24 @@ private class PdfDocumentSession(
   }
 
   fun close() {
+    if (isClosed) return
+    isClosed = true
     pageBitmapCache.evictAll()
-    runCatching { renderer.close() }
-    runCatching { descriptor.close() }
+    if (mutex.tryLock()) {
+      try {
+        runCatching { renderer.close() }
+        runCatching { descriptor.close() }
+      } finally {
+        mutex.unlock()
+      }
+    } else {
+      CoroutineScope(Dispatchers.IO).launch {
+        mutex.withLock {
+          runCatching { renderer.close() }
+          runCatching { descriptor.close() }
+        }
+      }
+    }
   }
 }
 

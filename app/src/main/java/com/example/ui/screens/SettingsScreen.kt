@@ -34,7 +34,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,7 +102,10 @@ fun SettingsScreen(
     label = "settings_about_transition",
   ) { isAboutVisible ->
     if (isAboutVisible) {
-      AboutAppScreen(onBack = { showAboutApp = false })
+      AboutAppScreen(
+        backHandlerEnabled = backHandlerEnabled && isAboutVisible,
+        onBack = { showAboutApp = false },
+      )
       return@AnimatedContent
     }
 
@@ -686,7 +689,7 @@ private fun ViewModeSegmentedSelector(
       Triple(
         FileViewMode.LIST,
         stringResource(R.string.settings_view_list),
-        Icons.Outlined.ViewList,
+        Icons.AutoMirrored.Outlined.ViewList,
       ),
       Triple(
         FileViewMode.GRID,
