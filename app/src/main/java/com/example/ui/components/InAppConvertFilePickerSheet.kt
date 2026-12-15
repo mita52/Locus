@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
@@ -129,11 +128,11 @@ fun InAppConvertFilePickerSheet(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
-  val localStorageRoots = remember(storageRoots) { storageRoots.filterNot { it.isCloud } }
+  val localStorageRoots = storageRoots
   val resolvedInitialRoot =
     remember(localStorageRoots, initialRoot) {
       initialRoot?.takeIf { candidate ->
-        !candidate.isCloud && localStorageRoots.any { it.path == candidate.path }
+        localStorageRoots.any { it.path == candidate.path }
       } ?: localStorageRoots.firstOrNull()
     }
 
@@ -260,14 +259,12 @@ fun InAppConvertFilePickerSheet(
         ConvertPickerBrowseMode.FOLDERS -> {
           val folders =
             folderItems.filter { item ->
-              !item.isCloud &&
-                item.isDirectory &&
+              item.isDirectory &&
                 (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
             }
           val files =
             folderItems.filter { item ->
-              !item.isCloud &&
-                !item.isDirectory &&
+              !item.isDirectory &&
                 activeFilter.matches(item) &&
                 (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
             }
@@ -291,8 +288,7 @@ fun InAppConvertFilePickerSheet(
           sourceList
             .distinctBy { it.path }
             .filter { item ->
-              !item.isCloud &&
-                !item.isDirectory &&
+              !item.isDirectory &&
                 activeFilter.matches(item) &&
                 (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
             }
@@ -460,7 +456,6 @@ fun InAppConvertFilePickerSheet(
                 StorageKind.SAF_TREE ->
                   if (root.displayName.contains("USB", ignoreCase = true)) Icons.Rounded.Usb
                   else Icons.Rounded.SdStorage
-                StorageKind.GOOGLE_DRIVE -> Icons.Rounded.Cloud
               }
             FilterChip(
               selected = selectedRoot?.path == root.path,
@@ -856,14 +851,6 @@ private fun PickerFileRow(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f, fill = false),
         )
-        if (item.isCloud) {
-          Icon(
-            imageVector = Icons.Rounded.Cloud,
-            contentDescription = stringResource(R.string.storage_kind_cloud),
-            tint = colors.primary,
-            modifier = Modifier.size(14.dp),
-          )
-        }
         if (alreadySelected) {
           Surface(
             color = colors.primaryContainer,
@@ -942,8 +929,6 @@ private fun rootToBreadcrumb(root: StorageRoot): BreadcrumbNode =
     isSaf = root.isSaf,
     safTreeUri = root.treeUriString,
     safDocumentId = root.rootDocumentId,
-    isCloud = root.isCloud,
-    cloudFileId = if (root.isCloud) "root" else null,
   )
 
 private fun folderToBreadcrumb(folder: StorageItem): BreadcrumbNode =
@@ -953,6 +938,4 @@ private fun folderToBreadcrumb(folder: StorageItem): BreadcrumbNode =
     isSaf = folder.isSaf,
     safTreeUri = folder.safTreeUri,
     safDocumentId = folder.safDocumentId,
-    isCloud = folder.isCloud,
-    cloudFileId = folder.cloudFileId,
   )

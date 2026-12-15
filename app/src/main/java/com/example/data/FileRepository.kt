@@ -151,13 +151,6 @@ interface FileRepository {
     onProgress: (ConversionProgress) -> Unit = {},
   ): Result<ConversionBatchResult> = Result.failure(UnsupportedOperationException("Not implemented"))
 
-  suspend fun stageCloudItems(items: List<StorageItem>): Result<List<StorageItem>> =
-    Result.success(items)
-
-  suspend fun refreshCloudDriveAccount(): Result<CloudDriveAccount?> = Result.success(null)
-
-  suspend fun disconnectCloudDriveAccount(): Result<Unit> = Result.success(Unit)
-
   suspend fun searchInDirectory(directoryPath: String, query: String): Result<List<StorageItem>> =
     runCatching {
       val trimmed = query.trim()
@@ -242,24 +235,10 @@ interface FileRepository {
 
 class AllFilesRepository(
   private val context: Context,
-  private val cloudDriveClient: CloudDriveClient? = null,
 ) : FileRepository {
 
   private val safHelper = SafStorageHelper(context)
   private val trashHelper = TrashStorageHelper(context, safHelper)
-
-  init {
-    if (cloudDriveClient != null) {
-      FileThumbnailLoader.cloudThumbnailFetcher = { item ->
-        val url = item.cloudThumbnailUrl
-        if (!url.isNullOrBlank()) {
-          cloudDriveClient.fetchThumbnailBytes(url)
-        } else {
-          null
-        }
-      }
-    }
-  }
 
   override fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -333,12 +312,6 @@ class AllFilesRepository(
 
       // Append persisted SAF external trees (SD cards / USB OTG)
       roots.addAll(safHelper.listPersistedSafRoots())
-
-      // Append connected Google Drive cloud location
-      val cloudAccount = cloudDriveClient?.currentAccount()
-      if (cloudAccount != null && cloudAccount.isConnected) {
-        roots.add(GoogleDrivePathUtils.buildStorageRoot(cloudAccount))
-      }
       roots
     }
 
@@ -399,39 +372,6 @@ class AllFilesRepository(
     withContext(Dispatchers.IO) {
       runCatching {
         when {
-          item.isCloud -> {
-            val fresh =
-              item.cloudFileId?.let { id ->
-                cloudDriveClient?.getFileMetadata(id)?.getOrNull()
-              } ?: item
-            val stagedPath = item.localCachePath?.takeIf { File(it).exists() }
-            val extra =
-              if (fresh.isDirectory) {
-                val children = runCatching { queryDirectoryInternal(fresh.path) }.getOrNull()
-                FileExtraMetadata(
-                  childFolderCount = children?.count { it.isDirectory },
-                  childFileCount = children?.count { !it.isDirectory },
-                  isReadable = true,
-                  isWritable = true,
-                )
-              } else if (stagedPath != null) {
-                FileMetadataExtractor.extractForLocal(context, fresh, File(stagedPath))
-              } else {
-                FileExtraMetadata(isReadable = true, isWritable = true)
-              }
-            val locationLabel =
-              FileFormatUtils.formatLocationHint(
-                parentPath = fresh.parentPath,
-                roots = listOfNotNull(cloudDriveClient?.currentAccount()?.let { GoogleDrivePathUtils.buildStorageRoot(it) }),
-              ) ?: "Google ドライブ"
-            FileDetailsInfo(
-              item = fresh.copy(localCachePath = stagedPath),
-              locationPath = locationLabel,
-              createdMillis = fresh.lastModifiedMillis,
-              lastModifiedMillis = fresh.lastModifiedMillis,
-              extraMetadata = extra,
-            )
-          }
           item.isSaf -> {
             val createdMillis = safHelper.queryExifCreatedMillis(item.path, item.mimeType)
             val extra = FileMetadataExtractor.extractForSaf(context, item, safHelper)
@@ -444,7 +384,7 @@ class AllFilesRepository(
             )
           }
           else -> {
-            val file = File(item.effectiveLocalPath)
+            val file = File(item.path)
             val locationPath = file.parent ?: item.parentPath
             val createdMillis = queryCreatedTimestampIfAvailable(file, item.mimeType)
             val extra = FileMetadataExtractor.extractForLocal(context, item, file)
@@ -503,19 +443,6 @@ class AllFilesRepository(
           }
         } else {
           finalName = item.displayName
-        }
-
-        // Cloud transfer paths (Drive <-> Drive, Local/SAF -> Drive, Drive -> Local/SAF)
-        if (item.isCloud || targetNode.isCloud) {
-          return@withContext transferWithCloud(
-            item = item,
-            targetNode = targetNode,
-            conflictItem = conflictItem,
-            finalName = finalName,
-            isOverwrite = isOverwrite,
-            mode = mode,
-            onProgress = onProgress,
-          )
         }
 
         // Fast path: same-tree SAF move
@@ -623,15 +550,6 @@ class AllFilesRepository(
           return@withContext RenameResult.Failure("同じフォルダ内に「$trimmed」がすでに存在します")
         }
 
-        if (item.isCloud) {
-          val client = cloudDriveClient
-            ?: return@withContext RenameResult.Failure("Google ドライブが接続されていません")
-          val fileId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path)
-            ?: return@withContext RenameResult.Failure("ファイルIDを取得できませんでした")
-          val renamed = client.renameFile(fileId, trimmed).getOrThrow()
-          return@withContext RenameResult.Success(renamed)
-        }
-
         if (item.isSaf) {
           val updated = safHelper.renameDocument(item, trimmed)
           val verify = queryDirectoryInternal(item.parentPath).firstOrNull { it.displayName == trimmed }
@@ -675,16 +593,6 @@ class AllFilesRepository(
           return@withContext CreateEntryResult.Failure("同じフォルダ内に「$trimmed」がすでに存在します")
         }
 
-        if (parentNode.isCloud) {
-          val client = cloudDriveClient
-            ?: return@withContext CreateEntryResult.Failure("Google ドライブが接続されていません")
-          val parentFolderId =
-            parentNode.cloudFileId
-              ?: GoogleDrivePathUtils.extractFileId(parentNode.path)
-              ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-          return@withContext client.createEntry(parentFolderId, trimmed, isDirectory)
-        }
-
         if (parentNode.isSaf) {
           val treeUri = parentNode.safTreeUri
             ?: return@withContext CreateEntryResult.Failure("外部ストレージ情報が不足しています")
@@ -720,19 +628,10 @@ class AllFilesRepository(
   ): Result<Pair<ByteArray, Boolean>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        if (item.isCloud) {
-          val stagedPath = item.localCachePath?.takeIf { File(it).exists() }
-          if (stagedPath != null) {
-            readLocalFileBytes(File(stagedPath), maxBytes)
-          } else {
-            val client = cloudDriveClient
-              ?: throw IOException("Google ドライブが接続されていません")
-            client.readBytes(item, maxBytes).getOrThrow()
-          }
-        } else if (item.isSaf) {
+        if (item.isSaf) {
           safHelper.readBytes(item.path, maxBytes)
         } else {
-          readLocalFileBytes(File(item.effectiveLocalPath), maxBytes)
+          readLocalFileBytes(File(item.path), maxBytes)
         }
       }
     }
@@ -740,22 +639,10 @@ class AllFilesRepository(
   override suspend fun writeFileBytes(item: StorageItem, bytes: ByteArray): Result<Unit> =
     withContext(Dispatchers.IO) {
       runCatching {
-        if (item.isCloud) {
-          if (item.cloudWorkspaceMimeType != null) {
-            throw IOException("Google ドキュメント等のクラウド専用形式は直接上書きできません")
-          }
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val fileId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path)
-            ?: throw IOException("ファイルIDを取得できませんでした")
-          client.updateFileContent(fileId, item.mimeType, bytes).getOrThrow()
-          item.localCachePath?.let { path ->
-            runCatching { File(path).writeBytes(bytes) }
-          }
-        } else if (item.isSaf) {
+        if (item.isSaf) {
           safHelper.writeBytes(item.path, bytes)
         } else {
-          val file = File(item.effectiveLocalPath)
+          val file = File(item.path)
           FileOutputStream(file, false).use { out ->
             out.write(bytes)
             out.flush()
@@ -773,23 +660,7 @@ class AllFilesRepository(
   ): Result<StorageItem> =
     withContext(Dispatchers.IO) {
       runCatching {
-        if (sourceItem.isCloud) {
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val parentId = GoogleDrivePathUtils.extractFileId(sourceItem.parentPath) ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-          val siblings = queryDirectoryInternal(sourceItem.parentPath)
-          val uniqueName =
-            FileFormatUtils.generateUniqueFileName(desiredName, siblings.map { it.displayName }.toSet())
-          val ext = FileFormatUtils.extractExtension(uniqueName, false)
-          val mime = SafStorageHelper.resolveMimeType(ext)
-          val tmp = File.createTempFile("locus_cloud_img_", ".${ext ?: "jpg"}", context.cacheDir)
-          try {
-            tmp.writeBytes(bytes)
-            client.uploadFile(parentId, uniqueName, mime, tmp).getOrThrow()
-          } finally {
-            runCatching { tmp.delete() }
-          }
-        } else if (sourceItem.isSaf) {
+        if (sourceItem.isSaf) {
           val siblings = queryDirectoryInternal(sourceItem.parentPath)
           val uniqueName =
             FileFormatUtils.generateUniqueFileName(
@@ -839,17 +710,7 @@ class AllFilesRepository(
         if (!sourceFile.exists() || sourceFile.length() <= 0L) {
           throw IOException("書き出し後の動画ファイルが見つかりません")
         }
-        if (sourceItem.isCloud) {
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val parentId = GoogleDrivePathUtils.extractFileId(sourceItem.parentPath) ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-          val siblings = queryDirectoryInternal(sourceItem.parentPath)
-          val uniqueName =
-            FileFormatUtils.generateUniqueFileName(desiredName, siblings.map { it.displayName }.toSet())
-          val ext = FileFormatUtils.extractExtension(uniqueName, false)
-          val mime = SafStorageHelper.resolveMimeType(ext)
-          client.uploadFile(parentId, uniqueName, mime, sourceFile).getOrThrow()
-        } else if (sourceItem.isSaf) {
+        if (sourceItem.isSaf) {
           val siblings = queryDirectoryInternal(sourceItem.parentPath)
           val uniqueName =
             FileFormatUtils.generateUniqueFileName(
@@ -901,16 +762,7 @@ class AllFilesRepository(
         if (!sourceFile.exists() || sourceFile.length() <= 0L) {
           throw IOException("書き出し後の動画ファイルが見つかりません")
         }
-        if (targetItem.isCloud) {
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val fileId = targetItem.cloudFileId ?: GoogleDrivePathUtils.extractFileId(targetItem.path)
-            ?: throw IOException("ファイルIDを取得できませんでした")
-          client.updateFileContent(fileId, targetItem.mimeType, sourceFile.readBytes()).getOrThrow()
-          targetItem.localCachePath?.let { path ->
-            runCatching { TrashStorageHelper.copyLocalFileWithProgress(sourceFile, File(path)) {} }
-          }
-        } else if (targetItem.isSaf) {
+        if (targetItem.isSaf) {
           val outStream =
             runCatching { safHelper.openOutputStream(targetItem.path, "wt") }.getOrNull()
               ?: safHelper.openOutputStream(targetItem.path, "w")
@@ -920,7 +772,7 @@ class AllFilesRepository(
             }
           }
         } else {
-          val destFile = File(targetItem.effectiveLocalPath)
+          val destFile = File(targetItem.path)
           val parentDir = destFile.parentFile ?: File(targetItem.parentPath)
           val tempTarget = File(parentDir, ".locus_edit_tmp_${System.currentTimeMillis()}_${destFile.name}")
           try {
@@ -953,49 +805,7 @@ class AllFilesRepository(
     }
 
   override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult =
-    withContext(Dispatchers.IO) {
-      val cloudItems = items.filter { it.isCloud }
-      val nonCloudItems = items.filterNot { it.isCloud }
-      var succeeded = 0
-      val failedReasons = mutableListOf<String>()
-      var firstError: Throwable? = null
-      if (nonCloudItems.isNotEmpty()) {
-        val localResult = trashHelper.moveToTrash(nonCloudItems)
-        succeeded += localResult.succeededCount
-        failedReasons.addAll(localResult.failedReasons)
-        if (firstError == null) firstError = localResult.firstError
-      }
-      if (cloudItems.isNotEmpty()) {
-        val client = cloudDriveClient
-        if (client == null) {
-          failedReasons.add("Google ドライブが接続されていません")
-        } else {
-          cloudItems.forEach { cloudItem ->
-            val fileId = cloudItem.cloudFileId ?: GoogleDrivePathUtils.extractFileId(cloudItem.path)
-            if (fileId == null) {
-              failedReasons.add("${cloudItem.displayName}: ファイルIDが不正です")
-            } else {
-              val res = client.trashFile(fileId)
-              if (res.isSuccess) {
-                succeeded++
-                cloudItem.localCachePath?.let { path -> runCatching { File(path).delete() } }
-              } else {
-                val err = res.exceptionOrNull()
-                if (firstError == null && err != null) firstError = err
-                failedReasons.add(
-                  "${cloudItem.displayName}: ${err?.localizedMessage ?: "削除に失敗しました"}",
-                )
-              }
-            }
-          }
-        }
-      }
-      BatchOperationResult(
-        succeededCount = succeeded,
-        failedReasons = failedReasons,
-        firstError = firstError,
-      )
-    }
+    withContext(Dispatchers.IO) { trashHelper.moveToTrash(items) }
 
   override suspend fun listTrashItems(): Result<List<TrashedEntry>> =
     withContext(Dispatchers.IO) { runCatching { trashHelper.listTrashItems() } }
@@ -1084,7 +894,7 @@ class AllFilesRepository(
   override suspend fun analyzeStorage(): Result<StorageAnalysisReport> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val localRoots = getStorageRoots().filter { !it.isSaf && !it.isCloud }
+        val localRoots = getStorageRoots().filter { !it.isSaf }
         val primaryTotals = InstalledAppsHelper.queryPrimaryVolumeStorageTotals(context)
         var usedPrimaryOverride = false
         val totalBytes =
@@ -1152,49 +962,14 @@ class AllFilesRepository(
           throw IllegalArgumentException(nameErr ?: "アーカイブ名を入力してください")
         }
 
-        val stagedInputs =
-          if (items.any { it.isCloud }) {
-            stageCloudItems(items).getOrThrow()
-          } else {
-            items
-          }
-
         val listChildrenFn: (StorageItem) -> List<StorageItem> = { dirItem ->
-          runBlocking {
-            val raw = queryDirectoryInternal(dirItem.path)
-            if (raw.any { it.isCloud && !it.isDirectory }) {
-              stageCloudItems(raw).getOrDefault(raw)
-            } else {
-              raw
-            }
-          }
+          runBlocking { queryDirectoryInternal(dirItem.path) }
         }
         val openStreamFn: (StorageItem) -> java.io.InputStream = { src ->
-          if (src.isSaf) safHelper.openInputStream(src.path) else FileInputStream(File(src.effectiveLocalPath))
+          if (src.isSaf) safHelper.openInputStream(src.path) else FileInputStream(File(src.path))
         }
 
-        if (targetParentNode.isCloud) {
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val parentFolderId =
-            targetParentNode.cloudFileId
-              ?: GoogleDrivePathUtils.extractFileId(targetParentNode.path)
-              ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-          val existingNames = queryDirectoryInternal(targetParentNode.path).map { it.displayName }.toSet()
-          val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
-          val tempZip = File.createTempFile("locus_compress_", ".zip", context.cacheDir)
-          try {
-            ZipArchiveHelper.createLocalZipArchive(
-              items = stagedInputs,
-              destFile = tempZip,
-              listChildren = listChildrenFn,
-              openInputStream = openStreamFn,
-            )
-            client.uploadFile(parentFolderId, uniqueName, "application/zip", tempZip).getOrThrow()
-          } finally {
-            runCatching { if (tempZip.exists()) tempZip.delete() }
-          }
-        } else if (targetParentNode.isSaf) {
+        if (targetParentNode.isSaf) {
           val existingNames = queryDirectoryInternal(targetParentNode.path).map { it.displayName }.toSet()
           val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
           val treeUri = targetParentNode.safTreeUri
@@ -1206,7 +981,7 @@ class AllFilesRepository(
           val tempZip = File.createTempFile("locus_compress_", ".zip", context.cacheDir)
           try {
             ZipArchiveHelper.createLocalZipArchive(
-              items = stagedInputs,
+              items = items,
               destFile = tempZip,
               listChildren = listChildrenFn,
               openInputStream = openStreamFn,
@@ -1240,7 +1015,7 @@ class AllFilesRepository(
           val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
           val destFile = File(targetDir, uniqueName)
           ZipArchiveHelper.createLocalZipArchive(
-            items = stagedInputs,
+            items = items,
             destFile = destFile,
             listChildren = listChildrenFn,
             openInputStream = openStreamFn,
@@ -1258,16 +1033,10 @@ class AllFilesRepository(
   ): Result<Pair<Int, String>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val stagedArchive =
-          if (archiveItem.isCloud) {
-            stageCloudItems(listOf(archiveItem)).getOrThrow().first()
-          } else {
-            archiveItem
-          }
         val parentPath =
-          stagedArchive.parentPath.ifBlank {
-            if (!stagedArchive.isSaf && !stagedArchive.isCloud) {
-              File(stagedArchive.effectiveLocalPath).parent.orEmpty()
+          archiveItem.parentPath.ifBlank {
+            if (!archiveItem.isSaf) {
+              File(archiveItem.path).parent.orEmpty()
             } else {
               ""
             }
@@ -1277,14 +1046,14 @@ class AllFilesRepository(
         }
 
         val charsetName =
-          runCatching { ZipArchiveHelper.loadIndex(context, stagedArchive).charsetName }
+          runCatching { ZipArchiveHelper.loadIndex(context, archiveItem).charsetName }
             .getOrDefault("UTF-8")
 
         val defaultFolderStem =
           when {
             targetEntry != null && targetEntry.isDirectory -> targetEntry.name
             targetEntry != null -> targetEntry.name.substringBeforeLast('.').ifBlank { targetEntry.name }
-            else -> stagedArchive.displayName.substringBeforeLast('.').ifBlank { "archive" }
+            else -> archiveItem.displayName.substringBeforeLast('.').ifBlank { "archive" }
           }
         val requestedFolderName =
           customFolderName?.trim()?.takeIf { it.isNotEmpty() } ?: defaultFolderStem
@@ -1293,51 +1062,7 @@ class AllFilesRepository(
           if (err != null) throw IllegalArgumentException(err)
         }
 
-        if (GoogleDrivePathUtils.isCloudPath(parentPath)) {
-          val client = cloudDriveClient
-            ?: throw IOException("Google ドライブが接続されていません")
-          val parentFolderId =
-            GoogleDrivePathUtils.extractFileId(parentPath) ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-          val tempExtractRoot =
-            File(context.cacheDir, "locus_extract_${System.currentTimeMillis()}").apply { mkdirs() }
-          try {
-            val count =
-              ZipArchiveHelper.extractZipToLocalDirectory(
-                context = context,
-                archiveItem = stagedArchive,
-                destDir = tempExtractRoot,
-                targetEntry = targetEntry,
-                charsetName = charsetName,
-              )
-            val existingNames = queryDirectoryInternal(parentPath).map { it.displayName }.toMutableSet()
-            if (createSubfolder) {
-              val uniqueFolder =
-                FileFormatUtils.generateUniqueFileName(requestedFolderName, existingNames)
-              val createdRootRes = client.createEntry(parentFolderId, uniqueFolder, isDirectory = true)
-              val createdRoot =
-                when (createdRootRes) {
-                  is CreateEntryResult.Success -> createdRootRes.createdItem
-                  is CreateEntryResult.Failure -> throw IOException(createdRootRes.reason)
-                }
-              val createdRootId =
-                createdRoot.cloudFileId ?: GoogleDrivePathUtils.extractFileId(createdRoot.path)
-                  ?: throw IOException("展開先フォルダIDを取得できませんでした")
-              tempExtractRoot.listFiles()?.forEach { child ->
-                uploadLocalFileOrDirToCloud(client, child, createdRootId, child.name)
-              }
-              count to uniqueFolder
-            } else {
-              tempExtractRoot.listFiles()?.forEach { child ->
-                val safeName = FileFormatUtils.generateUniqueFileName(child.name, existingNames)
-                existingNames.add(safeName)
-                uploadLocalFileOrDirToCloud(client, child, parentFolderId, safeName)
-              }
-              count to "Google ドライブ"
-            }
-          } finally {
-            runCatching { tempExtractRoot.deleteRecursively() }
-          }
-        } else if (!parentPath.startsWith("content://")) {
+        if (!parentPath.startsWith("content://")) {
           if (!hasAllFilesAccess()) {
             throw SecurityException("全ファイルへのアクセス権限がありません")
           }
@@ -1352,7 +1077,7 @@ class AllFilesRepository(
             val count =
               ZipArchiveHelper.extractZipToLocalDirectory(
                 context = context,
-                archiveItem = stagedArchive,
+                archiveItem = archiveItem,
                 destDir = destDir,
                 targetEntry = targetEntry,
                 charsetName = charsetName,
@@ -1362,7 +1087,7 @@ class AllFilesRepository(
             val count =
               ZipArchiveHelper.extractZipToLocalDirectory(
                 context = context,
-                archiveItem = stagedArchive,
+                archiveItem = archiveItem,
                 destDir = parentDir,
                 targetEntry = targetEntry,
                 charsetName = charsetName,
@@ -1379,7 +1104,7 @@ class AllFilesRepository(
             val count =
               ZipArchiveHelper.extractZipToLocalDirectory(
                 context = context,
-                archiveItem = stagedArchive,
+                archiveItem = archiveItem,
                 destDir = tempExtractRoot,
                 targetEntry = targetEntry,
                 charsetName = charsetName,
@@ -1536,12 +1261,6 @@ class AllFilesRepository(
   ): Result<ConversionBatchResult> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val preparedItems =
-          if (items.any { it.isCloud }) {
-            stageCloudItems(items).getOrThrow()
-          } else {
-            items
-          }
         FileConversionCoordinator.convertFiles(
           context = context,
           safHelper = safHelper,
@@ -1551,81 +1270,11 @@ class AllFilesRepository(
               runBlocking { queryDirectoryInternal(parentUri).map { it.displayName }.toSet() }
             }.getOrDefault(emptySet())
           },
-          items = preparedItems,
+          items = items,
           targetFormat = targetFormat,
           options = options,
           onProgress = onProgress,
         )
-      }
-    }
-
-  override suspend fun stageCloudItems(items: List<StorageItem>): Result<List<StorageItem>> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        if (items.none { it.isCloud && !it.isDirectory }) return@runCatching items
-        val client = cloudDriveClient
-          ?: throw IOException("Google ドライブが接続されていません")
-        val stageRoot = File(context.cacheDir, "cloud_staged").apply { mkdirs() }
-        items.map { item ->
-          if (!item.isCloud || item.isDirectory) {
-            item
-          } else {
-            val fileId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path)
-              ?: throw IOException("クラウドファイルのIDを取得できませんでした: ${item.displayName}")
-            val sourceMime = item.cloudWorkspaceMimeType ?: item.mimeType
-            val exportTarget = GoogleDrivePathUtils.resolveWorkspaceExport(sourceMime)
-            val resolvedExt = exportTarget?.second ?: item.extension
-            val resolvedMime = exportTarget?.first ?: item.mimeType
-            val baseStem =
-              FileFormatUtils.splitStemAndExtension(item.displayName, false).first.ifBlank { "cloud_file" }
-            val safeFileName =
-              if (exportTarget != null) {
-                if (item.displayName.endsWith(".${exportTarget.second}", ignoreCase = true)) {
-                  item.displayName
-                } else {
-                  "${baseStem}.${exportTarget.second}"
-                }
-              } else {
-                item.displayName
-              }.replace(Regex("[/\\\\\\u0000]"), "_")
-            val safeId = fileId.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val destFile = File(stageRoot, "${safeId}_$safeFileName")
-            val alreadyCached =
-              destFile.exists() &&
-                destFile.isFile &&
-                destFile.length() > 0L &&
-                exportTarget == null &&
-                (item.sizeBytes == null || destFile.length() == item.sizeBytes) &&
-                (item.lastModifiedMillis == null || destFile.lastModified() >= item.lastModifiedMillis)
-            if (!alreadyCached) {
-              client.downloadToFile(item, destFile).getOrThrow()
-            }
-            item.copy(
-              displayName = safeFileName,
-              extension = resolvedExt,
-              mimeType = resolvedMime,
-              sizeBytes = destFile.length(),
-              localCachePath = destFile.absolutePath,
-            )
-          }
-        }
-      }
-    }
-
-  override suspend fun refreshCloudDriveAccount(): Result<CloudDriveAccount?> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val client = cloudDriveClient ?: return@runCatching null
-        client.refreshAccountInfo().getOrThrow()
-      }
-    }
-
-  override suspend fun disconnectCloudDriveAccount(): Result<Unit> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        cloudDriveClient?.disconnect()?.getOrThrow()
-        runCatching { File(context.cacheDir, "cloud_staged").deleteRecursively() }
-        Unit
       }
     }
 
@@ -1803,7 +1452,7 @@ class AllFilesRepository(
       if (sourceItem.isSaf) {
         safHelper.openInputStream(sourceItem.path)
       } else {
-        FileInputStream(File(sourceItem.effectiveLocalPath))
+        FileInputStream(File(sourceItem.path))
       }
     input.use { inStream ->
       safHelper.openOutputStream(createdFile.path, "w").use { outStream ->
@@ -1846,260 +1495,6 @@ class AllFilesRepository(
     }
   }
 
-  private suspend fun transferWithCloud(
-    item: StorageItem,
-    targetNode: BreadcrumbNode,
-    conflictItem: StorageItem?,
-    finalName: String,
-    isOverwrite: Boolean,
-    mode: TransferMode,
-    onProgress: (Float?) -> Unit,
-  ): MoveResult {
-    val client = cloudDriveClient
-      ?: return MoveResult.Failure("Google ドライブが接続されていません")
-
-    // Case 1: Cloud -> Cloud
-    if (item.isCloud && targetNode.isCloud) {
-      val fileId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path)
-        ?: return MoveResult.Failure("移動元のファイルIDを取得できませんでした")
-      val toParentId = targetNode.cloudFileId ?: GoogleDrivePathUtils.extractFileId(targetNode.path)
-        ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-      val fromParentId = GoogleDrivePathUtils.extractFileId(item.parentPath)
-
-      if (isOverwrite && conflictItem != null) {
-        val conflictId = conflictItem.cloudFileId ?: GoogleDrivePathUtils.extractFileId(conflictItem.path)
-        if (conflictId != null) {
-          client.trashFile(conflictId).getOrThrow()
-        }
-      }
-
-      if (mode == TransferMode.MOVE) {
-        val newNameArg = if (finalName != item.displayName) finalName else null
-        client.moveFile(fileId, fromParentId, toParentId, newNameArg).getOrThrow()
-      } else {
-        copyCloudFolderOrFile(client, item, toParentId, finalName, onProgress)
-      }
-      onProgress(1f)
-      return MoveResult.Success(finalName, targetNode.displayName)
-    }
-
-    // Case 2: Local / SAF -> Cloud (upload)
-    if (!item.isCloud && targetNode.isCloud) {
-      val toParentId = targetNode.cloudFileId ?: GoogleDrivePathUtils.extractFileId(targetNode.path)
-        ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-      if (isOverwrite && conflictItem != null) {
-        val conflictId = conflictItem.cloudFileId ?: GoogleDrivePathUtils.extractFileId(conflictItem.path)
-        if (conflictId != null) {
-          client.trashFile(conflictId).getOrThrow()
-        }
-      }
-      copyAnyToCloud(client, item, toParentId, finalName, onProgress)
-      if (mode == TransferMode.MOVE) {
-        val deleted =
-          if (item.isSaf) {
-            safHelper.deleteDocument(item.path)
-          } else {
-            val f = File(item.path)
-            if (f.isDirectory) f.deleteRecursively() else f.delete()
-          }
-        if (!deleted) {
-          return MoveResult.Failure("アップロードは完了しましたが、元の項目の削除に失敗しました")
-        }
-      }
-      onProgress(1f)
-      return MoveResult.Success(finalName, targetNode.displayName)
-    }
-
-    // Case 3: Cloud -> Local / SAF (download)
-    val cloudId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path)
-      ?: return MoveResult.Failure("クラウドファイルのIDを取得できませんでした")
-    if (targetNode.isSaf) {
-      val treeUri = targetNode.safTreeUri
-        ?: return MoveResult.Failure("保存先のSAFストレージ情報が不足しています")
-      val targetDocId = targetNode.safDocumentId
-        ?: safHelper.parseSafContext(targetNode.path)?.second
-        ?: return MoveResult.Failure("保存先フォルダIDを取得できませんでした")
-      if (isOverwrite && conflictItem != null) {
-        if (!safHelper.deleteDocument(conflictItem.path)) {
-          return MoveResult.Failure("既存ファイルの上書き削除に失敗しました")
-        }
-      }
-      copyCloudToSaf(client, item, targetNode.path, treeUri, targetDocId, finalName, onProgress)
-    } else {
-      val targetDir = File(targetNode.path)
-      val destFile = File(targetDir, finalName)
-      if (isOverwrite && destFile.exists() && !destFile.delete()) {
-        return MoveResult.Failure("既存ファイルの上書き削除に失敗しました")
-      }
-      copyCloudToLocal(client, item, destFile, onProgress)
-    }
-
-    if (mode == TransferMode.MOVE) {
-      client.trashFile(cloudId).getOrThrow()
-    }
-    onProgress(1f)
-    return MoveResult.Success(finalName, targetNode.displayName)
-  }
-
-  private suspend fun copyCloudFolderOrFile(
-    client: CloudDriveClient,
-    sourceItem: StorageItem,
-    toParentId: String,
-    finalName: String,
-    onProgress: (Float?) -> Unit,
-  ) {
-    val fileId = sourceItem.cloudFileId ?: GoogleDrivePathUtils.extractFileId(sourceItem.path)
-      ?: throw IOException("ファイルIDを取得できませんでした")
-    if (sourceItem.isDirectory) {
-      onProgress(null)
-      val created =
-        when (val res = client.createEntry(toParentId, finalName, isDirectory = true)) {
-          is CreateEntryResult.Success -> res.createdItem
-          is CreateEntryResult.Failure -> throw IOException(res.reason)
-        }
-      val newParentId = created.cloudFileId ?: GoogleDrivePathUtils.extractFileId(created.path)
-        ?: throw IOException("作成したフォルダのIDを取得できませんでした")
-      val children = queryDirectoryInternal(sourceItem.path)
-      for (child in children) {
-        copyCloudFolderOrFile(client, child, newParentId, child.displayName) {}
-      }
-    } else {
-      client.copyFile(fileId, toParentId, finalName).getOrThrow()
-    }
-  }
-
-  private suspend fun copyAnyToCloud(
-    client: CloudDriveClient,
-    sourceItem: StorageItem,
-    toParentId: String,
-    finalName: String,
-    onProgress: (Float?) -> Unit,
-  ) {
-    if (sourceItem.isDirectory) {
-      onProgress(null)
-      val created =
-        when (val res = client.createEntry(toParentId, finalName, isDirectory = true)) {
-          is CreateEntryResult.Success -> res.createdItem
-          is CreateEntryResult.Failure -> throw IOException(res.reason)
-        }
-      val newParentId = created.cloudFileId ?: GoogleDrivePathUtils.extractFileId(created.path)
-        ?: throw IOException("作成したフォルダのIDを取得できませんでした")
-      val children = queryDirectoryInternal(sourceItem.path)
-      for (child in children) {
-        copyAnyToCloud(client, child, newParentId, child.displayName) {}
-      }
-      return
-    }
-    if (sourceItem.isSaf) {
-      val tmp = File.createTempFile("locus_drive_up_", ".tmp", context.cacheDir)
-      try {
-        safHelper.openInputStream(sourceItem.path).use { input ->
-          FileOutputStream(tmp).use { out ->
-            safHelper.copyStreamWithProgress(input, out, sourceItem.sizeBytes ?: -1L) {}
-          }
-        }
-        client.uploadFile(toParentId, finalName, sourceItem.mimeType, tmp, onProgress).getOrThrow()
-      } finally {
-        runCatching { tmp.delete() }
-      }
-    } else {
-      val srcFile = File(sourceItem.effectiveLocalPath)
-      client.uploadFile(toParentId, finalName, sourceItem.mimeType, srcFile, onProgress).getOrThrow()
-    }
-  }
-
-  private suspend fun uploadLocalFileOrDirToCloud(
-    client: CloudDriveClient,
-    source: File,
-    toParentId: String,
-    targetName: String,
-  ) {
-    if (source.isDirectory) {
-      val created =
-        when (val res = client.createEntry(toParentId, targetName, isDirectory = true)) {
-          is CreateEntryResult.Success -> res.createdItem
-          is CreateEntryResult.Failure -> throw IOException(res.reason)
-        }
-      val dirId = created.cloudFileId ?: GoogleDrivePathUtils.extractFileId(created.path)
-        ?: throw IOException("作成したフォルダのIDを取得できませんでした")
-      source.listFiles()?.forEach { child ->
-        uploadLocalFileOrDirToCloud(client, child, dirId, child.name)
-      }
-    } else {
-      val ext = FileFormatUtils.extractExtension(targetName, false)
-      val mime = SafStorageHelper.resolveMimeType(ext)
-      client.uploadFile(toParentId, targetName, mime, source).getOrThrow()
-    }
-  }
-
-  private suspend fun copyCloudToLocal(
-    client: CloudDriveClient,
-    sourceItem: StorageItem,
-    destFile: File,
-    onProgress: (Float?) -> Unit,
-  ) {
-    if (sourceItem.isDirectory) {
-      onProgress(null)
-      if (!destFile.exists() && !destFile.mkdirs()) {
-        throw IOException("コピー先フォルダを作成できませんでした: ${destFile.name}")
-      }
-      val children = queryDirectoryInternal(sourceItem.path)
-      for (child in children) {
-        copyCloudToLocal(client, child, File(destFile, child.displayName)) {}
-      }
-      return
-    }
-    client.downloadToFile(sourceItem, destFile, onProgress).getOrThrow()
-  }
-
-  private suspend fun copyCloudToSaf(
-    client: CloudDriveClient,
-    sourceItem: StorageItem,
-    targetParentUri: String,
-    targetTreeUri: String,
-    targetParentDocId: String,
-    finalName: String,
-    onProgress: (Float?) -> Unit,
-  ) {
-    if (sourceItem.isDirectory) {
-      onProgress(null)
-      val createdFolder =
-        safHelper.createDocument(
-          targetParentUri,
-          targetTreeUri,
-          targetParentDocId,
-          finalName,
-          isDirectory = true,
-        )
-      val folderDocId = createdFolder.safDocumentId
-        ?: throw IOException("コピー先フォルダIDを取得できませんでした")
-      val children = queryDirectoryInternal(sourceItem.path)
-      for (child in children) {
-        copyCloudToSaf(client, child, createdFolder.path, targetTreeUri, folderDocId, child.displayName) {}
-      }
-      return
-    }
-    val tmp = File.createTempFile("locus_drive_dl_", ".tmp", context.cacheDir)
-    try {
-      client.downloadToFile(sourceItem, tmp, onProgress).getOrThrow()
-      val created =
-        safHelper.createDocument(
-          targetParentUri,
-          targetTreeUri,
-          targetParentDocId,
-          finalName,
-          isDirectory = false,
-        )
-      FileInputStream(tmp).use { input ->
-        safHelper.openOutputStream(created.path, "w").use { out ->
-          safHelper.copyStreamWithProgress(input, out, tmp.length()) {}
-        }
-      }
-    } finally {
-      runCatching { tmp.delete() }
-    }
-  }
-
   private fun readLocalFileBytes(file: File, maxBytes: Int): Pair<ByteArray, Boolean> {
     if (!file.exists() || !file.canRead()) {
       throw IOException("ファイルを読み込めません")
@@ -2124,29 +1519,11 @@ class AllFilesRepository(
     }
   }
 
-  private suspend fun isIntoSelfOrDescendant(
+  private fun isIntoSelfOrDescendant(
     sourceDir: StorageItem,
     targetNode: BreadcrumbNode,
   ): Boolean {
     if (sourceDir.path == targetNode.path) return true
-    if (sourceDir.isCloud && targetNode.isCloud) {
-      val srcId = sourceDir.cloudFileId ?: GoogleDrivePathUtils.extractFileId(sourceDir.path) ?: return false
-      val targetId = targetNode.cloudFileId ?: GoogleDrivePathUtils.extractFileId(targetNode.path) ?: return false
-      if (srcId == targetId) return true
-      val client = cloudDriveClient ?: return false
-      val visited = hashSetOf(targetId)
-      var currentId: String? = targetId
-      var hops = 0
-      while (currentId != null && currentId != GoogleDrivePathUtils.DRIVE_ROOT_ID && hops < 32) {
-        val meta = client.getFileMetadata(currentId).getOrNull() ?: break
-        val parentId = GoogleDrivePathUtils.extractFileId(meta.parentPath) ?: break
-        if (parentId == srcId) return true
-        if (!visited.add(parentId)) break
-        currentId = parentId
-        hops++
-      }
-      return false
-    }
     if (sourceDir.isSaf && targetNode.isSaf && sourceDir.safTreeUri == targetNode.safTreeUri) {
       val srcDocId = sourceDir.safDocumentId ?: safHelper.parseSafContext(sourceDir.path)?.second
       val dstDocId = targetNode.safDocumentId ?: safHelper.parseSafContext(targetNode.path)?.second
@@ -2155,7 +1532,7 @@ class AllFilesRepository(
       }
       return false
     }
-    if (!sourceDir.isSaf && !targetNode.isSaf && !sourceDir.isCloud && !targetNode.isCloud) {
+    if (!sourceDir.isSaf && !targetNode.isSaf) {
       val srcCanon = runCatching { File(sourceDir.path).canonicalPath }.getOrDefault(sourceDir.path)
       val dstCanon = runCatching { File(targetNode.path).canonicalPath }.getOrDefault(targetNode.path)
       return dstCanon == srcCanon || dstCanon.startsWith("$srcCanon${File.separator}")
@@ -2163,14 +1540,7 @@ class AllFilesRepository(
     return false
   }
 
-  private suspend fun queryDirectoryInternal(directoryPath: String): List<StorageItem> {
-    if (GoogleDrivePathUtils.isCloudPath(directoryPath)) {
-      val client = cloudDriveClient
-        ?: throw IllegalStateException("Google ドライブが接続されていません")
-      val folderId = GoogleDrivePathUtils.extractFileId(directoryPath) ?: GoogleDrivePathUtils.DRIVE_ROOT_ID
-      return client.listChildren(folderId).getOrThrow()
-    }
-
+  private fun queryDirectoryInternal(directoryPath: String): List<StorageItem> {
     if (directoryPath.startsWith("content://")) {
       val (treeUri, docId) = safHelper.parseSafContext(directoryPath)
         ?: throw IllegalStateException("外部ストレージのURIを解析できませんでした")
@@ -2198,7 +1568,7 @@ class AllFilesRepository(
   }
 
   private suspend fun scanAllAccessibleFiles(): List<StorageItem> {
-    val roots = getStorageRoots().filter { !it.isSaf && !it.isCloud }
+    val roots = getStorageRoots().filter { !it.isSaf }
     val results = mutableListOf<StorageItem>()
     val visitedCanonical = mutableSetOf<String>()
     val excludedDirs =
@@ -2248,15 +1618,6 @@ class AllFilesRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@runCatching emptyList()
 
-        if (GoogleDrivePathUtils.isCloudPath(directoryPath)) {
-          val client = cloudDriveClient
-            ?: throw IllegalStateException("Google ドライブが接続されていません")
-          val folderId = GoogleDrivePathUtils.extractFileId(directoryPath)
-          val parentArg =
-            if (folderId == GoogleDrivePathUtils.DRIVE_ROOT_ID) null else folderId
-          return@runCatching client.searchFiles(trimmed, parentArg).getOrThrow()
-        }
-
         val roots = runCatching { getStorageRoots() }.getOrElse { emptyList() }
 
         if (directoryPath.startsWith("content://")) {
@@ -2276,7 +1637,7 @@ class AllFilesRepository(
         val baseCanon =
           runCatching { File(directoryPath).canonicalPath }.getOrDefault(directoryPath).trimEnd(File.separatorChar)
         val isLocalRoot =
-          roots.any { !it.isSaf && !it.isCloud && runCatching { File(it.path).canonicalPath }.getOrDefault(it.path).trimEnd(File.separatorChar) == baseCanon }
+          roots.any { !it.isSaf && runCatching { File(it.path).canonicalPath }.getOrDefault(it.path).trimEnd(File.separatorChar) == baseCanon }
 
         val visitedCanonical = mutableSetOf<String>()
         searchLocalDirectoryRecursive(
@@ -2302,11 +1663,6 @@ class AllFilesRepository(
         for (root in roots) {
           currentCoroutineContext().ensureActive()
           when {
-            root.isCloud -> {
-              runCatching {
-                cloudDriveClient?.searchFiles(trimmed)?.getOrNull()?.let { results.addAll(it) }
-              }
-            }
             root.isSaf -> {
               runCatching {
                 results.addAll(
@@ -2472,16 +1828,7 @@ class AllFilesRepository(
 
   override suspend fun refreshExistingItem(item: StorageItem): StorageItem? =
     withContext(Dispatchers.IO) {
-      if (item.isCloud) {
-        val fileId = item.cloudFileId ?: GoogleDrivePathUtils.extractFileId(item.path) ?: return@withContext null
-        val fresh = cloudDriveClient?.getFileMetadata(fileId)?.getOrNull() ?: return@withContext null
-        val existingCache =
-          item.localCachePath?.takeIf { path ->
-            val f = File(path)
-            f.exists() && (fresh.lastModifiedMillis == null || f.lastModified() >= fresh.lastModifiedMillis)
-          }
-        fresh.copy(localCachePath = existingCache)
-      } else if (item.isSaf) {
+      if (item.isSaf) {
         val uri = runCatching { Uri.parse(item.path) }.getOrNull() ?: return@withContext null
         val exists =
           runCatching {
@@ -2498,7 +1845,7 @@ class AllFilesRepository(
           }.getOrDefault(false)
         if (exists) item else null
       } else {
-        val file = File(item.effectiveLocalPath)
+        val file = File(item.path)
         if (!file.exists()) {
           null
         } else {

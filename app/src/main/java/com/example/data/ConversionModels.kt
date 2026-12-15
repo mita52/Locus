@@ -134,10 +134,10 @@ object ConversionCapabilityAnalyzer {
     }
   }
 
-  fun isConvertible(item: StorageItem): Boolean = !item.isCloud && detectSourceCategory(item) != null
+  fun isConvertible(item: StorageItem): Boolean = detectSourceCategory(item) != null
 
   fun availableTargetsFor(items: List<StorageItem>): List<ConversionTargetFormat> {
-    if (items.isEmpty() || items.any { it.isCloud }) return emptyList()
+    if (items.isEmpty()) return emptyList()
     val categories = items.map { detectSourceCategory(it) }
     if (categories.any { it == null }) return emptyList()
     val distinctCategories = categories.filterNotNull().distinct()

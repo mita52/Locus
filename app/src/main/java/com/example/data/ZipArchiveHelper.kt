@@ -121,7 +121,7 @@ internal object ZipArchiveHelper {
     return if (item.isSaf) {
       loadSafIndex(context, Uri.parse(item.path))
     } else {
-      val file = File(item.effectiveLocalPath)
+      val file = File(item.path)
       if (!file.exists() || !file.canRead()) {
         throw IllegalStateException("ZIPファイルが見つからないか読み取れません")
       }
@@ -242,7 +242,7 @@ internal object ZipArchiveHelper {
   ): Pair<ByteArray, Boolean>? {
     if (!archiveItem.isSaf) {
       return readLocalEntryBytes(
-        file = File(archiveItem.effectiveLocalPath),
+        file = File(archiveItem.path),
         rawEntryName = entryItem.rawEntryName,
         charsetName = charsetName,
         maxBytes = maxBytes,
@@ -420,13 +420,13 @@ internal object ZipArchiveHelper {
     item: StorageItem,
     safHelper: SafStorageHelper = SafStorageHelper(context),
   ): Boolean {
-    if (item.isCloud || item.isDirectory || FileFormatUtils.detectViewerType(item) != ViewerType.ZIP) {
+    if (item.isDirectory || FileFormatUtils.detectViewerType(item) != ViewerType.ZIP) {
       return false
     }
     return if (item.isSaf) {
       safHelper.canWriteDocument(item)
     } else {
-      val file = File(item.effectiveLocalPath)
+      val file = File(item.path)
       file.exists() && file.isFile && file.canWrite()
     }
   }
@@ -599,7 +599,7 @@ internal object ZipArchiveHelper {
   ): Int {
     if (!archiveItem.isSaf) {
       return extractLocalZipFile(
-        zipFile = File(archiveItem.effectiveLocalPath),
+        zipFile = File(archiveItem.path),
         destDir = destDir,
         targetEntry = targetEntry,
         charsetName = charsetName,

@@ -463,7 +463,7 @@ internal object FileConversionCoordinator {
     }
 
     // Case B: Local File inside Locus
-    if (!anchorItem.isSaf && !anchorItem.isCloud && anchorItem.parentPath.isNotBlank()) {
+    if (!anchorItem.isSaf && anchorItem.parentPath.isNotBlank()) {
       val parentDir = File(anchorItem.parentPath)
       if (parentDir.exists() && parentDir.isDirectory && (hasAllFilesAccess || parentDir.canWrite())) {
         val label = FileFormatUtils.formatLocationHint(anchorItem.parentPath) ?: parentDir.name

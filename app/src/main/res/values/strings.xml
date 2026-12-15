@@ -807,35 +807,4 @@
     <string name="convert_picker_empty_title">表示できる項目がありません</string>
     <string name="convert_picker_empty_subtitle">このフォルダに対応形式のファイルがないか、条件に一致する項目がありません。</string>
     <string name="convert_picker_permission_hint">端末内のフォルダを参照するにはアクセス権限を許可するか、外部ストレージを選択してください。</string>
-
-    <!-- Cloud Location & Google Drive -->
-    <string name="google_oauth_web_client_id" translatable="false">695164195736-pcd1snkvmf3o4v5flfjscbre15m8mttu.apps.googleusercontent.com</string>
-    <string name="storage_kind_cloud">クラウドストレージ</string>
-    <string name="cloud_section_title">クラウドストレージ (Cloud Location)</string>
-    <string name="cloud_google_drive_title">Google ドライブ</string>
-    <string name="cloud_google_drive_desc">Google アカウントでログインしてマイドライブのファイルを閲覧・管理</string>
-    <string name="cloud_google_drive_connect_button">Google ドライブを接続</string>
-    <string name="cloud_google_drive_connecting">Google ドライブに接続中…</string>
-    <string name="cloud_google_drive_connected_account">接続中: %1$s</string>
-    <string name="cloud_google_drive_connected_snackbar">Google ドライブを接続しました</string>
-    <string name="cloud_google_drive_disconnected_snackbar">Google ドライブの接続を解除しました</string>
-    <string name="cloud_google_drive_auth_failed">Google ドライブの認証に失敗しました: %1$s</string>
-    <string name="cloud_google_drive_auth_cancelled">Google ドライブの認証がキャンセルされました</string>
-    <string name="cloud_google_drive_reauth_required">Google ドライブの再認証が必要です。ストレージ切替から再接続してください。</string>
-    <string name="cloud_google_drive_staging_message">Google ドライブからファイルを読み込み中…</string>
-    <string name="cloud_google_drive_read_only_workspace">マイドライブ内の閲覧・検索・プレビュー・ダウンロード（コピー）・アップロードに対応しています。</string>
-    <string name="cloud_coming_soon_hint">今後 OneDrive / Dropbox などのクラウドストレージにも対応予定です。</string>
-    <string name="drawer_cloud">クラウド</string>
-    <string name="drawer_cloud_connected_badge">接続中</string>
-    <string name="cloud_screen_title">クラウド</string>
-    <string name="cloud_screen_hero_title">クラウドストレージと連携</string>
-    <string name="cloud_screen_hero_subtitle">クラウド上のファイルを端末内のファイルと同じ感覚で閲覧・プレビュー・コピー・移動できます。</string>
-    <string name="cloud_screen_status_connected">接続済み</string>
-    <string name="cloud_screen_status_disconnected">未接続</string>
-    <string name="cloud_screen_open_drive_button">マイドライブを開く</string>
-    <string name="cloud_screen_refresh_button">最新の情報に更新</string>
-    <string name="cloud_screen_disconnect_button">接続を解除</string>
-    <string name="cloud_screen_quota_format">%1$s / %2$s 使用中</string>
-    <string name="cloud_screen_quota_used_only_format">%1$s 使用中</string>
-    <string name="cloud_screen_actions_title">対応機能とご案内</string>
 </resources>

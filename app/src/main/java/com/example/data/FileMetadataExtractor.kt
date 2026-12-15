@@ -218,7 +218,7 @@ internal object FileMetadataExtractor {
           }
         }.getOrNull()
       } else {
-        runCatching { ExifInterface(File(item.effectiveLocalPath).absolutePath) }.getOrNull()
+        runCatching { ExifInterface(File(item.path).absolutePath) }.getOrNull()
       } ?: return null
 
     val latLng = FloatArray(2)

@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.SnackbarHostState
@@ -27,11 +26,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AllFilesRepository
 import com.example.data.AppThemeMode
-import com.example.data.DataStoreCloudAccountStore
 import com.example.data.DataStoreSettingsRepository
 import com.example.data.FileOpener
-import com.example.data.GoogleDriveAuthManager
-import com.example.data.GoogleDriveHttpClient
 import com.example.data.InstalledAppsHelper
 import com.example.data.LocusCollectionsDatabase
 import com.example.data.RoomActivityRepository
@@ -48,16 +44,7 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    val cloudAccountStore = DataStoreCloudAccountStore(applicationContext)
-    val cloudAuthManager = GoogleDriveAuthManager(applicationContext, cloudAccountStore)
-    val cloudDriveClient =
-      GoogleDriveHttpClient(
-        accountStore = cloudAccountStore,
-        tokenProvider = { forceRefresh -> cloudAuthManager.getAccessToken(forceRefresh) },
-        onInvalidateToken = { cloudAuthManager.invalidateToken() },
-        onClearAccountOnSignOut = { cloudAuthManager.signOut() },
-      )
-    val repository = AllFilesRepository(applicationContext, cloudDriveClient = cloudDriveClient)
+    val repository = AllFilesRepository(applicationContext)
     val settingsRepository = DataStoreSettingsRepository(applicationContext)
     val collectionsDatabase = LocusCollectionsDatabase.getInstance(applicationContext)
     val collectionRepository = RoomCollectionRepository(collectionsDatabase.collectionDao())
@@ -75,8 +62,6 @@ class MainActivity : ComponentActivity() {
               settingsRepository = settingsRepository,
               collectionRepository = collectionRepository,
               activityRepository = activityRepository,
-              cloudDriveAuthManager = cloudAuthManager,
-              cloudDriveClient = cloudDriveClient,
             ),
         )
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,13 +96,6 @@ class MainActivity : ComponentActivity() {
           if (uri != null) {
             viewModel.onSafTreeSelected(uri.toString())
           }
-        }
-
-      val googleDriveConsentLauncher =
-        rememberLauncherForActivityResult(
-          contract = ActivityResultContracts.StartIntentSenderForResult(),
-        ) { result ->
-          viewModel.onGoogleDriveConsentResult(result.resultCode, result.data)
         }
 
       DisposableEffect(lifecycleOwner) {
@@ -232,11 +210,6 @@ class MainActivity : ComponentActivity() {
                 }
               }
             }
-            is LocusEvent.LaunchGoogleDriveConsent -> {
-              googleDriveConsentLauncher.launch(
-                IntentSenderRequest.Builder(event.pendingIntent.intentSender).build(),
-              )
-            }
           }
         }
       }
@@ -268,177 +241,12 @@ class MainActivity : ComponentActivity() {
         darkTheme = useDarkTheme,
         uiScalePreset = uiState.appSettings.uiScalePreset,
       ) {
-        LocusBrowserScreen(
+        LocusBrowserHost(
           uiState = uiState,
           snackbarHostState = snackbarHostState,
-          onSelectTab = viewModel::selectTab,
-          onOpenSettings = viewModel::openSettings,
-          onCloseSettings = viewModel::closeSettings,
-          onSelectThemeMode = viewModel::updateThemeMode,
-          onSelectUiScalePreset = viewModel::updateUiScalePreset,
-          onSelectMediaGridColumns = viewModel::updateMediaGridColumns,
-          onSelectViewMode = viewModel::updateViewMode,
-          onSelectImageCategoryViewMode = viewModel::updateImageCategoryViewMode,
-          onSelectVideoCategoryViewMode = viewModel::updateVideoCategoryViewMode,
-          onSelectOtherCategoryViewMode = viewModel::updateOtherCategoryViewMode,
-          onToggleShowExtensions = viewModel::updateShowExtensions,
-          onToggleShowSystemApps = viewModel::updateShowSystemApps,
-          onToggleVideoLoop = viewModel::updateVideoLoopEnabled,
-          onSelectVideoSeekSeconds = viewModel::updateVideoSeekSeconds,
-          onSelectVideoQuality = viewModel::updateVideoQuality,
-          onSelectVideoOrientationMode = viewModel::updateVideoOrientationMode,
-          onSelectSort = viewModel::updateSort,
+          viewModel = viewModel,
           onRequestAllFilesPermission = requestAllFilesPermission,
-          onOpenStorageSelector = viewModel::openStorageSelector,
-          onCloseStorageSelector = viewModel::closeStorageSelector,
-          onSwitchRoot = viewModel::switchRoot,
           onLaunchSafTreePicker = { safTreeLauncher.launch(null) },
-          onReleaseSafRoot = viewModel::releaseSafStorage,
-          onNavigateUp = { viewModel.navigateUp() },
-          onNavigateBreadcrumb = viewModel::navigateToBreadcrumb,
-          onSearchQueryChange = viewModel::onSearchQueryChange,
-          onFolderClick = viewModel::openFolder,
-          onFileClick = viewModel::requestOpenFile,
-          onFileDetailsClick = viewModel::openFileDetails,
-          onOpenWithExternal = viewModel::openWithExternalApp,
-          onShareItem = viewModel::shareItem,
-          onEnterSelectionMode = viewModel::enterSelectionMode,
-          onToggleItemSelection = viewModel::toggleItemSelection,
-          onToggleSelectAllItems = viewModel::toggleSelectAllCurrentItems,
-          onClearSelection = viewModel::clearSelection,
-          onMoveSelectedItems = viewModel::moveSelectedItems,
-          onCopySelectedItems = viewModel::copySelectedItems,
-          onTrashSelectedItems = viewModel::trashSelectedItems,
-          onMoveToTrash = { item -> viewModel.moveItemsToTrash(listOf(item)) },
-          onShowContextMenu = viewModel::showContextMenu,
-          onDismissContextMenu = viewModel::dismissContextMenu,
-          onStartCopy = viewModel::startCopyFlow,
-          onOpenRename = viewModel::openRenameDialog,
-          onConfirmRename = viewModel::confirmRename,
-          onDismissRename = viewModel::dismissRenameDialog,
-          onOpenCreateDialog = viewModel::openCreateDialog,
-          onConfirmCreateEntry = viewModel::createNewEntry,
-          onDismissCreateDialog = viewModel::dismissCreateDialog,
-          onRetry = viewModel::retryCurrentFolder,
-          onDismissDetails = viewModel::dismissFileDetails,
-          onStartMove = viewModel::startMoveFlow,
-          onDismissMoveFlow = viewModel::dismissMoveFlow,
-          onSwitchPickerRoot = viewModel::switchPickerRoot,
-          onOpenPickerFolder = viewModel::openPickerFolder,
-          onNavigatePickerBreadcrumb = viewModel::navigatePickerBreadcrumb,
-          onSelectMoveDestination = viewModel::requestMoveConfirmation,
-          onBackFromMoveConfirm = viewModel::backFromMoveConfirmation,
-          onExecuteMove = viewModel::executeMove,
-          onDismissConflictDialog = viewModel::dismissConflictDialog,
-          onOpenCategory = viewModel::openCategory,
-          onCloseCategory = viewModel::closeCategory,
-          onOpenCategoryFolder = viewModel::openCategoryFolder,
-          onCloseCategoryFolder = viewModel::closeCategoryFolder,
-          onRefreshCategorySummary = viewModel::loadCategorySummary,
-          onRefreshInstalledApps = { viewModel.loadInstalledApps() },
-          onCategorySearchChange = viewModel::onCategorySearchQueryChange,
-          onLaunchApp = viewModel::launchInstalledApp,
-          onOpenAppSystemSettings = viewModel::openInstalledAppSystemSettings,
-          onOpenAppDetails = viewModel::openInstalledAppDetails,
-          onDismissAppDetails = viewModel::dismissInstalledAppDetails,
-          onEnterTrashSelection = viewModel::enterTrashSelection,
-          onToggleTrashSelection = viewModel::toggleTrashSelection,
-          onToggleSelectAllTrash = viewModel::toggleSelectAllTrash,
-          onClearTrashSelection = viewModel::clearTrashSelection,
-          onRestoreTrash = viewModel::restoreTrashEntries,
-          onRequestPermanentDelete = viewModel::requestPermanentDelete,
-          onConfirmPermanentDelete = viewModel::confirmPermanentDelete,
-          onDismissPermanentDelete = viewModel::dismissPermanentDeleteDialog,
-          onCloseViewer = viewModel::closeViewer,
-          onDeleteImageFromViewer = viewModel::deleteImageFromViewer,
-          onOpenImageEditor = viewModel::openImageEditor,
-          onCloseImageEditor = viewModel::closeImageEditor,
-          onSaveEditedImageAsCopy = viewModel::saveEditedImageAsCopy,
-          onSaveEditedImageOverwrite = viewModel::saveEditedImageOverwrite,
-          onOpenVideoEditor = viewModel::openVideoEditor,
-          onCloseVideoEditor = viewModel::closeVideoEditor,
-          onSaveEditedVideoAsCopy = viewModel::saveEditedVideoAsCopy,
-          onSaveEditedVideoOverwrite = viewModel::saveEditedVideoOverwrite,
-          onChangeTextViewerCharset = viewModel::changeTextViewerCharset,
-          onSaveTextViewerContent = viewModel::saveTextViewerContent,
-          onShowCopiedNotice = {
-            coroutineScope.launch {
-              snackbarHostState.showSnackbar(context.getString(R.string.viewer_text_copied))
-            }
-          },
-          onOpenCollections = viewModel::openCollections,
-          onCloseCollections = viewModel::closeCollections,
-          onOpenCollectionDetail = viewModel::openCollectionDetail,
-          onCloseCollectionDetail = viewModel::closeCollectionDetail,
-          onCollectionSearchChange = viewModel::onCollectionSearchQueryChange,
-          onOpenCreateCollection = viewModel::openCreateCollectionDialog,
-          onDismissCreateCollection = viewModel::dismissCreateCollectionDialog,
-          onConfirmCreateCollection = viewModel::createCollection,
-          onOpenRenameCollection = viewModel::openRenameCollectionDialog,
-          onDismissRenameCollection = viewModel::dismissRenameCollectionDialog,
-          onConfirmRenameCollection = viewModel::updateCollection,
-          onRequestDeleteCollection = viewModel::requestDeleteCollection,
-          onDismissDeleteCollection = viewModel::dismissDeleteCollectionDialog,
-          onConfirmDeleteCollection = viewModel::confirmDeleteCollection,
-          onOpenAddToCollection = viewModel::openAddToCollectionSheet,
-          onAddSelectedToCollection = viewModel::addSelectedToCollection,
-          onDismissAddToCollectionSheet = viewModel::dismissAddToCollectionSheet,
-          onToggleTargetsInCollection = viewModel::toggleTargetsInCollection,
-          onRemoveSingleFromCollection = { itemPath ->
-            viewModel.removeItemsFromActiveCollection(listOf(itemPath))
-          },
-          onEnterCollectionEntrySelection = viewModel::enterCollectionItemSelection,
-          onToggleCollectionEntrySelection = viewModel::toggleCollectionItemSelection,
-          onToggleSelectAllCollectionEntries = viewModel::toggleSelectAllCollectionItems,
-          onClearCollectionEntrySelection = viewModel::clearCollectionSelection,
-          onRemoveSelectedFromCollection = viewModel::removeSelectedCollectionItems,
-          onRemoveMissingFromCollection = viewModel::removeMissingFromActiveCollection,
-          onOpenCollectionEntryLocation = viewModel::openLocationInMainStorage,
-          onTogglePinCollection = viewModel::toggleCollectionPinned,
-          onOpenStorageAnalysis = viewModel::openStorageAnalysis,
-          onCloseStorageAnalysis = { viewModel.navigateStorageAnalysisBack() },
-          onRefreshStorageAnalysis = viewModel::refreshStorageAnalysis,
-          onNavigateStorageAnalysis = viewModel::navigateStorageAnalysis,
-          onSelectStorageAnalysisChartMode = viewModel::setStorageAnalysisChartMode,
-          onMoveItemsToTrash = viewModel::moveItemsToTrash,
-          onOpenTrashFromDrawer = viewModel::openTrashFromDrawer,
-          onOpenActivity = viewModel::openActivity,
-          onCloseActivity = viewModel::closeActivity,
-          onClearActivityLogs = viewModel::clearActivityLogs,
-          onOpenAboutApp = viewModel::openAboutApp,
-          onCloseAboutApp = viewModel::closeAboutApp,
-          onGlobalSearchQueryChange = viewModel::onGlobalSearchQueryChange,
-          onOpenGlobalSearch = viewModel::openGlobalSearch,
-          onCloseGlobalSearch = viewModel::closeGlobalSearch,
-          onOpenItemLocation = viewModel::openLocationInMainStorage,
-          onCompleteOnboarding = viewModel::completeOnboarding,
-          onSearchWithGoogleLens = viewModel::searchWithGoogleLens,
-          onOpenCompressSelected = viewModel::openCompressDialogForSelected,
-          onDismissCompressDialog = viewModel::dismissCompressDialog,
-          onConfirmCompressArchive = viewModel::confirmCompressArchive,
-          onOpenExtractArchive = viewModel::openExtractDialog,
-          onDismissExtractDialog = viewModel::dismissExtractDialog,
-          onConfirmExtractZip = viewModel::confirmExtractZip,
-          onAddFilesToZip = viewModel::addFilesToActiveZip,
-          onCreateFolderInZip = viewModel::createFolderInActiveZip,
-          onRenameZipEntry = viewModel::renameEntryInActiveZip,
-          onDeleteZipEntry = viewModel::deleteEntryFromActiveZip,
-          onOpenConvertDialog = viewModel::openConvertDialog,
-          onDismissConvertDialog = viewModel::dismissConvertDialog,
-          onSelectConvertWorkspaceItems = viewModel::selectConvertWorkspaceItems,
-          onLoadPickerDirectory = viewModel::loadPickerDirectory,
-          onLoadPickerCategoryFiles = viewModel::loadPickerCategoryFiles,
-          onConnectGoogleDrive = viewModel::connectGoogleDrive,
-          onDisconnectCloudDrive = viewModel::disconnectCloudDrive,
-          onStageCloudItem = viewModel::ensureCloudItemStaged,
-          onRemoveConvertWorkspaceItem = viewModel::removeConvertWorkspaceItem,
-          onClearConvertWorkspaceItems = viewModel::clearConvertWorkspaceItems,
-          onStartConversion = viewModel::startConversion,
-          onCancelConversion = viewModel::cancelConversion,
-          onOpenCloudLocation = viewModel::openCloudScreen,
-          onCloseCloudLocation = viewModel::closeCloudScreen,
-          onRefreshCloudAccount = { viewModel.refreshCloudDriveAccountInfo(showSuccessNotice = true) },
-          onOpenCloudDriveBrowser = viewModel::openCloudDriveInBrowser,
           onRequestUsageAccess = {
             val intent =
               Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
@@ -462,4 +270,359 @@ class MainActivity : ComponentActivity() {
       }
     }
   }
+}
+
+@androidx.compose.runtime.Composable
+private fun LocusBrowserHost(
+  uiState: com.example.ui.LocusUiState,
+  snackbarHostState: SnackbarHostState,
+  viewModel: LocusViewModel,
+  onRequestAllFilesPermission: () -> Unit,
+  onLaunchSafTreePicker: () -> Unit,
+  onRequestUsageAccess: () -> Unit,
+) {
+  val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
+  val core = remember(viewModel) { CoreCallbacks(viewModel) }
+  val ops = remember(viewModel) { FileOpsCallbacks(viewModel) }
+  val extra =
+    remember(viewModel, context, coroutineScope, snackbarHostState) {
+      FeatureCallbacks(viewModel, context, coroutineScope, snackbarHostState)
+    }
+
+  LocusBrowserScreen(
+    uiState = uiState,
+    snackbarHostState = snackbarHostState,
+    onSelectTab = core.onSelectTab,
+    onOpenSettings = core.onOpenSettings,
+    onCloseSettings = core.onCloseSettings,
+    onSelectThemeMode = core.onSelectThemeMode,
+    onSelectUiScalePreset = core.onSelectUiScalePreset,
+    onSelectMediaGridColumns = core.onSelectMediaGridColumns,
+    onSelectViewMode = core.onSelectViewMode,
+    onSelectImageCategoryViewMode = core.onSelectImageCategoryViewMode,
+    onSelectVideoCategoryViewMode = core.onSelectVideoCategoryViewMode,
+    onSelectOtherCategoryViewMode = core.onSelectOtherCategoryViewMode,
+    onToggleShowExtensions = core.onToggleShowExtensions,
+    onToggleShowSystemApps = core.onToggleShowSystemApps,
+    onToggleVideoLoop = core.onToggleVideoLoop,
+    onSelectVideoSeekSeconds = core.onSelectVideoSeekSeconds,
+    onSelectVideoQuality = core.onSelectVideoQuality,
+    onSelectVideoOrientationMode = core.onSelectVideoOrientationMode,
+    onSelectSort = core.onSelectSort,
+    onRequestAllFilesPermission = onRequestAllFilesPermission,
+    onOpenStorageSelector = core.onOpenStorageSelector,
+    onCloseStorageSelector = core.onCloseStorageSelector,
+    onSwitchRoot = core.onSwitchRoot,
+    onLaunchSafTreePicker = onLaunchSafTreePicker,
+    onReleaseSafRoot = core.onReleaseSafRoot,
+    onNavigateUp = core.onNavigateUp,
+    onNavigateBreadcrumb = core.onNavigateBreadcrumb,
+    onSearchQueryChange = core.onSearchQueryChange,
+    onFolderClick = ops.onFolderClick,
+    onFileClick = ops.onFileClick,
+    onFileDetailsClick = ops.onFileDetailsClick,
+    onOpenWithExternal = ops.onOpenWithExternal,
+    onShareItem = ops.onShareItem,
+    onEnterSelectionMode = ops.onEnterSelectionMode,
+    onToggleItemSelection = ops.onToggleItemSelection,
+    onToggleSelectAllItems = ops.onToggleSelectAllItems,
+    onClearSelection = ops.onClearSelection,
+    onMoveSelectedItems = ops.onMoveSelectedItems,
+    onCopySelectedItems = ops.onCopySelectedItems,
+    onTrashSelectedItems = ops.onTrashSelectedItems,
+    onMoveToTrash = ops.onMoveToTrash,
+    onShowContextMenu = ops.onShowContextMenu,
+    onDismissContextMenu = ops.onDismissContextMenu,
+    onStartCopy = ops.onStartCopy,
+    onOpenRename = ops.onOpenRename,
+    onConfirmRename = ops.onConfirmRename,
+    onDismissRename = ops.onDismissRename,
+    onOpenCreateDialog = ops.onOpenCreateDialog,
+    onConfirmCreateEntry = ops.onConfirmCreateEntry,
+    onDismissCreateDialog = ops.onDismissCreateDialog,
+    onRetry = ops.onRetry,
+    onDismissDetails = ops.onDismissDetails,
+    onStartMove = ops.onStartMove,
+    onDismissMoveFlow = ops.onDismissMoveFlow,
+    onSwitchPickerRoot = ops.onSwitchPickerRoot,
+    onOpenPickerFolder = ops.onOpenPickerFolder,
+    onNavigatePickerBreadcrumb = ops.onNavigatePickerBreadcrumb,
+    onSelectMoveDestination = ops.onSelectMoveDestination,
+    onBackFromMoveConfirm = ops.onBackFromMoveConfirm,
+    onExecuteMove = ops.onExecuteMove,
+    onDismissConflictDialog = ops.onDismissConflictDialog,
+    onOpenCategory = ops.onOpenCategory,
+    onCloseCategory = ops.onCloseCategory,
+    onOpenCategoryFolder = ops.onOpenCategoryFolder,
+    onCloseCategoryFolder = ops.onCloseCategoryFolder,
+    onRefreshCategorySummary = ops.onRefreshCategorySummary,
+    onRefreshInstalledApps = ops.onRefreshInstalledApps,
+    onCategorySearchChange = ops.onCategorySearchChange,
+    onLaunchApp = ops.onLaunchApp,
+    onOpenAppSystemSettings = ops.onOpenAppSystemSettings,
+    onOpenAppDetails = ops.onOpenAppDetails,
+    onDismissAppDetails = ops.onDismissAppDetails,
+    onEnterTrashSelection = ops.onEnterTrashSelection,
+    onToggleTrashSelection = ops.onToggleTrashSelection,
+    onToggleSelectAllTrash = ops.onToggleSelectAllTrash,
+    onClearTrashSelection = ops.onClearTrashSelection,
+    onRestoreTrash = ops.onRestoreTrash,
+    onRequestPermanentDelete = ops.onRequestPermanentDelete,
+    onConfirmPermanentDelete = ops.onConfirmPermanentDelete,
+    onDismissPermanentDelete = ops.onDismissPermanentDelete,
+    onCloseViewer = extra.onCloseViewer,
+    onDeleteImageFromViewer = extra.onDeleteImageFromViewer,
+    onOpenImageEditor = extra.onOpenImageEditor,
+    onCloseImageEditor = extra.onCloseImageEditor,
+    onSaveEditedImageAsCopy = extra.onSaveEditedImageAsCopy,
+    onSaveEditedImageOverwrite = extra.onSaveEditedImageOverwrite,
+    onOpenVideoEditor = extra.onOpenVideoEditor,
+    onCloseVideoEditor = extra.onCloseVideoEditor,
+    onSaveEditedVideoAsCopy = extra.onSaveEditedVideoAsCopy,
+    onSaveEditedVideoOverwrite = extra.onSaveEditedVideoOverwrite,
+    onChangeTextViewerCharset = extra.onChangeTextViewerCharset,
+    onSaveTextViewerContent = extra.onSaveTextViewerContent,
+    onShowCopiedNotice = extra.onShowCopiedNotice,
+    onOpenCollections = extra.onOpenCollections,
+    onCloseCollections = extra.onCloseCollections,
+    onOpenCollectionDetail = extra.onOpenCollectionDetail,
+    onCloseCollectionDetail = extra.onCloseCollectionDetail,
+    onCollectionSearchChange = extra.onCollectionSearchChange,
+    onOpenCreateCollection = extra.onOpenCreateCollection,
+    onDismissCreateCollection = extra.onDismissCreateCollection,
+    onConfirmCreateCollection = extra.onConfirmCreateCollection,
+    onOpenRenameCollection = extra.onOpenRenameCollection,
+    onDismissRenameCollection = extra.onDismissRenameCollection,
+    onConfirmRenameCollection = extra.onConfirmRenameCollection,
+    onRequestDeleteCollection = extra.onRequestDeleteCollection,
+    onDismissDeleteCollection = extra.onDismissDeleteCollection,
+    onConfirmDeleteCollection = extra.onConfirmDeleteCollection,
+    onOpenAddToCollection = extra.onOpenAddToCollection,
+    onAddSelectedToCollection = extra.onAddSelectedToCollection,
+    onDismissAddToCollectionSheet = extra.onDismissAddToCollectionSheet,
+    onToggleTargetsInCollection = extra.onToggleTargetsInCollection,
+    onRemoveSingleFromCollection = extra.onRemoveSingleFromCollection,
+    onEnterCollectionEntrySelection = extra.onEnterCollectionEntrySelection,
+    onToggleCollectionEntrySelection = extra.onToggleCollectionEntrySelection,
+    onToggleSelectAllCollectionEntries = extra.onToggleSelectAllCollectionEntries,
+    onClearCollectionEntrySelection = extra.onClearCollectionEntrySelection,
+    onRemoveSelectedFromCollection = extra.onRemoveSelectedFromCollection,
+    onRemoveMissingFromCollection = extra.onRemoveMissingFromCollection,
+    onOpenCollectionEntryLocation = extra.onOpenCollectionEntryLocation,
+    onTogglePinCollection = extra.onTogglePinCollection,
+    onOpenStorageAnalysis = extra.onOpenStorageAnalysis,
+    onCloseStorageAnalysis = extra.onCloseStorageAnalysis,
+    onRefreshStorageAnalysis = extra.onRefreshStorageAnalysis,
+    onNavigateStorageAnalysis = extra.onNavigateStorageAnalysis,
+    onSelectStorageAnalysisChartMode = extra.onSelectStorageAnalysisChartMode,
+    onMoveItemsToTrash = extra.onMoveItemsToTrash,
+    onOpenTrashFromDrawer = extra.onOpenTrashFromDrawer,
+    onOpenActivity = extra.onOpenActivity,
+    onCloseActivity = extra.onCloseActivity,
+    onClearActivityLogs = extra.onClearActivityLogs,
+    onOpenAboutApp = extra.onOpenAboutApp,
+    onCloseAboutApp = extra.onCloseAboutApp,
+    onGlobalSearchQueryChange = extra.onGlobalSearchQueryChange,
+    onOpenGlobalSearch = extra.onOpenGlobalSearch,
+    onCloseGlobalSearch = extra.onCloseGlobalSearch,
+    onOpenItemLocation = extra.onOpenItemLocation,
+    onCompleteOnboarding = extra.onCompleteOnboarding,
+    onSearchWithGoogleLens = extra.onSearchWithGoogleLens,
+    onOpenCompressSelected = extra.onOpenCompressSelected,
+    onDismissCompressDialog = extra.onDismissCompressDialog,
+    onConfirmCompressArchive = extra.onConfirmCompressArchive,
+    onOpenExtractArchive = extra.onOpenExtractArchive,
+    onDismissExtractDialog = extra.onDismissExtractDialog,
+    onConfirmExtractZip = extra.onConfirmExtractZip,
+    onAddFilesToZip = extra.onAddFilesToZip,
+    onCreateFolderInZip = extra.onCreateFolderInZip,
+    onRenameZipEntry = extra.onRenameZipEntry,
+    onDeleteZipEntry = extra.onDeleteZipEntry,
+    onOpenConvertDialog = extra.onOpenConvertDialog,
+    onDismissConvertDialog = extra.onDismissConvertDialog,
+    onSelectConvertWorkspaceItems = extra.onSelectConvertWorkspaceItems,
+    onLoadPickerDirectory = extra.onLoadPickerDirectory,
+    onLoadPickerCategoryFiles = extra.onLoadPickerCategoryFiles,
+    onRemoveConvertWorkspaceItem = extra.onRemoveConvertWorkspaceItem,
+    onClearConvertWorkspaceItems = extra.onClearConvertWorkspaceItems,
+    onStartConversion = extra.onStartConversion,
+    onCancelConversion = extra.onCancelConversion,
+    onRequestUsageAccess = onRequestUsageAccess,
+  )
+}
+
+private class CoreCallbacks(viewModel: LocusViewModel) {
+  val onSelectTab = viewModel::selectTab
+  val onOpenSettings = viewModel::openSettings
+  val onCloseSettings = viewModel::closeSettings
+  val onSelectThemeMode = viewModel::updateThemeMode
+  val onSelectUiScalePreset = viewModel::updateUiScalePreset
+  val onSelectMediaGridColumns = viewModel::updateMediaGridColumns
+  val onSelectViewMode = viewModel::updateViewMode
+  val onSelectImageCategoryViewMode = viewModel::updateImageCategoryViewMode
+  val onSelectVideoCategoryViewMode = viewModel::updateVideoCategoryViewMode
+  val onSelectOtherCategoryViewMode = viewModel::updateOtherCategoryViewMode
+  val onToggleShowExtensions = viewModel::updateShowExtensions
+  val onToggleShowSystemApps = viewModel::updateShowSystemApps
+  val onToggleVideoLoop = viewModel::updateVideoLoopEnabled
+  val onSelectVideoSeekSeconds = viewModel::updateVideoSeekSeconds
+  val onSelectVideoQuality = viewModel::updateVideoQuality
+  val onSelectVideoOrientationMode = viewModel::updateVideoOrientationMode
+  val onSelectSort = viewModel::updateSort
+  val onOpenStorageSelector = viewModel::openStorageSelector
+  val onCloseStorageSelector = viewModel::closeStorageSelector
+  val onSwitchRoot = viewModel::switchRoot
+  val onReleaseSafRoot = viewModel::releaseSafStorage
+  val onNavigateUp: () -> Unit = { viewModel.navigateUp() }
+  val onNavigateBreadcrumb = viewModel::navigateToBreadcrumb
+  val onSearchQueryChange = viewModel::onSearchQueryChange
+}
+
+private class FileOpsCallbacks(viewModel: LocusViewModel) {
+  val onFolderClick = viewModel::openFolder
+  val onFileClick = viewModel::requestOpenFile
+  val onFileDetailsClick = viewModel::openFileDetails
+  val onOpenWithExternal = viewModel::openWithExternalApp
+  val onShareItem = viewModel::shareItem
+  val onEnterSelectionMode = viewModel::enterSelectionMode
+  val onToggleItemSelection = viewModel::toggleItemSelection
+  val onToggleSelectAllItems = viewModel::toggleSelectAllCurrentItems
+  val onClearSelection = viewModel::clearSelection
+  val onMoveSelectedItems = viewModel::moveSelectedItems
+  val onCopySelectedItems = viewModel::copySelectedItems
+  val onTrashSelectedItems = viewModel::trashSelectedItems
+  val onMoveToTrash: (com.example.data.StorageItem) -> Unit = { item -> viewModel.moveItemsToTrash(listOf(item)) }
+  val onShowContextMenu = viewModel::showContextMenu
+  val onDismissContextMenu = viewModel::dismissContextMenu
+  val onStartCopy = viewModel::startCopyFlow
+  val onOpenRename = viewModel::openRenameDialog
+  val onConfirmRename = viewModel::confirmRename
+  val onDismissRename = viewModel::dismissRenameDialog
+  val onOpenCreateDialog = viewModel::openCreateDialog
+  val onConfirmCreateEntry = viewModel::createNewEntry
+  val onDismissCreateDialog = viewModel::dismissCreateDialog
+  val onRetry = viewModel::retryCurrentFolder
+  val onDismissDetails = viewModel::dismissFileDetails
+  val onStartMove = viewModel::startMoveFlow
+  val onDismissMoveFlow = viewModel::dismissMoveFlow
+  val onSwitchPickerRoot = viewModel::switchPickerRoot
+  val onOpenPickerFolder = viewModel::openPickerFolder
+  val onNavigatePickerBreadcrumb = viewModel::navigatePickerBreadcrumb
+  val onSelectMoveDestination = viewModel::requestMoveConfirmation
+  val onBackFromMoveConfirm = viewModel::backFromMoveConfirmation
+  val onExecuteMove = viewModel::executeMove
+  val onDismissConflictDialog = viewModel::dismissConflictDialog
+  val onOpenCategory = viewModel::openCategory
+  val onCloseCategory = viewModel::closeCategory
+  val onOpenCategoryFolder = viewModel::openCategoryFolder
+  val onCloseCategoryFolder = viewModel::closeCategoryFolder
+  val onRefreshCategorySummary = viewModel::loadCategorySummary
+  val onRefreshInstalledApps: () -> Unit = { viewModel.loadInstalledApps() }
+  val onCategorySearchChange = viewModel::onCategorySearchQueryChange
+  val onLaunchApp = viewModel::launchInstalledApp
+  val onOpenAppSystemSettings = viewModel::openInstalledAppSystemSettings
+  val onOpenAppDetails = viewModel::openInstalledAppDetails
+  val onDismissAppDetails = viewModel::dismissInstalledAppDetails
+  val onEnterTrashSelection = viewModel::enterTrashSelection
+  val onToggleTrashSelection = viewModel::toggleTrashSelection
+  val onToggleSelectAllTrash = viewModel::toggleSelectAllTrash
+  val onClearTrashSelection = viewModel::clearTrashSelection
+  val onRestoreTrash = viewModel::restoreTrashEntries
+  val onRequestPermanentDelete = viewModel::requestPermanentDelete
+  val onConfirmPermanentDelete = viewModel::confirmPermanentDelete
+  val onDismissPermanentDelete = viewModel::dismissPermanentDeleteDialog
+}
+
+private class FeatureCallbacks(
+  viewModel: LocusViewModel,
+  context: android.content.Context,
+  coroutineScope: kotlinx.coroutines.CoroutineScope,
+  snackbarHostState: SnackbarHostState,
+) {
+  val onCloseViewer = viewModel::closeViewer
+  val onDeleteImageFromViewer = viewModel::deleteImageFromViewer
+  val onOpenImageEditor = viewModel::openImageEditor
+  val onCloseImageEditor = viewModel::closeImageEditor
+  val onSaveEditedImageAsCopy = viewModel::saveEditedImageAsCopy
+  val onSaveEditedImageOverwrite = viewModel::saveEditedImageOverwrite
+  val onOpenVideoEditor = viewModel::openVideoEditor
+  val onCloseVideoEditor = viewModel::closeVideoEditor
+  val onSaveEditedVideoAsCopy = viewModel::saveEditedVideoAsCopy
+  val onSaveEditedVideoOverwrite = viewModel::saveEditedVideoOverwrite
+  val onChangeTextViewerCharset = viewModel::changeTextViewerCharset
+  val onSaveTextViewerContent = viewModel::saveTextViewerContent
+  val onShowCopiedNotice: () -> Unit = {
+    coroutineScope.launch {
+      snackbarHostState.showSnackbar(context.getString(R.string.viewer_text_copied))
+    }
+  }
+  val onOpenCollections = viewModel::openCollections
+  val onCloseCollections = viewModel::closeCollections
+  val onOpenCollectionDetail = viewModel::openCollectionDetail
+  val onCloseCollectionDetail = viewModel::closeCollectionDetail
+  val onCollectionSearchChange = viewModel::onCollectionSearchQueryChange
+  val onOpenCreateCollection = viewModel::openCreateCollectionDialog
+  val onDismissCreateCollection = viewModel::dismissCreateCollectionDialog
+  val onConfirmCreateCollection = viewModel::createCollection
+  val onOpenRenameCollection = viewModel::openRenameCollectionDialog
+  val onDismissRenameCollection = viewModel::dismissRenameCollectionDialog
+  val onConfirmRenameCollection = viewModel::updateCollection
+  val onRequestDeleteCollection = viewModel::requestDeleteCollection
+  val onDismissDeleteCollection = viewModel::dismissDeleteCollectionDialog
+  val onConfirmDeleteCollection = viewModel::confirmDeleteCollection
+  val onOpenAddToCollection = viewModel::openAddToCollectionSheet
+  val onAddSelectedToCollection = viewModel::addSelectedToCollection
+  val onDismissAddToCollectionSheet = viewModel::dismissAddToCollectionSheet
+  val onToggleTargetsInCollection = viewModel::toggleTargetsInCollection
+  val onRemoveSingleFromCollection: (String) -> Unit = { itemPath ->
+    viewModel.removeItemsFromActiveCollection(listOf(itemPath))
+  }
+  val onEnterCollectionEntrySelection = viewModel::enterCollectionItemSelection
+  val onToggleCollectionEntrySelection = viewModel::toggleCollectionItemSelection
+  val onToggleSelectAllCollectionEntries = viewModel::toggleSelectAllCollectionItems
+  val onClearCollectionEntrySelection = viewModel::clearCollectionSelection
+  val onRemoveSelectedFromCollection = viewModel::removeSelectedCollectionItems
+  val onRemoveMissingFromCollection = viewModel::removeMissingFromActiveCollection
+  val onOpenCollectionEntryLocation = viewModel::openLocationInMainStorage
+  val onTogglePinCollection = viewModel::toggleCollectionPinned
+  val onOpenStorageAnalysis = viewModel::openStorageAnalysis
+  val onCloseStorageAnalysis: () -> Unit = { viewModel.navigateStorageAnalysisBack() }
+  val onRefreshStorageAnalysis = viewModel::refreshStorageAnalysis
+  val onNavigateStorageAnalysis = viewModel::navigateStorageAnalysis
+  val onSelectStorageAnalysisChartMode = viewModel::setStorageAnalysisChartMode
+  val onMoveItemsToTrash = viewModel::moveItemsToTrash
+  val onOpenTrashFromDrawer = viewModel::openTrashFromDrawer
+  val onOpenActivity = viewModel::openActivity
+  val onCloseActivity = viewModel::closeActivity
+  val onClearActivityLogs = viewModel::clearActivityLogs
+  val onOpenAboutApp = viewModel::openAboutApp
+  val onCloseAboutApp = viewModel::closeAboutApp
+  val onGlobalSearchQueryChange = viewModel::onGlobalSearchQueryChange
+  val onOpenGlobalSearch = viewModel::openGlobalSearch
+  val onCloseGlobalSearch = viewModel::closeGlobalSearch
+  val onOpenItemLocation = viewModel::openLocationInMainStorage
+  val onCompleteOnboarding = viewModel::completeOnboarding
+  val onSearchWithGoogleLens = viewModel::searchWithGoogleLens
+  val onOpenCompressSelected = viewModel::openCompressDialogForSelected
+  val onDismissCompressDialog = viewModel::dismissCompressDialog
+  val onConfirmCompressArchive = viewModel::confirmCompressArchive
+  val onOpenExtractArchive = viewModel::openExtractDialog
+  val onDismissExtractDialog = viewModel::dismissExtractDialog
+  val onConfirmExtractZip = viewModel::confirmExtractZip
+  val onAddFilesToZip = viewModel::addFilesToActiveZip
+  val onCreateFolderInZip = viewModel::createFolderInActiveZip
+  val onRenameZipEntry = viewModel::renameEntryInActiveZip
+  val onDeleteZipEntry = viewModel::deleteEntryFromActiveZip
+  val onOpenConvertDialog = viewModel::openConvertDialog
+  val onDismissConvertDialog = viewModel::dismissConvertDialog
+  val onSelectConvertWorkspaceItems = viewModel::selectConvertWorkspaceItems
+  val onLoadPickerDirectory: suspend (String) -> Result<List<com.example.data.StorageItem>> =
+    viewModel::loadPickerDirectory
+  val onLoadPickerCategoryFiles: suspend (com.example.data.ManagementCategory) -> Result<List<com.example.data.StorageItem>> =
+    viewModel::loadPickerCategoryFiles
+  val onRemoveConvertWorkspaceItem = viewModel::removeConvertWorkspaceItem
+  val onClearConvertWorkspaceItems = viewModel::clearConvertWorkspaceItems
+  val onStartConversion = viewModel::startConversion
+  val onCancelConversion = viewModel::cancelConversion
 }

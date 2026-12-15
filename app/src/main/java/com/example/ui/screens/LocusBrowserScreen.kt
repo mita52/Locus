@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
@@ -345,18 +344,11 @@ fun LocusBrowserScreen(
   onLoadPickerCategoryFiles: suspend (ManagementCategory) -> Result<List<StorageItem>> = {
     Result.success(emptyList())
   },
-  onConnectGoogleDrive: () -> Unit = {},
-  onDisconnectCloudDrive: (StorageRoot) -> Unit = {},
-  onStageCloudItem: (suspend (StorageItem) -> StorageItem?)? = null,
   onRemoveConvertWorkspaceItem: (StorageItem) -> Unit = {},
   onClearConvertWorkspaceItems: () -> Unit = {},
   onStartConversion: (List<StorageItem>, ConversionTargetFormat, ConversionOptions, Boolean) -> Unit = { _, _, _, _ -> },
   onCancelConversion: () -> Unit = {},
   onRequestUsageAccess: () -> Unit = {},
-  onOpenCloudLocation: () -> Unit = {},
-  onCloseCloudLocation: () -> Unit = {},
-  onRefreshCloudAccount: () -> Unit = {},
-  onOpenCloudDriveBrowser: () -> Unit = {},
 ) {
   val activeViewer = uiState.activeViewer
   val viewerSlotCache = remember { mutableStateMapOf<String, ActiveViewerState>() }
@@ -372,7 +364,6 @@ fun LocusBrowserScreen(
       uiState.isStorageAnalysisOpen -> "storage_analysis"
       uiState.isActivityOpen -> "activity"
       uiState.isAboutAppOpen -> "about"
-      uiState.isCloudScreenOpen -> "cloud"
       uiState.isCollectionsOpen -> "collections"
       uiState.isGlobalSearchOpen -> "global_search"
       else -> "browser"
@@ -500,26 +491,6 @@ fun LocusBrowserScreen(
       return@AnimatedContent
     }
 
-    if (currentKey == "cloud") {
-      CloudLocationScreen(
-        cloudDriveAccount = uiState.cloudDriveAccount,
-        driveRoot = uiState.storageRoots.firstOrNull { it.isCloud },
-        isConnecting = uiState.isConnectingCloudDrive,
-        backHandlerEnabled = isCurrentScreen,
-        onBack = onCloseCloudLocation,
-        onConnectGoogleDrive = onConnectGoogleDrive,
-        onOpenDriveBrowser = onOpenCloudDriveBrowser,
-        onRefreshAccount = onRefreshCloudAccount,
-        onDisconnectGoogleDrive = {
-          val driveRoot =
-            uiState.storageRoots.firstOrNull { it.isCloud }
-              ?: com.example.data.GoogleDrivePathUtils.buildStorageRoot(uiState.cloudDriveAccount)
-          onDisconnectCloudDrive(driveRoot)
-        },
-      )
-      return@AnimatedContent
-    }
-
     if (currentKey.startsWith("viewer:")) {
       val slotViewer =
         if (isCurrentScreen && activeViewer != null) activeViewer else viewerSlotCache[currentKey]
@@ -538,7 +509,6 @@ fun LocusBrowserScreen(
               onDelete = onDeleteImageFromViewer,
               onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
               onGoogleLens = onSearchWithGoogleLens,
-              onStageCloudItem = onStageCloudItem,
             )
           }
           is ActiveViewerState.ImageEditor -> {
@@ -813,12 +783,6 @@ fun LocusBrowserScreen(
             } else {
               onFileClick(item)
             }
-          },
-          isCloudSelected = uiState.isCloudScreenOpen,
-          cloudDriveAccount = uiState.cloudDriveAccount,
-          onOpenCloudLocation = {
-            drawerScope.launch { drawerState.close() }
-            onOpenCloudLocation()
           },
         )
       },
@@ -1115,9 +1079,6 @@ fun LocusBrowserScreen(
         onAddExternalSaf = onLaunchSafTreePicker,
         onReleaseSafRoot = onReleaseSafRoot,
         onDismiss = onCloseStorageSelector,
-        isConnectingGoogleDrive = uiState.isConnectingCloudDrive,
-        onConnectGoogleDrive = onConnectGoogleDrive,
-        onDisconnectCloudDrive = onDisconnectCloudDrive,
       )
     }
 
@@ -1158,7 +1119,6 @@ fun LocusBrowserScreen(
     !uiState.isSettingsOpen &&
     !uiState.isActivityOpen &&
     !uiState.isAboutAppOpen &&
-    !uiState.isCloudScreenOpen &&
     activeViewer == null
   ) {
     val moveState = uiState.movePickerState
@@ -1184,7 +1144,6 @@ fun LocusBrowserScreen(
     !uiState.isStorageAnalysisOpen &&
     !uiState.isActivityOpen &&
     !uiState.isAboutAppOpen &&
-    !uiState.isCloudScreenOpen &&
     activeViewer == null
   ) {
     val details = uiState.selectedFileDetails
@@ -1242,8 +1201,7 @@ fun LocusBrowserScreen(
     !uiState.showOnboarding &&
     !uiState.isSettingsOpen &&
     !uiState.isActivityOpen &&
-    !uiState.isAboutAppOpen &&
-    !uiState.isCloudScreenOpen
+    !uiState.isAboutAppOpen
   ) {
     val compressTargets = uiState.compressTargets
     if (compressTargets != null && compressTargets.isNotEmpty()) {
@@ -1316,41 +1274,6 @@ fun LocusBrowserScreen(
         onCancelConversion = onCancelConversion,
         onDismiss = onDismissConvertDialog,
       )
-    }
-  }
-
-  AnimatedVisibility(
-    visible = uiState.isStagingCloudFiles,
-    enter = fadeIn(tween(150)),
-    exit = fadeOut(tween(150)),
-    modifier =
-      Modifier.align(Alignment.TopCenter)
-        .statusBarsPadding()
-        .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-  ) {
-    Surface(
-      shape = RoundedCornerShape(24.dp),
-      color = MaterialTheme.colorScheme.secondaryContainer,
-      contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-      tonalElevation = 6.dp,
-      shadowElevation = 4.dp,
-      modifier = Modifier.testTag("cloud_staging_banner"),
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        CircularProgressIndicator(
-          modifier = Modifier.size(16.dp),
-          strokeWidth = 2.dp,
-          color = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        Text(
-          text = stringResource(R.string.cloud_google_drive_staging_message),
-          style = MaterialTheme.typography.labelLarge,
-        )
-      }
     }
   }
   }
@@ -1426,7 +1349,6 @@ private fun LocusTopHeader(
           Icon(
             imageVector =
               when (activeRoot.kind) {
-                StorageKind.GOOGLE_DRIVE -> Icons.Rounded.Cloud
                 StorageKind.SAF_TREE, StorageKind.EXTERNAL_VOLUME -> Icons.Rounded.SdStorage
                 StorageKind.INTERNAL -> Icons.Rounded.Storage
               },

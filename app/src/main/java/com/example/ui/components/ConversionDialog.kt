@@ -654,7 +654,7 @@ fun ConversionConfiguratorPanel(
     // Destination hint pill
     val first = targets.first()
     val savesInSameFolder =
-      (!first.isSaf && !first.isCloud && first.parentPath.isNotBlank()) ||
+      (!first.isSaf && first.parentPath.isNotBlank()) ||
         (first.isSaf && !first.safTreeUri.isNullOrBlank() && first.parentPath.startsWith("content://"))
     Row(
       verticalAlignment = Alignment.CenterVertically,

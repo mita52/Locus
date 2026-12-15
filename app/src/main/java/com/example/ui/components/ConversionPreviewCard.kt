@@ -1125,7 +1125,7 @@ private data class AudioPreviewMeta(
 )
 
 private fun resolvePreviewUri(item: StorageItem): Uri {
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {
     Uri.parse(targetPath)
   } else {
@@ -1147,7 +1147,7 @@ private fun formatDurationMs(ms: Long): String {
 }
 
 private fun readImageDimensions(context: Context, item: StorageItem): Pair<Int, Int>? {
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return runCatching {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {
@@ -1186,7 +1186,7 @@ private fun readVideoPreviewMeta(
   mediaUri: Uri,
 ): VideoPreviewMeta {
   val retriever = MediaMetadataRetriever()
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return try {
     if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {
       retriever.setDataSource(context, mediaUri)
@@ -1217,7 +1217,7 @@ private fun readAudioPreviewMeta(
   mediaUri: Uri,
 ): AudioPreviewMeta {
   val retriever = MediaMetadataRetriever()
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return try {
     if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {
       retriever.setDataSource(context, mediaUri)
@@ -1237,7 +1237,7 @@ private fun readAudioPreviewMeta(
 }
 
 private fun readPdfPageCount(context: Context, item: StorageItem): Int? {
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return runCatching {
     val pfd =
       if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {
@@ -1253,7 +1253,7 @@ private fun readPdfPageCount(context: Context, item: StorageItem): Int? {
 }
 
 private fun readTextPreviewSnippet(context: Context, item: StorageItem): Pair<String?, String?> {
-  val targetPath = item.effectiveLocalPath
+  val targetPath = item.path
   return runCatching {
     val stream =
       if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true)) {

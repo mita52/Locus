@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOff
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SdStorage
@@ -220,7 +219,6 @@ private fun FolderPickerSection(
         storageRoots.forEach { root ->
           val rootIcon =
             when {
-              root.isCloud -> Icons.Rounded.Cloud
               root.isSaf -> Icons.Rounded.SdStorage
               else -> Icons.Rounded.PhoneAndroid
             }

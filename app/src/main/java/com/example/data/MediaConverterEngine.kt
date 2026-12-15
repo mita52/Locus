@@ -74,7 +74,7 @@ internal object MediaConverterEngine {
     destFile: File,
     onProgress: (Int) -> Unit,
   ) {
-    val meta = VideoEditorEngine.probeVideoMetadata(context, sourceItem.effectiveLocalPath)
+    val meta = VideoEditorEngine.probeVideoMetadata(context, sourceItem.path)
     val videoEffects = mutableListOf<androidx.media3.common.Effect>()
     val heightCap = options.videoMaxHeightPx
     if (heightCap != null && heightCap > 0) {
@@ -550,7 +550,7 @@ internal object MediaConverterEngine {
     }
 
   private fun parseUri(item: StorageItem): Uri {
-    val targetPath = item.effectiveLocalPath
+    val targetPath = item.path
     return if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true) || targetPath.startsWith("file://", ignoreCase = true)) {
       Uri.parse(targetPath)
     } else {
@@ -559,7 +559,7 @@ internal object MediaConverterEngine {
   }
 
   private fun setExtractorSource(context: Context, extractor: MediaExtractor, item: StorageItem) {
-    val targetPath = item.effectiveLocalPath
+    val targetPath = item.path
     if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true) || targetPath.startsWith("file://", ignoreCase = true)) {
       val uri = Uri.parse(targetPath)
       val directOk = runCatching { extractor.setDataSource(context, uri, null) }.isSuccess
@@ -578,7 +578,7 @@ internal object MediaConverterEngine {
   }
 
   private fun setRetrieverSource(context: Context, retriever: MediaMetadataRetriever, item: StorageItem) {
-    val targetPath = item.effectiveLocalPath
+    val targetPath = item.path
     if (item.isSaf || targetPath.startsWith("content://", ignoreCase = true) || targetPath.startsWith("file://", ignoreCase = true)) {
       val uri = Uri.parse(targetPath)
       val directOk = runCatching { retriever.setDataSource(context, uri) }.isSuccess

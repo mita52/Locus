@@ -202,7 +202,7 @@ fun VideoEditorScreen(
     AudioPlaybackService.stopPlayback(context)
     isProbing = true
     loadError = false
-    val sourcePath = item.effectiveLocalPath
+    val sourcePath = item.path
     val meta = VideoEditorEngine.probeVideoMetadata(context, sourcePath)
     val initialClip =
       VideoClipSegment(

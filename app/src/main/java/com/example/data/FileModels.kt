@@ -8,7 +8,6 @@ enum class StorageKind {
   INTERNAL,
   EXTERNAL_VOLUME,
   SAF_TREE,
-  GOOGLE_DRIVE,
 }
 
 data class UnmountedExternalVolume(
@@ -28,11 +27,7 @@ data class StorageRoot(
   val treeUriString: String? = null,
   val rootDocumentId: String? = null,
   val accessNote: String? = null,
-  val accountEmail: String? = null,
-) {
-  val isCloud: Boolean
-    get() = kind == StorageKind.GOOGLE_DRIVE
-}
+)
 
 data class BreadcrumbNode(
   val path: String,
@@ -40,9 +35,6 @@ data class BreadcrumbNode(
   val isSaf: Boolean = false,
   val safTreeUri: String? = null,
   val safDocumentId: String? = null,
-  val isCloud: Boolean = false,
-  val cloudFileId: String? = null,
-  val cloudThumbnailUrl: String? = null,
 )
 
 data class StorageItem(
@@ -57,15 +49,7 @@ data class StorageItem(
   val isSaf: Boolean = false,
   val safTreeUri: String? = null,
   val safDocumentId: String? = null,
-  val isCloud: Boolean = false,
-  val cloudFileId: String? = null,
-  val cloudThumbnailUrl: String? = null,
-  val localCachePath: String? = null,
-  val cloudWorkspaceMimeType: String? = null,
-) {
-  val effectiveLocalPath: String
-    get() = localCachePath ?: path
-}
+)
 
 data class FileExtraMetadata(
   val childFolderCount: Int? = null,
@@ -437,12 +421,6 @@ object FileFormatUtils {
       }
     }
 
-    if (parentPath.startsWith("gdrive://")) {
-      val cloudRootLabel =
-        roots.firstOrNull { it.isCloud }?.displayName?.ifBlank { null } ?: "Google ドライブ"
-      return cloudRootLabel
-    }
-
     if (parentPath.startsWith("content://")) {
       val safRoot = roots.firstOrNull { it.isSaf && (parentPath == it.path || (!it.treeUriString.isNullOrBlank() && parentPath.startsWith(it.treeUriString.substringBefore("/tree/")))) }
       val decoded =
@@ -461,7 +439,7 @@ object FileFormatUtils {
 
     val matchingLocalRoot =
       roots
-        .filter { !it.isSaf && !it.isCloud }
+        .filter { !it.isSaf }
         .filter { root ->
           val rootAbs = root.path.replace('\\', '/').trimEnd('/')
           normalizedParent == rootAbs || normalizedParent.startsWith("$rootAbs/")

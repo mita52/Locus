@@ -138,7 +138,7 @@ internal object DocumentAndImageConverter {
     var stagedTempPdf: File? = null
     val pfd =
       if (!pdfItem.isSaf) {
-        val f = File(pdfItem.effectiveLocalPath)
+        val f = File(pdfItem.path)
         if (!f.exists() || !f.canRead()) throw IOException("PDFファイルが見つかりません")
         ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
       } else {
@@ -532,10 +532,10 @@ internal object DocumentAndImageConverter {
       val decoded =
         runCatching {
           val source =
-            if (item.isSaf || item.effectiveLocalPath.startsWith("content://", ignoreCase = true)) {
+            if (item.isSaf || item.path.startsWith("content://", ignoreCase = true)) {
               ImageDecoder.createSource(context.contentResolver, Uri.parse(item.path))
             } else {
-              ImageDecoder.createSource(File(item.effectiveLocalPath))
+              ImageDecoder.createSource(File(item.path))
             }
           ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -671,10 +671,10 @@ internal object DocumentAndImageConverter {
   }
 
   private fun openInputStream(context: Context, item: StorageItem): InputStream? {
-    return if (item.isSaf || item.effectiveLocalPath.startsWith("content://", ignoreCase = true)) {
+    return if (item.isSaf || item.path.startsWith("content://", ignoreCase = true)) {
       runCatching { context.contentResolver.openInputStream(Uri.parse(item.path)) }.getOrNull()
     } else {
-      val f = File(item.effectiveLocalPath)
+      val f = File(item.path)
       if (f.exists() && f.canRead()) runCatching { FileInputStream(f) }.getOrNull() else null
     }
   }

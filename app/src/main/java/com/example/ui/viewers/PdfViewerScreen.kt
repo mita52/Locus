@@ -216,7 +216,7 @@ fun PdfViewerScreen(
               context.contentResolver.openFileDescriptor(Uri.parse(item.path), "r")
                 ?: throw IllegalStateException("ファイルを開けません")
             } else {
-              val file = File(item.effectiveLocalPath)
+              val file = File(item.path)
               if (!file.exists() || !file.canRead()) {
                 throw IllegalStateException("ファイルが見つからないか読み取れません")
               }

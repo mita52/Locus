@@ -42,7 +42,7 @@ object FileOpener {
     return if (item.isSaf) {
       Uri.parse(item.path)
     } else {
-      Uri.fromFile(File(item.effectiveLocalPath))
+      Uri.fromFile(File(item.path))
     }
   }
 
@@ -211,17 +211,7 @@ object FileOpener {
       return uri
     }
 
-    if (item.isCloud) {
-      val stagedSource =
-        item.localCachePath?.let { path ->
-          runCatching { File(path).canonicalFile }.getOrNull()
-        } ?: return null
-      if (!stagedSource.exists() || !stagedSource.isFile || !stagedSource.canRead()) return null
-      val sharedCopy = stageExternalVolumeFile(context, stagedSource) ?: return null
-      return runCatching { FileProvider.getUriForFile(context, authority, sharedCopy) }.getOrNull()
-    }
-
-    val canonical = runCatching { File(item.effectiveLocalPath).canonicalFile }.getOrNull() ?: return null
+    val canonical = runCatching { File(item.path).canonicalFile }.getOrNull() ?: return null
     val primaryRoot =
       runCatching { Environment.getExternalStorageDirectory().canonicalFile }.getOrNull()
     val externalVolumeRoots = getNonPrimaryExternalVolumeRoots(context)

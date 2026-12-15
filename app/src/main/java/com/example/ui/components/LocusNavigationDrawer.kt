@@ -26,7 +26,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
@@ -34,7 +33,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,7 +60,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.CloudDriveAccount
 import com.example.data.CollectionRepository
 import com.example.data.FileCollectionSummary
 import com.example.data.FileFormatUtils
@@ -92,9 +89,6 @@ fun LocusNavigationDrawerSheet(
   onGlobalSearchQueryChange: (String) -> Unit = {},
   onOpenGlobalSearchScreen: () -> Unit = {},
   onOpenGlobalSearchResult: (StorageItem) -> Unit = {},
-  isCloudSelected: Boolean = false,
-  cloudDriveAccount: CloudDriveAccount? = null,
-  onOpenCloudLocation: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -187,47 +181,6 @@ fun LocusNavigationDrawerSheet(
       )
 
       Spacer(modifier = Modifier.height(4.dp))
-
-      // クラウドアクセス
-      val isCloudConnected = cloudDriveAccount?.isConnected == true
-      NavigationDrawerItem(
-        label = {
-          Text(
-            text = stringResource(R.string.drawer_cloud),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        },
-        icon = {
-          Icon(
-            imageVector = if (isCloudConnected) Icons.Rounded.CloudDone else Icons.Outlined.Cloud,
-            contentDescription = null,
-          )
-        },
-        badge =
-          if (isCloudConnected) {
-            {
-              Surface(
-                shape = RoundedCornerShape(50),
-                color = colors.primaryContainer,
-              ) {
-                Text(
-                  text = stringResource(R.string.drawer_cloud_connected_badge),
-                  style = typography.labelSmall,
-                  color = colors.onPrimaryContainer,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-              }
-            }
-          } else {
-            null
-          },
-        selected = isCloudSelected,
-        onClick = onOpenCloudLocation,
-        shape = RoundedCornerShape(14.dp),
-        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = colors.surfaceContainerLow),
-        modifier = Modifier.height(48.dp).testTag("drawer_item_cloud"),
-      )
 
       // 2. ストレージ分析
       NavigationDrawerItem(

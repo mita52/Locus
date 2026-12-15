@@ -49,7 +49,7 @@ object ImageEditorRenderer {
   }
 
   private fun resolveLocalReadableFile(item: StorageItem): File? {
-    val targetPath = item.effectiveLocalPath
+    val targetPath = item.path
     val localPath =
       if (targetPath.startsWith("file://", ignoreCase = true)) {
         runCatching { Uri.parse(targetPath).path }.getOrNull()
