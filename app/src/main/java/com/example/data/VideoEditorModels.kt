@@ -7,23 +7,42 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToLong
 
-enum class VideoEditorPrimaryTab(@StringRes val labelRes: Int) {
-  EDITOR(R.string.video_editor_tab_editor),
-  AUDIO(R.string.video_editor_tab_audio),
-  CAPTION(R.string.video_editor_tab_caption),
-  ASPECT_RATIO(R.string.video_editor_tab_aspect_ratio),
-  ADJUST(R.string.video_editor_tab_adjust),
+sealed interface VideoEditorSelection {
+  data object None : VideoEditorSelection
+  data class Clip(val clipId: Long) : VideoEditorSelection
+  data class Audio(val audioId: Long) : VideoEditorSelection
+  data class Caption(val captionId: Long) : VideoEditorSelection
 }
 
-enum class VideoEditorSubTool(@StringRes val labelRes: Int) {
-  TRIM_CUT(R.string.video_editor_tool_trim),
+enum class VideoEditorRootTab(@StringRes val labelRes: Int) {
+  ASSETS(R.string.video_editor_tab_assets),
+  TEXT(R.string.video_editor_tab_text),
+  ADJUST(R.string.video_editor_tab_adjust),
+  ASPECT_RATIO(R.string.video_editor_tab_aspect_ratio),
+}
+
+enum class VideoClipContextTool(@StringRes val labelRes: Int) {
+  REPLACE(R.string.video_editor_tool_replace),
+  DELETE(R.string.video_editor_tool_delete),
+  SPLIT(R.string.video_editor_tool_split),
   SPEED(R.string.video_editor_tool_speed),
   VOLUME(R.string.video_editor_tool_volume),
   CROP(R.string.video_editor_tool_crop),
-  SPLIT(R.string.video_editor_tool_split),
   COPY(R.string.video_editor_tool_copy),
-  DELETE(R.string.video_editor_tool_delete),
+  ADJUST(R.string.video_editor_tab_adjust),
+}
+
+enum class VideoAudioContextTool(@StringRes val labelRes: Int) {
+  VOLUME(R.string.video_editor_tool_volume),
+  MUTE(R.string.video_editor_mute_clip),
   REPLACE(R.string.video_editor_tool_replace),
+  DELETE(R.string.video_editor_tool_delete),
+}
+
+enum class VideoCaptionContextTool(@StringRes val labelRes: Int) {
+  EDIT(R.string.video_editor_caption_edit),
+  STYLE(R.string.video_editor_caption_style),
+  DELETE(R.string.video_editor_tool_delete),
 }
 
 enum class VideoAspectRatio(
@@ -514,6 +533,29 @@ object VideoTimelineUtils {
         timelineStartMs = newTimelineStartMs.coerceIn(0L, maxTimelineStart),
         trimStartMs = safeStart,
         trimEndMs = safeEnd,
+      )
+    }
+  }
+
+  fun replaceAudioClip(
+    doc: VideoEditorDocumentState,
+    audioId: Long,
+    newUriString: String,
+    newDisplayName: String,
+    newSourceDurationMs: Long,
+  ): VideoEditorDocumentState {
+    val safeDur = newSourceDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
+    val totalVideo = doc.totalDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
+    return updateAudioClip(doc, audioId) { clip ->
+      val maxLen = (totalVideo - clip.timelineStartMs).coerceAtLeast(MIN_CLIP_DURATION_MS)
+      val nextTrimEnd =
+        safeDur.coerceAtMost(maxLen).coerceAtLeast(MIN_CLIP_DURATION_MS.coerceAtMost(safeDur))
+      clip.copy(
+        uriString = newUriString,
+        displayName = newDisplayName,
+        sourceDurationMs = safeDur,
+        trimStartMs = 0L,
+        trimEndMs = nextTrimEnd,
       )
     }
   }

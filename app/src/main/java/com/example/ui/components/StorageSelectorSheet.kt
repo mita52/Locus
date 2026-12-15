@@ -22,10 +22,12 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +63,9 @@ fun StorageSelectorSheet(
   onAddExternalSaf: () -> Unit,
   onReleaseSafRoot: (StorageRoot) -> Unit,
   onDismiss: () -> Unit,
+  isConnectingGoogleDrive: Boolean = false,
+  onConnectGoogleDrive: () -> Unit = {},
+  onDisconnectCloudDrive: (StorageRoot) -> Unit = {},
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val colors = MaterialTheme.colorScheme
@@ -95,17 +100,54 @@ fun StorageSelectorSheet(
 
       Spacer(modifier = Modifier.height(16.dp))
 
+      val deviceRoots = storageRoots.filter { !it.isCloud }
+      val cloudRoots = storageRoots.filter { it.isCloud }
+
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        storageRoots.forEach { root ->
+        deviceRoots.forEach { root ->
           val isActive = root.path == activeRoot?.path
           StorageVolumeCard(
             root = root,
             isActive = isActive,
             onClick = { onSelectRoot(root) },
-            onReleaseSaf = if (root.isSaf) ({ onReleaseSafRoot(root) }) else null,
+            onRelease = if (root.isSaf) ({ onReleaseSafRoot(root) }) else null,
           )
         }
       }
+
+      Spacer(modifier = Modifier.height(18.dp))
+      Text(
+        text = stringResource(R.string.cloud_section_title),
+        style = typography.labelLarge,
+        color = colors.onSurfaceVariant,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+
+      if (cloudRoots.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          cloudRoots.forEach { root ->
+            val isActive = root.path == activeRoot?.path
+            StorageVolumeCard(
+              root = root,
+              isActive = isActive,
+              onClick = { onSelectRoot(root) },
+              onRelease = { onDisconnectCloudDrive(root) },
+            )
+          }
+        }
+      } else {
+        GoogleDriveConnectCard(
+          isConnecting = isConnectingGoogleDrive,
+          onConnect = onConnectGoogleDrive,
+        )
+      }
+
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = stringResource(R.string.cloud_coming_soon_hint),
+        style = typography.labelSmall,
+        color = colors.onSurfaceVariant,
+      )
 
       if (unmountedVolumes.isNotEmpty()) {
         Spacer(modifier = Modifier.height(18.dp))
@@ -208,11 +250,90 @@ fun StorageSelectorSheet(
 }
 
 @Composable
+private fun GoogleDriveConnectCard(
+  isConnecting: Boolean,
+  onConnect: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Surface(
+    color = colors.surfaceContainerLow,
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(0.5.dp, colors.outlineVariant),
+    modifier = Modifier.fillMaxWidth().testTag("cloud_google_drive_connect_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier =
+            Modifier.size(40.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(colors.primaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Cloud,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(R.string.cloud_google_drive_title),
+            style = typography.titleSmall,
+            color = colors.onSurface,
+          )
+          Text(
+            text = stringResource(R.string.cloud_google_drive_desc),
+            style = typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
+        }
+      }
+
+      Button(
+        onClick = onConnect,
+        enabled = !isConnecting,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("cloud_google_drive_connect_button"),
+      ) {
+        if (isConnecting) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = colors.onPrimary,
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(stringResource(R.string.cloud_google_drive_connecting))
+        } else {
+          Icon(
+            imageVector = Icons.Rounded.Cloud,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(stringResource(R.string.cloud_google_drive_connect_button))
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun StorageVolumeCard(
   root: StorageRoot,
   isActive: Boolean,
   onClick: () -> Unit,
-  onReleaseSaf: (() -> Unit)?,
+  onRelease: (() -> Unit)?,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -227,6 +348,7 @@ private fun StorageVolumeCard(
         } else {
           Icons.Rounded.SdStorage
         }
+      StorageKind.GOOGLE_DRIVE -> Icons.Rounded.Cloud
     }
 
   val kindLabel =
@@ -234,6 +356,12 @@ private fun StorageVolumeCard(
       StorageKind.INTERNAL -> stringResource(R.string.storage_kind_internal)
       StorageKind.EXTERNAL_VOLUME -> stringResource(R.string.storage_kind_external_volume)
       StorageKind.SAF_TREE -> stringResource(R.string.storage_kind_saf)
+      StorageKind.GOOGLE_DRIVE ->
+        if (!root.accountEmail.isNullOrBlank()) {
+          stringResource(R.string.cloud_google_drive_connected_account, root.accountEmail)
+        } else {
+          stringResource(R.string.storage_kind_cloud)
+        }
     }
 
   Surface(
@@ -301,10 +429,12 @@ private fun StorageVolumeCard(
           )
         }
 
-        if (onReleaseSaf != null) {
+        if (onRelease != null) {
           IconButton(
-            onClick = onReleaseSaf,
-            modifier = Modifier.minimumInteractiveComponentSize(),
+            onClick = onRelease,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag(if (root.isCloud) "cloud_disconnect_button" else "saf_release_button"),
           ) {
             Icon(
               imageVector = Icons.Outlined.LinkOff,

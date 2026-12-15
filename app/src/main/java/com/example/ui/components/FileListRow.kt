@@ -25,14 +25,17 @@ import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ConversionCapabilityAnalyzer
 import com.example.data.FileFormatUtils
 import com.example.data.StorageItem
 import com.example.data.ViewerType
@@ -85,6 +89,10 @@ fun FileListRow(
   onActionShare: () -> Unit,
   onActionAddToCollection: () -> Unit = {},
   onActionEdit: (() -> Unit)? = null,
+  onActionExtract: (() -> Unit)? = null,
+  onActionConvert: (() -> Unit)? = null,
+  onActionOpenLocation: (() -> Unit)? = null,
+  locationHint: String? = null,
   showDivider: Boolean,
   modifier: Modifier = Modifier,
 ) {
@@ -175,6 +183,16 @@ fun FileListRow(
             )
           }
         }
+
+        if (!locationHint.isNullOrBlank()) {
+          Text(
+            text = locationHint,
+            style = typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
 
       if (!isSelectionMode) {
@@ -192,6 +210,9 @@ fun FileListRow(
           onActionShare = onActionShare,
           onActionAddToCollection = onActionAddToCollection,
           onActionEdit = onActionEdit,
+          onActionExtract = onActionExtract,
+          onActionConvert = onActionConvert,
+          onActionOpenLocation = onActionOpenLocation,
         )
         if (item.isDirectory) {
           Icon(
@@ -235,6 +256,10 @@ fun FileGridCard(
   onActionShare: () -> Unit,
   onActionAddToCollection: () -> Unit = {},
   onActionEdit: (() -> Unit)? = null,
+  onActionExtract: (() -> Unit)? = null,
+  onActionConvert: (() -> Unit)? = null,
+  onActionOpenLocation: (() -> Unit)? = null,
+  locationHint: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val haptics = LocalHapticFeedback.current
@@ -362,8 +387,22 @@ fun FileGridCard(
             onActionShare = onActionShare,
             onActionAddToCollection = onActionAddToCollection,
             onActionEdit = onActionEdit,
+            onActionExtract = onActionExtract,
+            onActionConvert = onActionConvert,
+            onActionOpenLocation = onActionOpenLocation,
           )
         }
+      }
+
+      if (!locationHint.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = locationHint,
+          style = typography.labelSmall,
+          color = colors.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }
@@ -411,6 +450,9 @@ private fun FileOverflowMenuButton(
   onActionShare: () -> Unit,
   onActionAddToCollection: () -> Unit,
   onActionEdit: (() -> Unit)? = null,
+  onActionExtract: (() -> Unit)? = null,
+  onActionConvert: (() -> Unit)? = null,
+  onActionOpenLocation: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   var othersExpanded by remember(expanded) { mutableStateOf(false) }
@@ -439,6 +481,30 @@ private fun FileOverflowMenuButton(
           leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
           onClick = onActionEdit,
           modifier = Modifier.testTag("context_edit_${item.displayName}"),
+        )
+      }
+      if (onActionExtract != null && !item.isDirectory && viewerType == ViewerType.ZIP) {
+        DropdownMenuItem(
+          text = { Text(stringResource(R.string.action_extract)) },
+          leadingIcon = { Icon(Icons.Outlined.Unarchive, contentDescription = null) },
+          onClick = onActionExtract,
+          modifier = Modifier.testTag("context_extract_${item.displayName}"),
+        )
+      }
+      if (onActionConvert != null && !item.isDirectory && ConversionCapabilityAnalyzer.isConvertible(item)) {
+        DropdownMenuItem(
+          text = { Text(stringResource(R.string.action_convert)) },
+          leadingIcon = { Icon(Icons.Rounded.Transform, contentDescription = null) },
+          onClick = onActionConvert,
+          modifier = Modifier.testTag("context_convert_${item.displayName}"),
+        )
+      }
+      if (onActionOpenLocation != null) {
+        DropdownMenuItem(
+          text = { Text(stringResource(R.string.action_open_folder_location)) },
+          leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+          onClick = onActionOpenLocation,
+          modifier = Modifier.testTag("context_open_location_${item.displayName}"),
         )
       }
       DropdownMenuItem(

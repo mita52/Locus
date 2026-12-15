@@ -31,7 +31,10 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -215,9 +218,22 @@ private fun FolderPickerSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         storageRoots.forEach { root ->
+          val rootIcon =
+            when {
+              root.isCloud -> Icons.Rounded.Cloud
+              root.isSaf -> Icons.Rounded.SdStorage
+              else -> Icons.Rounded.PhoneAndroid
+            }
           FilterChip(
             selected = root.path == state.pickerRoot.path,
             onClick = { onSwitchRoot(root) },
+            leadingIcon = {
+              Icon(
+                imageVector = rootIcon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
             label = { Text(root.displayName, style = typography.labelSmall) },
           )
         }

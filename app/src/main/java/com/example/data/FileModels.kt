@@ -8,6 +8,7 @@ enum class StorageKind {
   INTERNAL,
   EXTERNAL_VOLUME,
   SAF_TREE,
+  GOOGLE_DRIVE,
 }
 
 data class UnmountedExternalVolume(
@@ -27,7 +28,11 @@ data class StorageRoot(
   val treeUriString: String? = null,
   val rootDocumentId: String? = null,
   val accessNote: String? = null,
-)
+  val accountEmail: String? = null,
+) {
+  val isCloud: Boolean
+    get() = kind == StorageKind.GOOGLE_DRIVE
+}
 
 data class BreadcrumbNode(
   val path: String,
@@ -35,6 +40,9 @@ data class BreadcrumbNode(
   val isSaf: Boolean = false,
   val safTreeUri: String? = null,
   val safDocumentId: String? = null,
+  val isCloud: Boolean = false,
+  val cloudFileId: String? = null,
+  val cloudThumbnailUrl: String? = null,
 )
 
 data class StorageItem(
@@ -49,7 +57,15 @@ data class StorageItem(
   val isSaf: Boolean = false,
   val safTreeUri: String? = null,
   val safDocumentId: String? = null,
-)
+  val isCloud: Boolean = false,
+  val cloudFileId: String? = null,
+  val cloudThumbnailUrl: String? = null,
+  val localCachePath: String? = null,
+  val cloudWorkspaceMimeType: String? = null,
+) {
+  val effectiveLocalPath: String
+    get() = localCachePath ?: path
+}
 
 data class FileExtraMetadata(
   val childFolderCount: Int? = null,
@@ -122,6 +138,7 @@ data class TrashedEntry(
 data class BatchOperationResult(
   val succeededCount: Int,
   val failedReasons: List<String>,
+  val firstError: Throwable? = null,
 )
 
 enum class TransferMode {
@@ -140,19 +157,28 @@ sealed interface MoveResult {
 
   data class Conflict(val existingFileName: String, val suggestedRename: String) : MoveResult
 
-  data class Failure(val reason: String) : MoveResult
+  data class Failure(
+    val reason: String,
+    val errorCause: Throwable? = null,
+  ) : MoveResult
 }
 
 sealed interface RenameResult {
   data class Success(val renamedItem: StorageItem) : RenameResult
 
-  data class Failure(val reason: String) : RenameResult
+  data class Failure(
+    val reason: String,
+    val errorCause: Throwable? = null,
+  ) : RenameResult
 }
 
 sealed interface CreateEntryResult {
   data class Success(val createdItem: StorageItem) : CreateEntryResult
 
-  data class Failure(val reason: String) : CreateEntryResult
+  data class Failure(
+    val reason: String,
+    val errorCause: Throwable? = null,
+  ) : CreateEntryResult
 }
 
 enum class ViewerType {
@@ -213,6 +239,10 @@ data class InstalledAppInfo(
   val lastUpdateTimeMillis: Long,
   val sourceApkPath: String?,
   val hasLaunchIntent: Boolean,
+  val uid: Int = -1,
+  val appCodeBytes: Long? = null,
+  val appDataBytes: Long? = null,
+  val appCacheBytes: Long? = null,
 )
 
 enum class AppThemeMode {
@@ -366,6 +396,98 @@ object FileFormatUtils {
     val lastDot = displayName.lastIndexOf('.')
     if (lastDot <= 0 || lastDot == displayName.length - 1) return displayName
     return displayName.substring(0, lastDot)
+  }
+
+  fun searchableName(item: StorageItem): String {
+    if (item.isDirectory) return item.displayName
+    val ext = item.extension?.trim()?.trimStart('.')
+    if (!ext.isNullOrBlank() && !item.displayName.endsWith(".$ext", ignoreCase = true)) {
+      return "${item.displayName}.$ext"
+    }
+    return item.displayName
+  }
+
+  fun matchesSearchQuery(item: StorageItem, query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return true
+    val fullName = searchableName(item)
+    if (fullName.contains(trimmed, ignoreCase = true)) return true
+    if (item.displayName.contains(trimmed, ignoreCase = true)) return true
+    val ext = item.extension?.trim()?.trimStart('.')
+    if (!item.isDirectory && !ext.isNullOrBlank()) {
+      if (ext.contains(trimmed, ignoreCase = true)) return true
+      if (".$ext".contains(trimmed, ignoreCase = true)) return true
+    }
+    return false
+  }
+
+  fun formatLocationHint(
+    parentPath: String,
+    basePath: String? = null,
+    roots: List<StorageRoot> = emptyList(),
+  ): String? {
+    if (parentPath.isBlank()) return null
+    val normalizedParent = parentPath.replace('\\', '/').trimEnd('/')
+    if (basePath != null) {
+      val normalizedBase = basePath.replace('\\', '/').trimEnd('/')
+      if (normalizedParent == normalizedBase) return null
+      if (normalizedParent.startsWith("$normalizedBase/")) {
+        val rel = normalizedParent.removePrefix("$normalizedBase/").trim('/')
+        return if (rel.isEmpty()) null else rel.replace("/", " / ")
+      }
+    }
+
+    if (parentPath.startsWith("gdrive://")) {
+      val cloudRootLabel =
+        roots.firstOrNull { it.isCloud }?.displayName?.ifBlank { null } ?: "Google ドライブ"
+      return cloudRootLabel
+    }
+
+    if (parentPath.startsWith("content://")) {
+      val safRoot = roots.firstOrNull { it.isSaf && (parentPath == it.path || (!it.treeUriString.isNullOrBlank() && parentPath.startsWith(it.treeUriString.substringBefore("/tree/")))) }
+      val decoded =
+        runCatching { java.net.URLDecoder.decode(parentPath, "UTF-8") }.getOrDefault(parentPath)
+      val docSegment = decoded.substringAfter("/document/", "")
+      val rootDocId = safRoot?.rootDocumentId.orEmpty()
+      val relativeDoc =
+        if (rootDocId.isNotEmpty() && docSegment.startsWith(rootDocId)) {
+          docSegment.removePrefix(rootDocId).trim('/')
+        } else {
+          docSegment.substringAfter(':', "").trim('/')
+        }
+      val rootLabel = safRoot?.displayName ?: "外部ストレージ"
+      return if (relativeDoc.isEmpty()) rootLabel else "$rootLabel / ${relativeDoc.replace("/", " / ")}"
+    }
+
+    val matchingLocalRoot =
+      roots
+        .filter { !it.isSaf && !it.isCloud }
+        .filter { root ->
+          val rootAbs = root.path.replace('\\', '/').trimEnd('/')
+          normalizedParent == rootAbs || normalizedParent.startsWith("$rootAbs/")
+        }
+        .maxByOrNull { it.path.length }
+
+    if (matchingLocalRoot != null) {
+      val rootAbs = matchingLocalRoot.path.replace('\\', '/').trimEnd('/')
+      return if (normalizedParent == rootAbs) {
+        matchingLocalRoot.displayName
+      } else {
+        val rel = normalizedParent.removePrefix("$rootAbs/").trim('/')
+        if (rel.isEmpty()) matchingLocalRoot.displayName
+        else "${matchingLocalRoot.displayName} / ${rel.replace("/", " / ")}"
+      }
+    }
+
+    return when {
+      normalizedParent.isEmpty() -> "/"
+      normalizedParent == "/storage/emulated/0" -> "内部ストレージ"
+      normalizedParent.startsWith("/storage/emulated/0/") ->
+        "内部ストレージ / ${normalizedParent.removePrefix("/storage/emulated/0/").replace("/", " / ")}"
+      normalizedParent.startsWith("/storage/") ->
+        normalizedParent.removePrefix("/storage/").replace("/", " / ")
+      else -> normalizedParent
+    }
   }
 
   fun generateUniqueFileName(desiredName: String, existingNames: Set<String>): String {

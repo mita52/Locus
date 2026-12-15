@@ -98,6 +98,24 @@ internal class SafStorageHelper(private val context: Context) {
     }
   }
 
+  fun canWriteDocument(item: StorageItem): Boolean {
+    if (!item.isSaf) return false
+    val treeUri = item.safTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return false
+    if (!hasWritePermission(treeUri)) return false
+    val docUri = runCatching { Uri.parse(item.path) }.getOrNull() ?: return false
+    return runCatching {
+      resolver.query(docUri, arrayOf(Document.COLUMN_FLAGS), null, null, null)?.use { cursor ->
+        if (!cursor.moveToFirst()) return@use false
+        val idx = cursor.getColumnIndex(Document.COLUMN_FLAGS)
+        if (idx >= 0 && !cursor.isNull(idx)) {
+          (cursor.getInt(idx) and Document.FLAG_SUPPORTS_WRITE) != 0
+        } else {
+          true
+        }
+      } ?: false
+    }.getOrDefault(false)
+  }
+
   private data class SafCapacityInfo(
     val title: String? = null,
     val totalBytes: Long? = null,
@@ -220,6 +238,72 @@ internal class SafStorageHelper(private val context: Context) {
       compareBy<StorageItem> { !it.isDirectory }
         .thenBy { it.displayName.lowercase(Locale.ROOT) },
     )
+  }
+
+  fun querySingleDocumentItem(
+    treeUriString: String,
+    docId: String,
+  ): StorageItem? {
+    val treeUri = Uri.parse(treeUriString)
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    val projection =
+      arrayOf(
+        Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE,
+        Document.COLUMN_SIZE,
+        Document.COLUMN_LAST_MODIFIED,
+      )
+    return runCatching {
+      resolver.query(docUri, projection, null, null, null)?.use { cursor ->
+        if (!cursor.moveToFirst()) return@use null
+        val nameIdx = cursor.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+        val mimeIdx = cursor.getColumnIndex(Document.COLUMN_MIME_TYPE)
+        val sizeIdx = cursor.getColumnIndex(Document.COLUMN_SIZE)
+        val modIdx = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+        val name =
+          if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else docId
+        val mime =
+          if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) cursor.getString(mimeIdx) else Document.MIME_TYPE_DIR
+        val isDir = mime == Document.MIME_TYPE_DIR
+        val size =
+          if (!isDir && sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+            cursor.getLong(sizeIdx).takeIf { it >= 0L }
+          } else {
+            null
+          }
+        val modified =
+          if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+            cursor.getLong(modIdx).takeIf { it > 0L }
+          } else {
+            null
+          }
+        val ext = FileFormatUtils.extractExtension(name, isDir)
+        val normalizedMime =
+          if (isDir) "inode/directory"
+          else if (mime == "application/octet-stream" && !ext.isNullOrBlank()) resolveMimeType(ext)
+          else mime
+        val parentDocId = docId.substringBeforeLast('/', "")
+        val parentPath =
+          if (parentDocId.isNotEmpty() && parentDocId != docId) {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId).toString()
+          } else {
+            treeUriString
+          }
+        StorageItem(
+          path = docUri.toString(),
+          parentPath = parentPath,
+          displayName = name,
+          extension = ext,
+          mimeType = normalizedMime,
+          sizeBytes = size,
+          lastModifiedMillis = modified,
+          isDirectory = isDir,
+          isSaf = true,
+          safTreeUri = treeUriString,
+          safDocumentId = docId,
+        )
+      }
+    }.getOrNull()
   }
 
   fun queryExifCreatedMillis(uriString: String, mimeType: String): Long? {

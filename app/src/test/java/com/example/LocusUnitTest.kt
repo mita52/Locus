@@ -1672,4 +1672,254 @@ class LocusUnitTest {
       assertEquals(3L, afterOverwriteViewer!!.items[afterOverwriteViewer.initialIndex].sizeBytes)
       assertArrayEquals(byteArrayOf(10, 20, 30), repo.fileContents[editedCopy.path])
     }
+
+  @Test
+  fun `search matching includes extensions even when displayName omits extension`() {
+    val normalFile =
+      StorageItem(
+        path = "/storage/emulated/0/Docs/quarterly_report.PDF",
+        parentPath = "/storage/emulated/0/Docs",
+        displayName = "quarterly_report.PDF",
+        extension = "pdf",
+        mimeType = "application/pdf",
+        sizeBytes = 1024L,
+        lastModifiedMillis = 1700000000000L,
+        isDirectory = false,
+      )
+    val safNoExtInTitle =
+      StorageItem(
+        path = "content://tree/doc1",
+        parentPath = "content://tree",
+        displayName = "vacation_clip",
+        extension = "mp4",
+        mimeType = "video/mp4",
+        sizeBytes = 4096L,
+        lastModifiedMillis = 1700000000000L,
+        isDirectory = false,
+        isSaf = true,
+      )
+    val folderItem =
+      StorageItem(
+        path = "/storage/emulated/0/pdf_notes",
+        parentPath = "/storage/emulated/0",
+        displayName = "pdf_notes",
+        extension = null,
+        mimeType = "inode/directory",
+        sizeBytes = null,
+        lastModifiedMillis = 1700000000000L,
+        isDirectory = true,
+      )
+
+    assertEquals("quarterly_report.PDF", FileFormatUtils.searchableName(normalFile))
+    assertEquals("vacation_clip.mp4", FileFormatUtils.searchableName(safNoExtInTitle))
+
+    assertTrue(FileFormatUtils.matchesSearchQuery(normalFile, ".pdf"))
+    assertTrue(FileFormatUtils.matchesSearchQuery(normalFile, "report.pdf"))
+    assertTrue(FileFormatUtils.matchesSearchQuery(normalFile, "PDF"))
+    assertTrue(FileFormatUtils.matchesSearchQuery(safNoExtInTitle, ".mp4"))
+    assertTrue(FileFormatUtils.matchesSearchQuery(safNoExtInTitle, "clip.mp4"))
+    assertFalse(FileFormatUtils.matchesSearchQuery(safNoExtInTitle, ".pdf"))
+    assertTrue(FileFormatUtils.matchesSearchQuery(folderItem, "pdf_notes"))
+    assertFalse(FileFormatUtils.matchesSearchQuery(folderItem, ".pdf"))
+  }
+
+  @Test
+  fun `folder search scopes strictly below current directory and global search spans all storage roots`() =
+    runTest {
+      val internalRoot = "/storage/emulated/0"
+      val workDirPath = "$internalRoot/Work"
+      val subDirAPath = "$workDirPath/SubA"
+      val subDirBPath = "$subDirAPath/SubB"
+      val siblingDirPath = "$internalRoot/Personal"
+      val safUri = "content://com.android.externalstorage.documents/tree/ABCD-1234%3A"
+
+      val workDir =
+        StorageItem(
+          path = workDirPath,
+          parentPath = internalRoot,
+          displayName = "Work",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        )
+      val personalDir =
+        StorageItem(
+          path = siblingDirPath,
+          parentPath = internalRoot,
+          displayName = "Personal",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        )
+      val subDirA =
+        StorageItem(
+          path = subDirAPath,
+          parentPath = workDirPath,
+          displayName = "SubA",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        )
+      val subDirB =
+        StorageItem(
+          path = subDirBPath,
+          parentPath = subDirAPath,
+          displayName = "SubB",
+          extension = null,
+          mimeType = "inode/directory",
+          sizeBytes = null,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = true,
+        )
+      val parentTarget =
+        StorageItem(
+          path = "$internalRoot/root_target.pdf",
+          parentPath = internalRoot,
+          displayName = "root_target.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 100L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val directTarget =
+        StorageItem(
+          path = "$workDirPath/direct_target.pdf",
+          parentPath = workDirPath,
+          displayName = "direct_target.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 200L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val deepTarget =
+        StorageItem(
+          path = "$subDirBPath/nested_target.pdf",
+          parentPath = subDirBPath,
+          displayName = "nested_target.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 300L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val siblingTarget =
+        StorageItem(
+          path = "$siblingDirPath/sibling_target.pdf",
+          parentPath = siblingDirPath,
+          displayName = "sibling_target.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 400L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val safTarget =
+        StorageItem(
+          path = "$safUri/external_target.pdf",
+          parentPath = safUri,
+          displayName = "external_target.pdf",
+          extension = "pdf",
+          mimeType = "application/pdf",
+          sizeBytes = 500L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+          isSaf = true,
+          safTreeUri = safUri,
+        )
+
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots =
+            mutableListOf(
+              StorageRoot(internalRoot, "内部ストレージ", StorageKind.INTERNAL),
+              StorageRoot(
+                path = safUri,
+                displayName = "SD Card",
+                kind = StorageKind.SAF_TREE,
+                isSaf = true,
+                treeUriString = safUri,
+                rootDocumentId = "primary:",
+              ),
+            ),
+          folderItems =
+            mutableMapOf(
+              internalRoot to mutableListOf(workDir, personalDir, parentTarget),
+              workDirPath to mutableListOf(subDirA, directTarget),
+              subDirAPath to mutableListOf(subDirB),
+              subDirBPath to mutableListOf(deepTarget),
+              siblingDirPath to mutableListOf(siblingTarget),
+              safUri to mutableListOf(safTarget),
+            ),
+        )
+
+      val viewModel = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+
+      // Navigate into /storage/emulated/0/Work
+      viewModel.openFolder(workDir)
+      advanceUntilIdle()
+
+      // Folder search by extension ".pdf" must find direct and deep descendants inside Work,
+      // but exclude parent_target.pdf, sibling_target.pdf, and external_target.pdf
+      viewModel.onSearchQueryChange(".pdf")
+      advanceUntilIdle()
+      val scopedPaths = viewModel.uiState.value.filteredItems.map { it.path }.toSet()
+      assertEquals(setOf(directTarget.path, deepTarget.path), scopedPaths)
+
+      // Searching for the current folder's own name ("Work") MUST include the opened folder itself
+      // (while still excluding parent/sibling folders outside Work)
+      viewModel.onSearchQueryChange("Work")
+      advanceUntilIdle()
+      val workMatches = viewModel.uiState.value.filteredItems
+      assertTrue(workMatches.any { it.path == workDirPath })
+
+      // Tapping the current folder itself clears search without duplicating it in breadcrumbs
+      viewModel.openFolder(workMatches.single { it.path == workDirPath })
+      advanceUntilIdle()
+      assertEquals(listOf(internalRoot, workDirPath), viewModel.uiState.value.breadcrumbs.map { it.path })
+
+      // Opening a deep folder found via search preserves intermediate breadcrumbs
+      viewModel.onSearchQueryChange("SubB")
+      advanceUntilIdle()
+      val foundSubB = viewModel.uiState.value.filteredItems.single { it.path == subDirBPath }
+      viewModel.openFolder(foundSubB)
+      advanceUntilIdle()
+      assertEquals(
+        listOf(internalRoot, workDirPath, subDirAPath, subDirBPath),
+        viewModel.uiState.value.breadcrumbs.map { it.path },
+      )
+
+      // Global search via side menu searches across ALL storage roots (internal + SAF)
+      viewModel.onGlobalSearchQueryChange("target.pdf")
+      advanceUntilIdle()
+      val globalPaths = viewModel.uiState.value.globalSearchResults.map { it.path }.toSet()
+      assertEquals(
+        setOf(
+          parentTarget.path,
+          directTarget.path,
+          deepTarget.path,
+          siblingTarget.path,
+          safTarget.path,
+        ),
+        globalPaths,
+      )
+
+      // Opening global search screen and jumping to a found item's location closes global search and opens that folder
+      viewModel.openGlobalSearch()
+      assertTrue(viewModel.uiState.value.isGlobalSearchOpen)
+      viewModel.openLocationInMainStorage(siblingTarget)
+      advanceUntilIdle()
+      assertFalse(viewModel.uiState.value.isGlobalSearchOpen)
+      assertEquals(siblingDirPath, viewModel.uiState.value.currentFolderNode?.path)
+      assertEquals(listOf(internalRoot, siblingDirPath), viewModel.uiState.value.breadcrumbs.map { it.path })
+    }
 }

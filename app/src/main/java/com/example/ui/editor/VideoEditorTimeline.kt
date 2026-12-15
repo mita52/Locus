@@ -2,12 +2,14 @@ package com.example.ui.editor
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -50,7 +53,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -62,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.AudioTrackClip
@@ -70,9 +76,13 @@ import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
 import com.example.data.VideoTimelineUtils
+import com.example.ui.theme.LocusMonoFamily
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -88,6 +98,7 @@ fun VideoEditorTimeline(
   onSelectClip: (Long) -> Unit,
   onSelectAudio: (Long) -> Unit,
   onSelectCaption: (Long) -> Unit,
+  onClearSelection: () -> Unit = {},
   onToggleMasterMute: () -> Unit,
   onAppendClipClick: () -> Unit,
   onTrimDragStart: () -> Unit,
@@ -107,7 +118,6 @@ fun VideoEditorTimeline(
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val density = LocalDensity.current
 
   val dpPerSecond = 56.dp
@@ -145,14 +155,33 @@ fun VideoEditorTimeline(
     remember(doc.totalDurationMs) {
       ((doc.totalDurationMs.coerceAtLeast(1000L) / 1000f) * dpPerSecond.value).dp
     }
+  val rulerDurationSec =
+    remember(doc.totalDurationMs) {
+      ceil(doc.totalDurationMs.coerceAtLeast(5_000L) / 1000.0).toInt().coerceAtLeast(5)
+    }
+
+  val rulerHeight = 22.dp
+  val captionLaneHeight = if (doc.captions.isNotEmpty()) 32.dp else 0.dp
+  val videoLaneHeight = 56.dp
+  val audioLaneHeight = if (doc.audioClips.isNotEmpty()) 36.dp else 0.dp
+  val laneSpacing = 6.dp
+  val totalNeedleHeight =
+    rulerHeight +
+      (if (doc.captions.isNotEmpty()) captionLaneHeight + laneSpacing else 0.dp) +
+      videoLaneHeight +
+      (if (doc.audioClips.isNotEmpty()) audioLaneHeight + laneSpacing else 0.dp) +
+      16.dp
 
   Row(
-    modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+    modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
     verticalAlignment = Alignment.Top,
   ) {
-    // Fixed left master mute button aligned with main video track
+    // Fixed left master mute button aligned neatly beside tracks
     Box(
-      modifier = Modifier.width(52.dp).height(58.dp),
+      modifier =
+        Modifier.padding(top = rulerHeight + (if (doc.captions.isNotEmpty()) captionLaneHeight + laneSpacing else 0.dp))
+          .width(48.dp)
+          .height(videoLaneHeight),
       contentAlignment = Alignment.Center,
     ) {
       IconButton(
@@ -168,12 +197,13 @@ fun VideoEditorTimeline(
               Icons.AutoMirrored.Rounded.VolumeUp
             },
           contentDescription = stringResource(R.string.video_editor_master_mute_cd),
-          tint = if (doc.isMasterMuted) colors.error else colors.onSurface,
+          tint = if (doc.isMasterMuted) colors.error else colors.onSurfaceVariant,
+          modifier = Modifier.size(20.dp),
         )
       }
     }
 
-    // Horizontally scrollable multi-track timeline with center playhead needle
+    // Horizontally scrollable multi-track timeline with ruler & centered playhead needle
     BoxWithConstraints(
       modifier = Modifier.weight(1f),
     ) {
@@ -183,25 +213,65 @@ fun VideoEditorTimeline(
         modifier =
           Modifier.fillMaxWidth()
             .horizontalScroll(scrollState)
+            .pointerInput(Unit) {
+              detectTapGestures(onTap = { onClearSelection() })
+            }
             .testTag("video_editor_timeline_scroll"),
       ) {
         Row(
-          modifier = Modifier.padding(vertical = 4.dp),
+          modifier = Modifier.padding(bottom = 8.dp),
           verticalAlignment = Alignment.Top,
         ) {
           Spacer(modifier = Modifier.width(halfViewportDp))
 
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Main Video Track + Append "+" Card
+          Column(verticalArrangement = Arrangement.spacedBy(laneSpacing)) {
+            // Top Time Ruler (0秒, 5秒, 10秒...)
+            TimelineTimeRuler(
+              totalSeconds = rulerDurationSec,
+              dpPerSecond = dpPerSecond.value,
+              heightDp = rulerHeight,
+              tickColor = colors.outlineVariant,
+              labelColor = colors.onSurfaceVariant,
+            )
+
+            // Captions Track Lane (above video track like Canva reference)
+            if (doc.captions.isNotEmpty()) {
+              Box(
+                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(captionLaneHeight),
+              ) {
+                doc.captions.forEach { caption ->
+                  CaptionTrackLanePill(
+                    caption = caption,
+                    dpPerSecond = dpPerSecond.value,
+                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
+                    isSelected = caption.id == selectedCaptionId,
+                    onClick = {
+                      onSelectCaption(caption.id)
+                      if (!caption.isVisibleAt(playheadMs)) {
+                        onScrubTimeline(caption.startTimeMs)
+                      }
+                    },
+                    onDragStart = { onCaptionDragStart(caption.id) },
+                    onMoveUpdate = { nextStartMs -> onCaptionMoveUpdate(caption.id, nextStartMs) },
+                    onTrimUpdate = { nextStartMs, nextEndMs ->
+                      onCaptionTrimUpdate(caption.id, nextStartMs, nextEndMs)
+                    },
+                    onDragEnd = onCaptionDragEnd,
+                  )
+                }
+              }
+            }
+
+            // Main Video Track + Circular Append "+" Button
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-              modifier = Modifier.height(54.dp),
+              horizontalArrangement = Arrangement.spacedBy(3.dp),
+              modifier = Modifier.height(videoLaneHeight),
             ) {
               clipRanges.forEach { range ->
                 val clip = range.clip
                 val clipWidthDp =
-                  ((clip.effectiveDurationMs / 1000f) * dpPerSecond.value).dp.coerceAtLeast(24.dp)
+                  ((clip.effectiveDurationMs / 1000f) * dpPerSecond.value).dp.coerceAtLeast(28.dp)
                 val isSelected = clip.id == selectedClipId
                 VideoClipTrackSegment(
                   clip = clip,
@@ -212,9 +282,6 @@ fun VideoEditorTimeline(
                   showTrimHandles = isTrimHandlesVisible && isSelected,
                   onClick = {
                     onSelectClip(clip.id)
-                    if (!isPlaying) {
-                      onScrubTimeline(range.startMs)
-                    }
                   },
                   onTrimDragStart = onTrimDragStart,
                   onTrimDragUpdate = { newStart, newEnd ->
@@ -235,13 +302,14 @@ fun VideoEditorTimeline(
               Spacer(modifier = Modifier.width(6.dp))
 
               Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceContainerHighest,
+                shape = CircleShape,
+                color = colors.surface,
                 border = BorderStroke(1.dp, colors.outlineVariant),
-                tonalElevation = 1.dp,
+                shadowElevation = 2.dp,
                 modifier =
-                  Modifier.size(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                  Modifier.minimumInteractiveComponentSize()
+                    .size(40.dp)
+                    .clip(CircleShape)
                     .clickable(onClick = onAppendClipClick)
                     .testTag("video_editor_append_clip_button"),
               ) {
@@ -250,16 +318,16 @@ fun VideoEditorTimeline(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.video_editor_append_clip_cd),
                     tint = colors.onSurface,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }
             }
 
-            // Secondary Audio Track Lane
+            // Audio Track Lane (below video track with waveform styling like Canva reference)
             if (doc.audioClips.isNotEmpty()) {
               Box(
-                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(36.dp),
+                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(audioLaneHeight),
               ) {
                 doc.audioClips.forEach { audio ->
                   AudioTrackLanePill(
@@ -278,52 +346,69 @@ fun VideoEditorTimeline(
                 }
               }
             }
-
-            // Captions Track Lane
-            if (doc.captions.isNotEmpty()) {
-              Box(
-                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(34.dp),
-              ) {
-                doc.captions.forEach { caption ->
-                  CaptionTrackLanePill(
-                    caption = caption,
-                    dpPerSecond = dpPerSecond.value,
-                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
-                    isSelected = caption.id == selectedCaptionId,
-                    onClick = {
-                      onSelectCaption(caption.id)
-                      onScrubTimeline(caption.startTimeMs)
-                    },
-                    onDragStart = { onCaptionDragStart(caption.id) },
-                    onMoveUpdate = { nextStartMs -> onCaptionMoveUpdate(caption.id, nextStartMs) },
-                    onTrimUpdate = { nextStartMs, nextEndMs ->
-                      onCaptionTrimUpdate(caption.id, nextStartMs, nextEndMs)
-                    },
-                    onDragEnd = onCaptionDragEnd,
-                  )
-                }
-              }
-            }
           }
 
           Spacer(modifier = Modifier.width(halfViewportDp))
         }
       }
 
-      // Fixed centered playhead cursor needle
-      val totalLaneHeight =
-        62.dp +
-          (if (doc.audioClips.isNotEmpty()) 42.dp else 0.dp) +
-          (if (doc.captions.isNotEmpty()) 40.dp else 0.dp)
+      // Fixed centered playhead cursor needle cutting vertically through ruler and all tracks
       Box(
         modifier =
           Modifier.align(Alignment.TopCenter)
-            .width(2.5.dp)
-            .height(totalLaneHeight)
+            .width(2.dp)
+            .height(totalNeedleHeight)
             .zIndex(10f)
-            .background(colors.onSurface, RoundedCornerShape(2.dp))
+            .background(colors.onSurface, RoundedCornerShape(1.dp))
             .testTag("video_editor_playhead_needle"),
       )
+    }
+  }
+}
+
+@Composable
+private fun TimelineTimeRuler(
+  totalSeconds: Int,
+  dpPerSecond: Float,
+  heightDp: Dp,
+  tickColor: Color,
+  labelColor: Color,
+) {
+  val totalWidthDp = ((totalSeconds + 2) * dpPerSecond).dp
+  val stepSec = 2
+  val majorStepSec = 10
+
+  Box(
+    modifier = Modifier.width(totalWidthDp).height(heightDp),
+  ) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val pxPerSec = dpPerSecond.dp.toPx()
+      for (sec in 0..totalSeconds step stepSec) {
+        val x = sec * pxPerSec
+        val isMajor = sec % majorStepSec == 0 || sec % 5 == 0
+        val tickH = if (isMajor) 8.dp.toPx() else 5.dp.toPx()
+        drawLine(
+          color = tickColor,
+          start = Offset(x, size.height - tickH),
+          end = Offset(x, size.height),
+          strokeWidth = 1.dp.toPx(),
+        )
+      }
+    }
+
+    for (sec in 0..totalSeconds step 5) {
+      if (sec == 0 || sec % 10 == 0) {
+        val offsetX = (sec * dpPerSecond + 4f).dp
+        Text(
+          text = stringResource(R.string.video_editor_ruler_seconds_format, sec),
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontFamily = LocusMonoFamily,
+            fontSize = 10.sp,
+          ),
+          color = labelColor,
+          modifier = Modifier.offset(x = offsetX).align(Alignment.TopStart),
+        )
+      }
     }
   }
 }
@@ -348,7 +433,7 @@ private fun VideoClipTrackSegment(
   val colors = MaterialTheme.colorScheme
   val density = LocalDensity.current
   val frameCount = (widthDp.value / 44f).roundToInt().coerceIn(2, 16)
-  val effectiveWidthDp = if (showTrimHandles) widthDp.coerceAtLeast(48.dp) else widthDp
+  val effectiveWidthDp = if (showTrimHandles) widthDp.coerceAtLeast(56.dp) else widthDp
 
   var thumbnails by remember(clip.id, clip.uriString) {
     mutableStateOf<List<Bitmap>>(emptyList())
@@ -368,7 +453,7 @@ private fun VideoClipTrackSegment(
       )
   }
 
-  val shape = RoundedCornerShape(8.dp)
+  val shape = RoundedCornerShape(9.dp)
   val pxPerSourceMs =
     with(density) { (56.dp.toPx() / 1000f) / clip.speed.coerceAtLeast(VideoTimelineUtils.MIN_SPEED) }
   val clipWidthPx = with(density) { effectiveWidthDp.toPx() }
@@ -466,34 +551,64 @@ private fun VideoClipTrackSegment(
           color = colors.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.padding(horizontal = 8.dp),
+          modifier = Modifier.padding(horizontal = if (showTrimHandles) 22.dp else 8.dp),
         )
       }
     }
 
-    if (abs(clip.speed - 1.0f) >= 0.02f) {
+    // Duration & speed badge (e.g. "6.0秒") in bottom-left like Canva screenshot
+    Row(
+      modifier =
+        Modifier.align(Alignment.BottomStart)
+          .padding(start = if (showTrimHandles) 20.dp else 4.dp, bottom = 3.dp, end = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(3.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       Surface(
         color = Color.Black.copy(alpha = 0.65f),
         shape = RoundedCornerShape(4.dp),
-        modifier = Modifier.align(Alignment.BottomStart).padding(3.dp),
       ) {
         Text(
-          text = String.format(java.util.Locale.US, "%.2gx", clip.speed),
-          style = MaterialTheme.typography.labelSmall,
+          text =
+            String.format(
+              Locale.US,
+              "%.1f秒",
+              clip.effectiveDurationMs / 1000f,
+            ),
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontFamily = LocusMonoFamily,
+            fontSize = 10.sp,
+          ),
           color = Color.White,
           modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
         )
       }
+      if (abs(clip.speed - 1.0f) >= 0.02f) {
+        Surface(
+          color = colors.primary.copy(alpha = 0.85f),
+          shape = RoundedCornerShape(4.dp),
+        ) {
+          Text(
+            text = String.format(Locale.US, "%.2gx", clip.speed),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = colors.onPrimary,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+          )
+        }
+      }
     }
 
     if (showTrimHandles) {
-      // Left trim handle
-      Box(
+      val handleShape = RoundedCornerShape(6.dp)
+      // Left pill trim handle (Canva-inspired white/surface pill with vertical grip bar)
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.primary),
         modifier =
           Modifier.align(Alignment.CenterStart)
-            .width(16.dp)
+            .width(17.dp)
             .fillMaxHeight()
-            .background(colors.primary)
             .pointerInput(clip.id) {
               var accumPx = 0f
               detectHorizontalDragGestures(
@@ -517,21 +632,24 @@ private fun VideoClipTrackSegment(
               )
             }
             .testTag("video_trim_left_handle"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.5.dp).height(18.dp).background(colors.onPrimary, RoundedCornerShape(2.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.5.dp).height(20.dp).background(colors.onSurface, RoundedCornerShape(2.dp)),
+          )
+        }
       }
 
-      // Right trim handle
-      Box(
+      // Right pill trim handle
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.primary),
         modifier =
           Modifier.align(Alignment.CenterEnd)
-            .width(16.dp)
+            .width(17.dp)
             .fillMaxHeight()
-            .background(colors.primary)
             .pointerInput(clip.id) {
               var accumPx = 0f
               detectHorizontalDragGestures(
@@ -557,12 +675,13 @@ private fun VideoClipTrackSegment(
               )
             }
             .testTag("video_trim_right_handle"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.5.dp).height(18.dp).background(colors.onPrimary, RoundedCornerShape(2.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.5.dp).height(20.dp).background(colors.onSurface, RoundedCornerShape(2.dp)),
+          )
+        }
       }
     }
   }
@@ -595,17 +714,25 @@ private fun AudioTrackLanePill(
   val currentTrimUpdate by rememberUpdatedState(onTrimUpdate)
   val currentDragEnd by rememberUpdatedState(onDragEnd)
 
+  val laneFill =
+    when {
+      audio.isMuted -> colors.surfaceContainerHighest
+      isSelected -> colors.primary
+      else -> colors.primary.copy(alpha = 0.80f)
+    }
+  val contentTint = if (audio.isMuted) colors.onSurfaceVariant else colors.onPrimary
+
   Box(
     modifier =
       Modifier.offset(x = startOffsetDp)
         .width(widthDp)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(7.dp))
-        .background(if (isSelected) colors.secondaryContainer else colors.surfaceContainerHigh)
+        .clip(RoundedCornerShape(8.dp))
+        .background(laneFill)
         .border(
-          width = if (isSelected) 1.5.dp else 1.dp,
-          color = if (isSelected) colors.secondary else colors.outlineVariant,
-          shape = RoundedCornerShape(7.dp),
+          width = if (isSelected) 2.dp else 1.dp,
+          color = if (isSelected) colors.onSurface else colors.primary.copy(alpha = 0.45f),
+          shape = RoundedCornerShape(8.dp),
         )
         .clickable(onClick = onClick)
         .pointerInput(audio.id) {
@@ -632,37 +759,68 @@ private fun AudioTrackLanePill(
         }
         .testTag("video_audio_track_${audio.id}"),
   ) {
+    // Deterministic decorative audio waveform matching Canva's waveform strip
+    val seed = remember(audio.id, audio.displayName) { (audio.id * 31L + audio.displayName.hashCode()).toInt() }
+    val waveColor = contentTint.copy(alpha = if (audio.isMuted) 0.25f else 0.55f)
+    Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp)) {
+      val stepPx = 4.dp.toPx()
+      val barWidth = 1.8.dp.toPx()
+      val midY = size.height / 2f
+      val maxAmp = (size.height * 0.44f).coerceAtLeast(2f)
+      var x = 2.dp.toPx()
+      var idx = 0
+      while (x < size.width - 2.dp.toPx()) {
+        val raw =
+          abs(sin((idx + seed) * 0.43) * 0.65 + sin((idx * 1.7 + seed) * 0.21) * 0.35)
+            .toFloat()
+            .coerceIn(0.15f, 1f)
+        val amp = maxAmp * raw
+        drawLine(
+          color = waveColor,
+          start = Offset(x, midY - amp),
+          end = Offset(x, midY + amp),
+          strokeWidth = barWidth,
+          cap = StrokeCap.Round,
+        )
+        x += stepPx
+        idx++
+      }
+    }
+
     Row(
       modifier =
         Modifier.fillMaxSize()
-          .padding(horizontal = if (isSelected) 16.dp else 6.dp),
+          .padding(horizontal = if (isSelected) 18.dp else 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Icon(
         imageVector = Icons.Rounded.MusicNote,
         contentDescription = null,
-        tint = if (isSelected) colors.secondary else colors.onSurfaceVariant,
-        modifier = Modifier.size(14.dp),
+        tint = contentTint,
+        modifier = Modifier.size(13.dp),
       )
       Text(
         text = audio.displayName,
         style = MaterialTheme.typography.labelSmall,
-        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-        color = colors.onSurface,
+        fontWeight = FontWeight.SemiBold,
+        color = contentTint,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
     }
 
     if (isSelected) {
+      val handleShape = RoundedCornerShape(5.dp)
       // Left edge handle: shifts timelineStartMs & trimStartMs while keeping timelineEndMs fixed
-      Box(
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.primary),
         modifier =
           Modifier.align(Alignment.CenterStart)
             .width(14.dp)
             .fillMaxHeight()
-            .background(colors.secondary)
             .pointerInput(audio.id) {
               var accumPx = 0f
               var origTimelineStartMs = 0L
@@ -696,21 +854,24 @@ private fun AudioTrackLanePill(
               )
             }
             .testTag("video_audio_left_handle_${audio.id}"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.dp).height(14.dp).background(colors.onSecondary, RoundedCornerShape(1.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.dp).height(14.dp).background(colors.onSurface, RoundedCornerShape(1.dp)),
+          )
+        }
       }
 
       // Right edge handle: adjusts trimEndMs
-      Box(
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.primary),
         modifier =
           Modifier.align(Alignment.CenterEnd)
             .width(14.dp)
             .fillMaxHeight()
-            .background(colors.secondary)
             .pointerInput(audio.id) {
               var accumPx = 0f
               var origTimelineStartMs = 0L
@@ -740,12 +901,13 @@ private fun AudioTrackLanePill(
               )
             }
             .testTag("video_audio_right_handle_${audio.id}"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.dp).height(14.dp).background(colors.onSecondary, RoundedCornerShape(1.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.dp).height(14.dp).background(colors.onSurface, RoundedCornerShape(1.dp)),
+          )
+        }
       }
     }
   }
@@ -783,12 +945,12 @@ private fun CaptionTrackLanePill(
       Modifier.offset(x = startOffsetDp)
         .width(widthDp)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(7.dp))
+        .clip(RoundedCornerShape(8.dp))
         .background(if (isSelected) colors.tertiaryContainer else colors.surfaceContainerHigh)
         .border(
           width = if (isSelected) 1.5.dp else 1.dp,
           color = if (isSelected) colors.tertiary else colors.outlineVariant,
-          shape = RoundedCornerShape(7.dp),
+          shape = RoundedCornerShape(8.dp),
         )
         .clickable(onClick = onClick)
         .pointerInput(caption.id) {
@@ -819,7 +981,7 @@ private fun CaptionTrackLanePill(
     Row(
       modifier =
         Modifier.fillMaxSize()
-          .padding(horizontal = if (isSelected) 16.dp else 6.dp),
+          .padding(horizontal = if (isSelected) 18.dp else 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -827,7 +989,7 @@ private fun CaptionTrackLanePill(
         imageVector = Icons.Rounded.TextFields,
         contentDescription = null,
         tint = if (isSelected) colors.tertiary else colors.onSurfaceVariant,
-        modifier = Modifier.size(14.dp),
+        modifier = Modifier.size(13.dp),
       )
       Text(
         text = caption.text,
@@ -840,13 +1002,16 @@ private fun CaptionTrackLanePill(
     }
 
     if (isSelected) {
+      val handleShape = RoundedCornerShape(5.dp)
       // Left edge handle: adjusts startTimeMs
-      Box(
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.tertiary),
         modifier =
           Modifier.align(Alignment.CenterStart)
             .width(14.dp)
             .fillMaxHeight()
-            .background(colors.tertiary)
             .pointerInput(caption.id) {
               var accumPx = 0f
               var origStartMs = 0L
@@ -872,21 +1037,24 @@ private fun CaptionTrackLanePill(
               )
             }
             .testTag("video_caption_left_handle_${caption.id}"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.dp).height(14.dp).background(colors.onTertiary, RoundedCornerShape(1.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.dp).height(14.dp).background(colors.onSurface, RoundedCornerShape(1.dp)),
+          )
+        }
       }
 
       // Right edge handle: adjusts endTimeMs
-      Box(
+      Surface(
+        shape = handleShape,
+        color = colors.surface,
+        border = BorderStroke(1.5.dp, colors.tertiary),
         modifier =
           Modifier.align(Alignment.CenterEnd)
             .width(14.dp)
             .fillMaxHeight()
-            .background(colors.tertiary)
             .pointerInput(caption.id) {
               var accumPx = 0f
               var origStartMs = 0L
@@ -913,12 +1081,13 @@ private fun CaptionTrackLanePill(
               )
             }
             .testTag("video_caption_right_handle_${caption.id}"),
-        contentAlignment = Alignment.Center,
       ) {
-        Box(
-          modifier =
-            Modifier.width(2.dp).height(14.dp).background(colors.onTertiary, RoundedCornerShape(1.dp)),
-        )
+        Box(contentAlignment = Alignment.Center) {
+          Box(
+            modifier =
+              Modifier.width(2.dp).height(14.dp).background(colors.onSurface, RoundedCornerShape(1.dp)),
+          )
+        }
       }
     }
   }

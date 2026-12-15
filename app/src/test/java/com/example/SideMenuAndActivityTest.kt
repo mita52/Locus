@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ActivityActionType
@@ -21,6 +22,7 @@ import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.BatchOperationResult
 import com.example.data.BreadcrumbNode
+import com.example.data.CategoryFolderGroup
 import com.example.data.CollectionRepository
 import com.example.data.CreateEntryResult
 import com.example.data.DuplicateFileGroup
@@ -64,6 +66,8 @@ import com.example.ui.LocusViewModel
 import com.example.ui.MainTab
 import com.example.ui.components.LocusNavigationDrawerSheet
 import com.example.ui.screens.ActivityScreen
+import com.example.ui.screens.FileManagementScreen
+import com.example.ui.screens.GlobalSearchScreen
 import com.example.ui.screens.LocusBrowserScreen
 import com.example.ui.screens.StorageAnalysisScreen
 import com.example.ui.theme.LocusTheme
@@ -395,6 +399,7 @@ class SideMenuAndActivityTest {
 
     val collectionsBounds = composeRule.onNodeWithTag("drawer_item_collections").getUnclippedBoundsInRoot()
     val pinnedListBounds = composeRule.onNodeWithTag("drawer_pinned_collections_list").getUnclippedBoundsInRoot()
+    val globalSearchBounds = composeRule.onNodeWithTag("drawer_global_search_box").getUnclippedBoundsInRoot()
     val storageBounds = composeRule.onNodeWithTag("drawer_item_storage_analysis").getUnclippedBoundsInRoot()
     val trashBounds = composeRule.onNodeWithTag("drawer_item_trash").getUnclippedBoundsInRoot()
     val activityBounds = composeRule.onNodeWithTag("drawer_item_activity").getUnclippedBoundsInRoot()
@@ -402,7 +407,8 @@ class SideMenuAndActivityTest {
     val aboutBounds = composeRule.onNodeWithTag("drawer_item_about_locus").getUnclippedBoundsInRoot()
 
     assertTrue(collectionsBounds.top < pinnedListBounds.top)
-    assertTrue(pinnedListBounds.bottom <= storageBounds.top)
+    assertTrue(pinnedListBounds.bottom <= globalSearchBounds.top)
+    assertTrue(globalSearchBounds.bottom <= storageBounds.top)
     assertTrue(storageBounds.top < trashBounds.top)
     assertTrue(trashBounds.top < activityBounds.top)
     assertTrue(activityBounds.top < settingsBounds.top)
@@ -968,10 +974,224 @@ class SideMenuAndActivityTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("navigation_drawer_sheet").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_collections").assertIsDisplayed()
+    composeRule.onNodeWithTag("drawer_global_search_box").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_storage_analysis").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_trash").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_activity").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_settings").assertIsDisplayed()
     composeRule.onNodeWithTag("drawer_item_about_locus").assertIsDisplayed()
+  }
+
+  @Test
+  fun `drawer global search shows live results and opens full search screen`() {
+    val sampleHit =
+      StorageItem(
+        path = "/storage/emulated/0/Documents/spec.pdf",
+        parentPath = "/storage/emulated/0/Documents",
+        displayName = "spec.pdf",
+        extension = "pdf",
+        mimeType = "application/pdf",
+        sizeBytes = 2048L,
+        lastModifiedMillis = 1_700_000_000_000L,
+        isDirectory = false,
+      )
+    val roots = listOf(StorageRoot("/storage/emulated/0", "内部ストレージ", StorageKind.INTERNAL))
+    var queryState by mutableStateOf("")
+    var expandClicked = false
+    var openedResult: StorageItem? = null
+
+    composeRule.setContent {
+      LocusTheme(darkTheme = false) {
+        LocusNavigationDrawerSheet(
+          pinnedCollections = emptyList(),
+          isTrashSelected = false,
+          onOpenCollections = {},
+          onOpenPinnedCollection = {},
+          onOpenStorageAnalysis = {},
+          onOpenTrash = {},
+          onOpenActivity = {},
+          onOpenSettings = {},
+          onOpenAboutApp = {},
+          globalSearchQuery = queryState,
+          globalSearchResults = if (queryState.isNotBlank()) listOf(sampleHit) else emptyList(),
+          storageRoots = roots,
+          onGlobalSearchQueryChange = { queryState = it },
+          onOpenGlobalSearchScreen = { expandClicked = true },
+          onOpenGlobalSearchResult = { openedResult = it },
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithText("ファイル名で検索").assertIsDisplayed()
+    assertEquals(
+      0,
+      composeRule.onAllNodesWithText("ストレージ全体を検索", substring = false).fetchSemanticsNodes().size,
+    )
+
+    composeRule.onNodeWithTag("drawer_global_search_input").performTextInput(".pdf")
+    composeRule.waitForIdle()
+    assertEquals(".pdf", queryState)
+    composeRule.onNodeWithTag("drawer_global_search_results").assertIsDisplayed()
+    composeRule.onNodeWithTag("drawer_global_search_result_spec.pdf").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("drawer_global_search_expand_button").performScrollTo().performClick()
+    assertTrue(expandClicked)
+
+    composeRule.onNodeWithTag("drawer_global_search_result_spec.pdf").performScrollTo().performClick()
+    assertEquals(sampleHit, openedResult)
+  }
+
+  @Test
+  fun `global search screen displays results with location hint and handles back`() {
+    val hit =
+      StorageItem(
+        path = "/storage/emulated/0/Download/invoice.pdf",
+        parentPath = "/storage/emulated/0/Download",
+        displayName = "invoice.pdf",
+        extension = "pdf",
+        mimeType = "application/pdf",
+        sizeBytes = 4096L,
+        lastModifiedMillis = 1_700_000_000_000L,
+        isDirectory = false,
+      )
+    var backClicked = false
+    var openedFile: StorageItem? = null
+
+    composeRule.setContent {
+      LocusTheme(darkTheme = false) {
+        GlobalSearchScreen(
+          uiState =
+            LocusUiState(
+              hasPermission = true,
+              storageRoots =
+                listOf(StorageRoot("/storage/emulated/0", "内部ストレージ", StorageKind.INTERNAL)),
+              isGlobalSearchOpen = true,
+              globalSearchQuery = ".pdf",
+              globalSearchResults = listOf(hit),
+            ),
+          onBack = { backClicked = true },
+          onQueryChange = {},
+          onSelectSort = { _, _ -> },
+          onRequestAllFilesPermission = {},
+          onFileClick = { openedFile = it },
+          onOpenLocation = {},
+          onFileDetailsClick = {},
+          onOpenWithExternal = {},
+          onShareItem = {},
+          onShowContextMenu = {},
+          onDismissContextMenu = {},
+          onStartCopy = {},
+          onOpenRename = {},
+          onStartMove = {},
+          onMoveToTrash = {},
+          onAddToCollection = {},
+          onEditItem = {},
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("global_search_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("global_search_results_list").assertIsDisplayed()
+    composeRule.onNodeWithText("invoice.pdf").assertIsDisplayed()
+    composeRule.onNodeWithText("内部ストレージ / Download").assertIsDisplayed()
+
+    composeRule.onNodeWithText("invoice.pdf").performClick()
+    assertEquals(hit, openedFile)
+
+    composeRule.onNodeWithTag("global_search_back_button").performClick()
+    assertTrue(backClicked)
+  }
+
+  @Test
+  fun `media category folder grid syncs column count with mediaGridColumns setting`() {
+    val folderNames = listOf("Camera", "Download", "Pictures", "Screenshots", "Travel")
+    val folderGroups =
+      folderNames.map { name ->
+        CategoryFolderGroup(
+          folderPath = "/storage/emulated/0/$name",
+          folderName = name,
+          parentLocationHint = "内部ストレージ",
+          itemCount = 3,
+          latestModifiedMillis = 1_700_000_000_000L,
+          previewItem = null,
+          totalSizeBytes = 1024L,
+        )
+      }
+    var mediaCols by mutableStateOf(3)
+
+    composeRule.setContent {
+      LocusTheme(darkTheme = false) {
+        FileManagementScreen(
+          uiState =
+            LocusUiState(
+              hasPermission = true,
+              selectedTab = MainTab.FILE_MANAGEMENT,
+              selectedCategory = ManagementCategory.IMAGES,
+              categoryFolderGroups = folderGroups,
+              filteredCategoryItems =
+                listOf(
+                  StorageItem(
+                    path = "/storage/emulated/0/Camera/pic.jpg",
+                    parentPath = "/storage/emulated/0/Camera",
+                    displayName = "pic.jpg",
+                    extension = "jpg",
+                    mimeType = "image/jpeg",
+                    sizeBytes = 100L,
+                    lastModifiedMillis = 1_700_000_000_000L,
+                    isDirectory = false,
+                  ),
+                ),
+              appSettings = AppSettings(mediaGridColumns = mediaCols),
+            ),
+          onOpenStorageSelector = {},
+          onOpenSettings = {},
+          onOpenCategory = {},
+          onCloseCategory = {},
+          onRefreshSummary = {},
+          onRefreshInstalledApps = {},
+          onCategorySearchChange = {},
+          onFileClick = {},
+          onFileLongClick = {},
+          onToggleItemSelection = {},
+          onOpenFileDetails = {},
+          onShowContextMenu = {},
+          onDismissContextMenu = {},
+          onStartCopy = {},
+          onOpenRename = {},
+          onStartMove = {},
+          onOpenWithExternal = {},
+          onShareItem = {},
+          onMoveToTrash = {},
+          onLaunchApp = {},
+          onOpenAppSystemSettings = {},
+          onOpenAppDetails = {},
+          onDismissAppDetails = {},
+          onTrashItemClick = {},
+          onTrashItemLongClick = {},
+          onRestoreTrash = {},
+          onRequestPermanentDelete = {},
+          onConfirmPermanentDelete = {},
+          onDismissPermanentDelete = {},
+        )
+      }
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("category_folder_grid").assertIsDisplayed()
+
+    // At 3 columns: first 3 cards share row 1, 4th card wraps to row 2
+    val cameraBounds3 = composeRule.onNodeWithTag("category_folder_grid_Camera").getUnclippedBoundsInRoot()
+    val picturesBounds3 = composeRule.onNodeWithTag("category_folder_grid_Pictures").getUnclippedBoundsInRoot()
+    val screenshotsBounds3 = composeRule.onNodeWithTag("category_folder_grid_Screenshots").getUnclippedBoundsInRoot()
+    assertEquals(cameraBounds3.top.value, picturesBounds3.top.value, 1f)
+    assertTrue(screenshotsBounds3.top > cameraBounds3.bottom)
+
+    // Switch to 5 columns: all 5 cards fit on row 1
+    mediaCols = 5
+    composeRule.waitForIdle()
+    val cameraBounds5 = composeRule.onNodeWithTag("category_folder_grid_Camera").getUnclippedBoundsInRoot()
+    val travelBounds5 = composeRule.onNodeWithTag("category_folder_grid_Travel").getUnclippedBoundsInRoot()
+    assertEquals(cameraBounds5.top.value, travelBounds5.top.value, 1f)
   }
 }

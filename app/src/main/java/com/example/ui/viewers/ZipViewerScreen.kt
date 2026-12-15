@@ -1,5 +1,8 @@
 package com.example.ui.viewers
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -35,11 +38,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,6 +97,9 @@ import com.example.data.ZipArchiveIndex
 import com.example.data.ZipEntryPreviewResult
 import com.example.data.ZipUnsupportedReason
 import com.example.ui.components.StorageCategoryBadge
+import com.example.ui.components.ZipCreateFolderDialog
+import com.example.ui.components.ZipDeleteConfirmDialog
+import com.example.ui.components.ZipRenameEntryDialog
 import com.example.ui.screens.SearchBarInput
 import com.example.ui.theme.LocusMonoFamily
 import kotlinx.coroutines.Dispatchers
@@ -106,11 +121,20 @@ private data class ActiveZipInfoModal(
 fun ZipViewerScreen(
   item: StorageItem,
   isActive: Boolean = true,
+  canEdit: Boolean = false,
+  reloadKey: Int = 0,
+  isMutating: Boolean = false,
   onBack: () -> Unit,
   onOpenExternal: (StorageItem) -> Unit,
   onViewDetails: (StorageItem) -> Unit,
   onShare: (StorageItem) -> Unit,
   onShowCopiedNotice: () -> Unit = {},
+  onExtractArchive: ((StorageItem) -> Unit)? = null,
+  onExtractEntry: ((ZipArchiveEntryItem) -> Unit)? = null,
+  onAddFiles: ((List<Uri>, targetZipDir: String, charsetName: String) -> Unit)? = null,
+  onCreateFolder: ((parentZipDir: String, folderName: String, charsetName: String) -> Unit)? = null,
+  onRenameEntry: ((ZipArchiveEntryItem, newName: String, charsetName: String) -> Unit)? = null,
+  onDeleteEntry: ((ZipArchiveEntryItem, charsetName: String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val colors = MaterialTheme.colorScheme
@@ -127,8 +151,21 @@ fun ZipViewerScreen(
   var activePreview by remember { mutableStateOf<ActiveZipPreview?>(null) }
   var activeInfoModal by remember { mutableStateOf<ActiveZipInfoModal?>(null) }
 
-  LaunchedEffect(item.path) {
-    isLoading = true
+  var addMenuExpanded by remember { mutableStateOf(false) }
+  var showCreateFolderDialog by remember { mutableStateOf(false) }
+  var entryToRename by remember { mutableStateOf<ZipArchiveEntryItem?>(null) }
+  var entryToDelete by remember { mutableStateOf<ZipArchiveEntryItem?>(null) }
+
+  val addFilesLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+      val idx = archiveIndex
+      if (uris.isNotEmpty() && idx != null) {
+        onAddFiles?.invoke(uris, currentZipPath, idx.charsetName)
+      }
+    }
+
+  LaunchedEffect(item.path, reloadKey) {
+    isLoading = archiveIndex == null
     errorMessage = null
     val result =
       withContext(Dispatchers.IO) {
@@ -137,6 +174,12 @@ fun ZipViewerScreen(
     result
       .onSuccess { index ->
         archiveIndex = index
+        if (currentZipPath.isNotEmpty() &&
+          !index.entriesByParent.containsKey(currentZipPath) &&
+          index.allEntries.none { it.isDirectory && it.fullPath == currentZipPath }
+        ) {
+          currentZipPath = ""
+        }
         isLoading = false
       }
       .onFailure { err ->
@@ -163,7 +206,7 @@ fun ZipViewerScreen(
     if (entry.isDirectory) {
       searchQuery = ""
       currentZipPath = entry.fullPath
-    } else if (!isReadingEntry) {
+    } else if (!isReadingEntry && !isMutating) {
       val idx = archiveIndex
       if (idx != null) {
         coroutineScope.launch {
@@ -196,7 +239,11 @@ fun ZipViewerScreen(
     buildString {
       append(FileFormatUtils.formatFileSize(item.sizeBytes))
       append(" • ")
-      append(stringResource(R.string.viewer_zip_readonly_badge))
+      append(
+        stringResource(
+          if (canEdit) R.string.viewer_zip_editable_badge else R.string.viewer_zip_readonly_badge,
+        ),
+      )
     }
 
   ViewerScaffold(
@@ -207,6 +254,61 @@ fun ZipViewerScreen(
     onOpenExternal = { onOpenExternal(item) },
     onViewDetails = { onViewDetails(item) },
     onShare = { onShare(item) },
+    extraActions = {
+      if (onExtractArchive != null && archiveIndex != null) {
+        IconButton(
+          onClick = { onExtractArchive(item) },
+          enabled = !isMutating,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("zip_extract_all_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Unarchive,
+            contentDescription = stringResource(R.string.action_extract_all),
+          )
+        }
+      }
+      if (canEdit && archiveIndex != null && (onAddFiles != null || onCreateFolder != null)) {
+        Box {
+          IconButton(
+            onClick = { addMenuExpanded = true },
+            enabled = !isMutating,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("zip_edit_add_menu_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = stringResource(R.string.viewer_zip_add_files),
+            )
+          }
+          DropdownMenu(
+            expanded = addMenuExpanded,
+            onDismissRequest = { addMenuExpanded = false },
+          ) {
+            if (onAddFiles != null) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.viewer_zip_add_files)) },
+                leadingIcon = { Icon(Icons.Outlined.NoteAdd, contentDescription = null) },
+                onClick = {
+                  addMenuExpanded = false
+                  addFilesLauncher.launch(arrayOf("*/*"))
+                },
+                modifier = Modifier.testTag("zip_add_files_button"),
+              )
+            }
+            if (onCreateFolder != null) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.viewer_zip_create_folder)) },
+                leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                onClick = {
+                  addMenuExpanded = false
+                  showCreateFolderDialog = true
+                },
+                modifier = Modifier.testTag("zip_create_folder_button"),
+              )
+            }
+          }
+        }
+      }
+    },
   ) { modifier ->
     Box(
       modifier =
@@ -261,9 +363,19 @@ fun ZipViewerScreen(
           val visibleEntries =
             remember(index, currentZipPath, trimmedQuery) {
               if (trimmedQuery.isNotEmpty()) {
-                index.allEntries.filter {
-                  it.name.contains(trimmedQuery, ignoreCase = true) ||
-                    it.fullPath.contains(trimmedQuery, ignoreCase = true)
+                val scopedBase = currentZipPath.trim('/')
+                index.allEntries.filter { entry ->
+                  val inSubtree =
+                    if (scopedBase.isEmpty()) {
+                      true
+                    } else {
+                      val fullNorm = entry.fullPath.trim('/')
+                      val parentNorm = entry.parentPath.trim('/')
+                      fullNorm == scopedBase ||
+                        parentNorm == scopedBase ||
+                        parentNorm.startsWith("$scopedBase/")
+                    }
+                  inSubtree && entry.name.contains(trimmedQuery, ignoreCase = true)
                 }
               } else {
                 index.entriesByParent[currentZipPath].orEmpty()
@@ -401,26 +513,41 @@ fun ZipViewerScreen(
                         childCount = childCount,
                         showParentPath = trimmedQuery.isNotEmpty() && entry.parentPath.isNotEmpty(),
                         showDivider = idx < visibleEntries.lastIndex,
+                        canEdit = canEdit,
                         onClick = { openZipEntry(entry) },
                         onInfoClick = { activeInfoModal = ActiveZipInfoModal(entry) },
+                        onExtractClick = onExtractEntry?.let { cb -> { cb(entry) } },
+                        onRenameClick = if (canEdit && onRenameEntry != null) ({ entryToRename = entry }) else null,
+                        onDeleteClick = if (canEdit && onDeleteEntry != null) ({ entryToDelete = entry }) else null,
                       )
                     }
                   }
                 }
               }
 
-              if (isReadingEntry) {
+              if (isReadingEntry || isMutating) {
                 Surface(
-                  color = colors.surfaceContainerHigh.copy(alpha = 0.92f),
+                  color = colors.surfaceContainerHigh.copy(alpha = 0.94f),
                   shape = RoundedCornerShape(16.dp),
                   tonalElevation = 4.dp,
                   modifier = Modifier.align(Alignment.Center),
                 ) {
-                  Box(modifier = Modifier.padding(20.dp)) {
+                  Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                  ) {
                     CircularProgressIndicator(
                       color = colors.primary,
                       modifier = Modifier.size(32.dp),
                     )
+                    if (isMutating) {
+                      Text(
+                        text = stringResource(R.string.viewer_zip_edit_in_progress),
+                        style = typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                      )
+                    }
                   }
                 }
               }
@@ -451,6 +578,45 @@ fun ZipViewerScreen(
         unsupportedReason = info.unsupportedReason,
       )
     }
+  }
+
+  if (showCreateFolderDialog) {
+    val idx = archiveIndex
+    val siblingNames = idx?.entriesByParent?.get(currentZipPath)?.map { it.name }?.toSet().orEmpty()
+    ZipCreateFolderDialog(
+      existingNamesInDir = siblingNames,
+      onConfirm = { folderName ->
+        showCreateFolderDialog = false
+        onCreateFolder?.invoke(currentZipPath, folderName, idx?.charsetName ?: "UTF-8")
+      },
+      onDismiss = { showCreateFolderDialog = false },
+    )
+  }
+
+  entryToRename?.let { target ->
+    val idx = archiveIndex
+    val siblingNames = idx?.entriesByParent?.get(target.parentPath)?.map { it.name }?.toSet().orEmpty()
+    ZipRenameEntryDialog(
+      entry = target,
+      existingNamesInDir = siblingNames,
+      onConfirm = { newName ->
+        entryToRename = null
+        onRenameEntry?.invoke(target, newName, idx?.charsetName ?: "UTF-8")
+      },
+      onDismiss = { entryToRename = null },
+    )
+  }
+
+  entryToDelete?.let { target ->
+    val idx = archiveIndex
+    ZipDeleteConfirmDialog(
+      entry = target,
+      onConfirm = {
+        entryToDelete = null
+        onDeleteEntry?.invoke(target, idx?.charsetName ?: "UTF-8")
+      },
+      onDismiss = { entryToDelete = null },
+    )
   }
 }
 
@@ -531,11 +697,19 @@ private fun ZipEntryRow(
   childCount: Int,
   showParentPath: Boolean,
   showDivider: Boolean,
+  canEdit: Boolean,
   onClick: () -> Unit,
   onInfoClick: () -> Unit,
+  onExtractClick: (() -> Unit)? = null,
+  onRenameClick: (() -> Unit)? = null,
+  onDeleteClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  var menuExpanded by remember { mutableStateOf(false) }
+
+  val hasOverflowActions =
+    onExtractClick != null || (canEdit && (onRenameClick != null || onDeleteClick != null))
 
   Column(modifier = Modifier.fillMaxWidth()) {
     Row(
@@ -590,7 +764,85 @@ private fun ZipEntryRow(
         )
       }
 
-      if (!entry.isDirectory) {
+      if (hasOverflowActions) {
+        Box {
+          IconButton(
+            onClick = { menuExpanded = true },
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag("zip_entry_more_${entry.fullPath}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.MoreVert,
+              contentDescription = stringResource(R.string.cd_more_actions),
+              tint = colors.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+          ) {
+            if (onExtractClick != null) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_extract)) },
+                leadingIcon = { Icon(Icons.Outlined.Unarchive, contentDescription = null) },
+                onClick = {
+                  menuExpanded = false
+                  onExtractClick()
+                },
+                modifier = Modifier.testTag("zip_entry_extract_${entry.fullPath}"),
+              )
+            }
+            if (!entry.isDirectory) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_view_details)) },
+                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                onClick = {
+                  menuExpanded = false
+                  onInfoClick()
+                },
+                modifier = Modifier.testTag("zip_entry_info_${entry.fullPath}"),
+              )
+            }
+            if (canEdit && onRenameClick != null) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.viewer_zip_rename_entry)) },
+                leadingIcon = {
+                  Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null)
+                },
+                onClick = {
+                  menuExpanded = false
+                  onRenameClick()
+                },
+                modifier = Modifier.testTag("zip_entry_rename_${entry.fullPath}"),
+              )
+            }
+            if (canEdit && onDeleteClick != null) {
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = stringResource(R.string.viewer_zip_delete_entry),
+                    color = colors.error,
+                  )
+                },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = colors.error,
+                  )
+                },
+                onClick = {
+                  menuExpanded = false
+                  onDeleteClick()
+                },
+                modifier = Modifier.testTag("zip_entry_delete_${entry.fullPath}"),
+              )
+            }
+          }
+        }
+      } else if (!entry.isDirectory) {
         IconButton(
           onClick = onInfoClick,
           modifier = Modifier.minimumInteractiveComponentSize(),
@@ -602,7 +854,9 @@ private fun ZipEntryRow(
             modifier = Modifier.size(20.dp),
           )
         }
-      } else {
+      }
+
+      if (entry.isDirectory) {
         Icon(
           imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
           contentDescription = null,

@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,17 +12,29 @@ import com.example.data.ActivityLogEntry
 import com.example.data.ActivityRepository
 import com.example.data.AppSettings
 import com.example.data.AppThemeMode
+import com.example.data.ArchiveFormat
 import com.example.data.BreadcrumbNode
 import com.example.data.CategoryFolderGroup
+import com.example.data.CloudDriveAccount
+import com.example.data.CloudDriveClient
 import com.example.data.CollectionEntryItem
 import com.example.data.CollectionRepository
+import com.example.data.ConversionBatchResult
+import com.example.data.ConversionOptions
+import com.example.data.ConversionProgress
+import com.example.data.ConversionTargetFormat
 import com.example.data.CreateEntryResult
+import com.example.data.DriveTokenAcquireResult
 import com.example.data.FileCollectionSummary
 import com.example.data.FileDetailsInfo
 import com.example.data.FileFormatUtils
 import com.example.data.FileRepository
 import com.example.data.FileThumbnailLoader
 import com.example.data.FileViewMode
+import com.example.data.GoogleDriveAuthManager
+import com.example.data.GoogleDriveAuthResolutionException
+import com.example.data.GoogleDrivePathUtils
+import com.example.data.GoogleDriveReauthRequiredException
 import com.example.data.InMemoryActivityRepository
 import com.example.data.InMemoryCollectionRepository
 import com.example.data.InstalledAppInfo
@@ -43,8 +59,11 @@ import com.example.data.UnmountedExternalVolume
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
 import com.example.data.ViewerType
+import com.example.data.ZipArchiveEntryItem
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -107,6 +126,7 @@ sealed interface ActiveViewerState {
 
   data class ZipViewer(
     override val primaryItem: StorageItem,
+    val canEdit: Boolean = false,
   ) : ActiveViewerState
 }
 
@@ -148,7 +168,7 @@ data class MovePickerUiState(
             false
           } else if (targetPath == item.path) {
             true
-          } else if (!item.isSaf && !currentTargetNode.isSaf) {
+          } else if (!item.isSaf && !currentTargetNode.isSaf && !item.isCloud && !currentTargetNode.isCloud) {
             targetPath.startsWith("${item.path}${File.separator}")
           } else {
             pickerBreadcrumbs.any { it.path == item.path }
@@ -167,6 +187,7 @@ data class LocusUiState(
   val isStorageAnalysisOpen: Boolean = false,
   val isActivityOpen: Boolean = false,
   val isAboutAppOpen: Boolean = false,
+  val isCloudScreenOpen: Boolean = false,
   val isBootstrappingSettings: Boolean = false,
   val hasLoadedSettings: Boolean = false,
   val appSettings: AppSettings = AppSettings(),
@@ -180,9 +201,16 @@ data class LocusUiState(
   val allItems: List<StorageItem> = emptyList(),
   val filteredItems: List<StorageItem> = emptyList(),
   val searchQuery: String = "",
+  val isSearchingFolder: Boolean = false,
   val isLoading: Boolean = false,
   val errorMessage: String? = null,
   val navigationDirection: Int = 1,
+  // Global storage search (from side menu)
+  val isGlobalSearchOpen: Boolean = false,
+  val globalSearchQuery: String = "",
+  val globalSearchResults: List<StorageItem> = emptyList(),
+  val isSearchingGlobal: Boolean = false,
+  val globalSearchError: String? = null,
   // Multi-selection for file/folder lists (Main Storage or Category list)
   val selectedItemPaths: Set<String> = emptySet(),
   // File details & context menu
@@ -239,6 +267,23 @@ data class LocusUiState(
   val storageAnalysisChartMode: StorageAnalysisChartMode = StorageAnalysisChartMode.PIE,
   // Active in-app viewer
   val activeViewer: ActiveViewerState? = null,
+  // Archive compress / extract / edit state
+  val compressTargets: List<StorageItem>? = null,
+  val isCompressing: Boolean = false,
+  val extractTarget: Pair<StorageItem, ZipArchiveEntryItem?>? = null,
+  val isExtracting: Boolean = false,
+  val isMutatingZip: Boolean = false,
+  val zipReloadCounter: Int = 0,
+  // File format conversion state
+  val convertDialogTargets: List<StorageItem>? = null,
+  val convertWorkspaceTargets: List<StorageItem> = emptyList(),
+  val isConverting: Boolean = false,
+  val conversionProgress: ConversionProgress? = null,
+  val lastConversionResult: ConversionBatchResult? = null,
+  // Cloud Location (Google Drive) state
+  val cloudDriveAccount: CloudDriveAccount? = null,
+  val isConnectingCloudDrive: Boolean = false,
+  val isStagingCloudFiles: Boolean = false,
 ) {
   val currentFolderNode: BreadcrumbNode?
     get() = breadcrumbs.lastOrNull()
@@ -273,10 +318,11 @@ data class LocusUiState(
       if (selectedItemPaths.size != 1) return null
       val targetPath = selectedItemPaths.first()
       val pool =
-        if (selectedTab == MainTab.FILE_MANAGEMENT && selectedCategory != null) {
-          categoryItems
-        } else {
-          allItems
+        when {
+          isGlobalSearchOpen -> globalSearchResults
+          selectedTab == MainTab.FILE_MANAGEMENT && selectedCategory != null -> categoryItems
+          searchQuery.isNotBlank() -> (filteredItems + allItems).distinctBy { it.path }
+          else -> allItems
         }
       return pool.firstOrNull { it.path == targetPath }
     }
@@ -292,6 +338,10 @@ sealed interface LocusEvent {
   data class LaunchApp(val packageName: String) : LocusEvent
 
   data class OpenAppSystemSettings(val packageName: String) : LocusEvent
+
+  data class SearchWithGoogleLens(val item: StorageItem) : LocusEvent
+
+  data class LaunchGoogleDriveConsent(val pendingIntent: PendingIntent) : LocusEvent
 }
 
 class LocusViewModel(
@@ -299,6 +349,8 @@ class LocusViewModel(
   private val settingsRepository: SettingsRepository,
   private val collectionRepository: CollectionRepository = InMemoryCollectionRepository(),
   private val activityRepository: ActivityRepository = InMemoryActivityRepository(),
+  private val cloudDriveAuthManager: GoogleDriveAuthManager? = null,
+  private val cloudDriveClient: CloudDriveClient? = null,
 ) : ViewModel() {
 
   private val _uiState =
@@ -310,6 +362,8 @@ class LocusViewModel(
 
   private var collectionItemsJob: Job? = null
   private var folderLoadJob: Job? = null
+  private var folderSearchJob: Job? = null
+  private var globalSearchJob: Job? = null
   private var pickerLoadJob: Job? = null
   private var categorySummaryJob: Job? = null
   private var categoryItemsJob: Job? = null
@@ -318,6 +372,7 @@ class LocusViewModel(
   private var storageAnalysisJob: Job? = null
   private var fileDetailsJob: Job? = null
   private var textViewerJob: Job? = null
+  private var conversionJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -334,7 +389,21 @@ class LocusViewModel(
             )
           } else {
             val updatedFiltered =
-              filterItems(state.allItems, state.searchQuery, settings.sortBy, settings.sortOrder)
+              if (state.searchQuery.isNotBlank()) {
+                FileFormatUtils.sortStorageItems(
+                  state.filteredItems,
+                  settings.sortBy,
+                  settings.sortOrder,
+                )
+              } else {
+                filterItems(state.allItems, state.searchQuery, settings.sortBy, settings.sortOrder)
+              }
+            val updatedGlobalSearch =
+              FileFormatUtils.sortStorageItems(
+                state.globalSearchResults,
+                settings.sortBy,
+                settings.sortOrder,
+              )
             val (resolvedFolder, groups, categoryFiltered) =
               applyCategoryState(
                 category = state.selectedCategory,
@@ -349,6 +418,7 @@ class LocusViewModel(
               hasLoadedSettings = true,
               isBootstrappingSettings = false,
               filteredItems = updatedFiltered,
+              globalSearchResults = updatedGlobalSearch,
               selectedCategoryFolderPath = resolvedFolder,
               categoryFolderGroups = groups,
               filteredCategoryItems = categoryFiltered,
@@ -400,6 +470,33 @@ class LocusViewModel(
         _uiState.update { it.copy(activityLogs = logs) }
       }
     }
+    if (cloudDriveAuthManager != null) {
+      viewModelScope.launch {
+        cloudDriveAuthManager.accountFlow.collect { acct ->
+          _uiState.update { it.copy(cloudDriveAccount = acct) }
+        }
+      }
+      viewModelScope.launch {
+        val restored = cloudDriveAuthManager.restorePersistedAccount()
+        if (restored?.isConnected == true) {
+          refreshAccessStatus()
+          repository.refreshCloudDriveAccount().onSuccess { refreshed ->
+            if (refreshed != null) {
+              val roots = repository.getStorageRoots()
+              _uiState.update { state ->
+                val activeRefreshed =
+                  state.activeRoot?.let { curr -> roots.firstOrNull { it.path == curr.path } }
+                state.copy(
+                  cloudDriveAccount = refreshed,
+                  storageRoots = roots,
+                  activeRoot = activeRefreshed ?: state.activeRoot,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
     refreshAccessStatus()
   }
 
@@ -433,7 +530,9 @@ class LocusViewModel(
         isStorageAnalysisOpen = false,
         isActivityOpen = false,
         isAboutAppOpen = false,
+        isCloudScreenOpen = false,
         isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
       )
     }
@@ -450,7 +549,9 @@ class LocusViewModel(
         isSettingsOpen = false,
         isActivityOpen = false,
         isAboutAppOpen = false,
+        isCloudScreenOpen = false,
         isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
         storageAnalysisDestination = StorageAnalysisDestination.Overview,
         storageAnalysisError = null,
@@ -533,7 +634,9 @@ class LocusViewModel(
         isSettingsOpen = false,
         isStorageAnalysisOpen = false,
         isAboutAppOpen = false,
+        isCloudScreenOpen = false,
         isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
       )
     }
@@ -557,7 +660,9 @@ class LocusViewModel(
         isSettingsOpen = false,
         isStorageAnalysisOpen = false,
         isActivityOpen = false,
+        isCloudScreenOpen = false,
         isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
       )
     }
@@ -565,6 +670,28 @@ class LocusViewModel(
 
   fun closeAboutApp() {
     _uiState.update { it.copy(isAboutAppOpen = false) }
+  }
+
+  fun openCloudScreen() {
+    _uiState.update {
+      it.copy(
+        isCloudScreenOpen = true,
+        isSettingsOpen = false,
+        isStorageAnalysisOpen = false,
+        isActivityOpen = false,
+        isAboutAppOpen = false,
+        isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
+        contextMenuFile = null,
+      )
+    }
+    if (_uiState.value.cloudDriveAccount?.isConnected == true) {
+      refreshCloudDriveAccountInfo(showSuccessNotice = false)
+    }
+  }
+
+  fun closeCloudScreen() {
+    _uiState.update { it.copy(isCloudScreenOpen = false) }
   }
 
   fun openTrashFromDrawer() {
@@ -575,11 +702,43 @@ class LocusViewModel(
         isStorageAnalysisOpen = false,
         isActivityOpen = false,
         isAboutAppOpen = false,
+        isCloudScreenOpen = false,
         isCollectionsOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
       )
     }
     openCategory(ManagementCategory.TRASH)
+  }
+
+  fun openGlobalSearch() {
+    _uiState.update {
+      it.copy(
+        isGlobalSearchOpen = true,
+        isSettingsOpen = false,
+        isStorageAnalysisOpen = false,
+        isActivityOpen = false,
+        isAboutAppOpen = false,
+        isCloudScreenOpen = false,
+        isCollectionsOpen = false,
+        contextMenuFile = null,
+        selectedItemPaths = emptySet(),
+      )
+    }
+    val query = _uiState.value.globalSearchQuery
+    if (query.isNotBlank() && _uiState.value.globalSearchResults.isEmpty() && !_uiState.value.isSearchingGlobal) {
+      startGlobalSearch(query)
+    }
+  }
+
+  fun closeGlobalSearch() {
+    _uiState.update {
+      it.copy(
+        isGlobalSearchOpen = false,
+        selectedItemPaths = emptySet(),
+        contextMenuFile = null,
+      )
+    }
   }
 
   fun updateThemeMode(mode: AppThemeMode) {
@@ -710,6 +869,9 @@ class LocusViewModel(
       if (_uiState.value.selectedTab == MainTab.FILE_MANAGEMENT) {
         loadCategorySummary()
       }
+      if (_uiState.value.isStorageAnalysisOpen) {
+        refreshStorageAnalysis()
+      }
     }
   }
 
@@ -807,8 +969,180 @@ class LocusViewModel(
     }
   }
 
+  // --- Google Drive Cloud Location ---
+
+  fun connectGoogleDrive() {
+    val auth = cloudDriveAuthManager ?: return
+    if (_uiState.value.isConnectingCloudDrive) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isConnectingCloudDrive = true) }
+      when (val res = auth.requestDriveAuthorization()) {
+        is DriveTokenAcquireResult.NeedsResolution -> {
+          _uiState.update { it.copy(isConnectingCloudDrive = false) }
+          _events.emit(LocusEvent.LaunchGoogleDriveConsent(res.pendingIntent))
+        }
+        is DriveTokenAcquireResult.Token -> {
+          finishGoogleDriveConnect()
+        }
+        is DriveTokenAcquireResult.Failure -> {
+          _uiState.update { it.copy(isConnectingCloudDrive = false) }
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "Google ドライブの認証に失敗しました: ${res.error.localizedMessage ?: "認証エラー"}",
+              isError = true,
+            ),
+          )
+        }
+      }
+    }
+  }
+
+  fun onGoogleDriveConsentResult(resultCode: Int, data: Intent?) {
+    val auth = cloudDriveAuthManager ?: return
+    if (resultCode != Activity.RESULT_OK && data == null) {
+      _uiState.update { it.copy(isConnectingCloudDrive = false) }
+      viewModelScope.launch {
+        _events.emit(LocusEvent.ShowSnackbar("Google ドライブの認証がキャンセルされました"))
+      }
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(isConnectingCloudDrive = true) }
+      auth
+        .handleAuthorizationIntentResult(data)
+        .onSuccess { finishGoogleDriveConnect() }
+        .onFailure { err ->
+          _uiState.update { it.copy(isConnectingCloudDrive = false) }
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "Google ドライブの認証に失敗しました: ${err.localizedMessage ?: "認証エラー"}",
+              isError = true,
+            ),
+          )
+        }
+    }
+  }
+
+  private suspend fun finishGoogleDriveConnect() {
+    val account = repository.refreshCloudDriveAccount().getOrNull() ?: cloudDriveAuthManager?.accountFlow?.value
+    val roots = repository.getStorageRoots()
+    val unmounted = repository.getUnmountedExternalVolumes()
+    val driveRoot = roots.firstOrNull { it.isCloud }
+    val keepCloudScreen = _uiState.value.isCloudScreenOpen
+    val keepConvertTab = !keepCloudScreen && _uiState.value.selectedTab == MainTab.CONVERT
+
+    _uiState.update { state ->
+      state.copy(
+        cloudDriveAccount = account,
+        storageRoots = roots,
+        unmountedExternalVolumes = unmounted,
+        isConnectingCloudDrive = false,
+        isStorageSelectorOpen = false,
+        selectedTab = if (keepConvertTab) MainTab.CONVERT else state.selectedTab,
+      )
+    }
+
+    if (driveRoot != null && !keepConvertTab && !keepCloudScreen) {
+      _uiState.update { it.copy(selectedTab = MainTab.MAIN_STORAGE) }
+      selectRootInternal(driveRoot)
+    }
+    activityRepository.logActivity(
+      actionType = ActivityActionType.STORAGE_CONNECTED,
+      title = driveRoot?.displayName ?: "Google ドライブ",
+      detail = "クラウドストレージを接続",
+    )
+    _events.emit(LocusEvent.ShowSnackbar("Google ドライブを接続しました"))
+  }
+
+  fun refreshCloudDriveAccountInfo(showSuccessNotice: Boolean = true) {
+    if (_uiState.value.isConnectingCloudDrive) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isConnectingCloudDrive = true) }
+      repository
+        .refreshCloudDriveAccount()
+        .onSuccess { account ->
+          val roots = repository.getStorageRoots()
+          val unmounted = repository.getUnmountedExternalVolumes()
+          _uiState.update {
+            it.copy(
+              cloudDriveAccount = account ?: it.cloudDriveAccount,
+              storageRoots = roots,
+              unmountedExternalVolumes = unmounted,
+              isConnectingCloudDrive = false,
+            )
+          }
+          if (showSuccessNotice) {
+            _events.emit(LocusEvent.ShowSnackbar("クラウド情報を更新しました"))
+          }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isConnectingCloudDrive = false) }
+          if (showSuccessNotice ||
+            err is GoogleDriveAuthResolutionException ||
+            err is GoogleDriveReauthRequiredException
+          ) {
+            handleCloudFailure(err, "クラウド情報の更新に失敗しました")
+          }
+        }
+    }
+  }
+
+  fun openCloudDriveInBrowser() {
+    val driveRoot = _uiState.value.storageRoots.firstOrNull { it.isCloud }
+    if (driveRoot != null) {
+      _uiState.update {
+        it.copy(
+          isCloudScreenOpen = false,
+          isStorageSelectorOpen = false,
+          selectedTab = MainTab.MAIN_STORAGE,
+        )
+      }
+      viewModelScope.launch { selectRootInternal(driveRoot) }
+    } else {
+      connectGoogleDrive()
+    }
+  }
+
+  fun disconnectCloudDrive(root: StorageRoot? = null) {
+    viewModelScope.launch {
+      repository.disconnectCloudDriveAccount()
+      val roots = repository.getStorageRoots()
+      val unmounted = repository.getUnmountedExternalVolumes()
+      val switchingAway = _uiState.value.activeRoot?.isCloud == true || (root != null && _uiState.value.activeRoot?.path == root.path)
+      _uiState.update {
+        it.copy(
+          cloudDriveAccount = null,
+          storageRoots = roots,
+          unmountedExternalVolumes = unmounted,
+          isStorageSelectorOpen = false,
+        )
+      }
+      if (switchingAway) {
+        if (roots.isNotEmpty()) {
+          selectRootInternal(roots.first())
+        } else {
+          _uiState.update {
+            it.copy(
+              activeRoot = null,
+              breadcrumbs = emptyList(),
+              allItems = emptyList(),
+              filteredItems = emptyList(),
+            )
+          }
+        }
+      }
+      _events.emit(LocusEvent.ShowSnackbar("Google ドライブの接続を解除しました"))
+    }
+  }
+
   fun switchRoot(root: StorageRoot) {
-    _uiState.update { it.copy(isStorageSelectorOpen = false, selectedTab = MainTab.MAIN_STORAGE) }
+    _uiState.update {
+      it.copy(
+        isStorageSelectorOpen = false,
+        isCloudScreenOpen = false,
+        selectedTab = MainTab.MAIN_STORAGE,
+      )
+    }
     if (_uiState.value.activeRoot?.path == root.path && _uiState.value.breadcrumbs.size == 1) {
       return
     }
@@ -816,6 +1150,7 @@ class LocusViewModel(
   }
 
   private suspend fun selectRootInternal(root: StorageRoot) {
+    folderSearchJob?.cancel()
     val rootNode =
       BreadcrumbNode(
         path = root.path,
@@ -823,12 +1158,15 @@ class LocusViewModel(
         isSaf = root.isSaf,
         safTreeUri = root.treeUriString,
         safDocumentId = root.rootDocumentId,
+        isCloud = root.isCloud,
+        cloudFileId = if (root.isCloud) GoogleDrivePathUtils.DRIVE_ROOT_ID else null,
       )
     _uiState.update {
       it.copy(
         activeRoot = root,
         breadcrumbs = listOf(rootNode),
         searchQuery = "",
+        isSearchingFolder = false,
         selectedItemPaths = emptySet(),
         navigationDirection = -1,
         errorMessage = null,
@@ -841,18 +1179,25 @@ class LocusViewModel(
 
   fun openFolder(folder: StorageItem) {
     if (!folder.isDirectory) return
-    val newNode =
-      BreadcrumbNode(
-        path = folder.path,
-        displayName = folder.displayName,
-        isSaf = folder.isSaf,
-        safTreeUri = folder.safTreeUri,
-        safDocumentId = folder.safDocumentId,
-      )
+    folderSearchJob?.cancel()
     _uiState.update { state ->
+      if (state.currentFolderNode?.path == folder.path) {
+        return@update state.copy(
+          searchQuery = "",
+          isSearchingFolder = false,
+          selectedItemPaths = emptySet(),
+          errorMessage = null,
+        )
+      }
+      val extraNodes =
+        buildIntermediateBreadcrumbNodes(
+          currentNode = state.currentFolderNode,
+          targetFolder = folder,
+        )
       state.copy(
-        breadcrumbs = state.breadcrumbs + newNode,
+        breadcrumbs = state.breadcrumbs + extraNodes,
         searchQuery = "",
+        isSearchingFolder = false,
         selectedItemPaths = emptySet(),
         navigationDirection = 1,
         errorMessage = null,
@@ -861,15 +1206,58 @@ class LocusViewModel(
     startLoadFolderContents(folder.path)
   }
 
+  private fun buildIntermediateBreadcrumbNodes(
+    currentNode: BreadcrumbNode?,
+    targetFolder: StorageItem,
+  ): List<BreadcrumbNode> {
+    if (targetFolder.isSaf || targetFolder.isCloud || currentNode == null || currentNode.isSaf || currentNode.isCloud) {
+      return listOf(
+        BreadcrumbNode(
+          path = targetFolder.path,
+          displayName = targetFolder.displayName,
+          isSaf = targetFolder.isSaf,
+          safTreeUri = targetFolder.safTreeUri,
+          safDocumentId = targetFolder.safDocumentId,
+          isCloud = targetFolder.isCloud,
+          cloudFileId = targetFolder.cloudFileId,
+          cloudThumbnailUrl = targetFolder.cloudThumbnailUrl,
+        ),
+      )
+    }
+    val currentNorm = currentNode.path.replace('\\', '/').trimEnd('/')
+    val targetNorm = targetFolder.path.replace('\\', '/').trimEnd('/')
+    if (targetNorm.startsWith("$currentNorm/")) {
+      val relativeSegments =
+        targetNorm.removePrefix("$currentNorm/").split('/').filter { it.isNotEmpty() }
+      if (relativeSegments.isNotEmpty()) {
+        val nodes = mutableListOf<BreadcrumbNode>()
+        var acc = currentNorm
+        for (segment in relativeSegments) {
+          acc = "$acc${File.separator}$segment"
+          nodes.add(BreadcrumbNode(path = acc, displayName = segment))
+        }
+        return nodes
+      }
+    }
+    return listOf(
+      BreadcrumbNode(
+        path = targetFolder.path,
+        displayName = targetFolder.displayName,
+      ),
+    )
+  }
+
   fun navigateToBreadcrumb(index: Int) {
     val state = _uiState.value
     if (index !in state.breadcrumbs.indices || index == state.breadcrumbs.lastIndex) return
 
+    folderSearchJob?.cancel()
     val updatedTrail = state.breadcrumbs.subList(0, index + 1)
     _uiState.update {
       it.copy(
         breadcrumbs = updatedTrail,
         searchQuery = "",
+        isSearchingFolder = false,
         selectedItemPaths = emptySet(),
         navigationDirection = -1,
         errorMessage = null,
@@ -903,18 +1291,173 @@ class LocusViewModel(
   }
 
   fun onSearchQueryChange(query: String) {
+    folderSearchJob?.cancel()
+    val trimmed = query.trim()
+    val currentNode = _uiState.value.currentFolderNode
+    val currentPath = currentNode?.path
     _uiState.update { state ->
+      val immediateItems =
+        withCurrentFolderIfSearching(
+          items = state.allItems,
+          breadcrumbs = state.breadcrumbs,
+          query = query,
+        )
+      val immediateFiltered =
+        filterItems(
+          immediateItems,
+          query,
+          state.appSettings.sortBy,
+          state.appSettings.sortOrder,
+        )
       state.copy(
         searchQuery = query,
-        filteredItems =
-          filterItems(
-            state.allItems,
-            query,
-            state.appSettings.sortBy,
-            state.appSettings.sortOrder,
-          ),
+        filteredItems = immediateFiltered,
+        isSearchingFolder = trimmed.isNotEmpty() && currentPath != null,
       )
     }
+    if (trimmed.isNotEmpty() && currentPath != null) {
+      startFolderSearch(directoryPath = currentPath, query = query, debounceMs = 120L)
+    }
+  }
+
+  private fun withCurrentFolderIfSearching(
+    items: List<StorageItem>,
+    breadcrumbs: List<BreadcrumbNode>,
+    query: String,
+  ): List<StorageItem> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || breadcrumbs.size <= 1) return items
+    val currentNode = breadcrumbs.lastOrNull() ?: return items
+    val parentGuess = currentNode.path.trimEnd('/').substringBeforeLast('/', "")
+    val selfItem =
+      StorageItem(
+        path = currentNode.path,
+        parentPath = parentGuess,
+        displayName = currentNode.displayName,
+        extension = null,
+        mimeType = "inode/directory",
+        sizeBytes = null,
+        lastModifiedMillis = null,
+        isDirectory = true,
+        isSaf = currentNode.isSaf,
+        safTreeUri = currentNode.safTreeUri,
+        safDocumentId = currentNode.safDocumentId,
+        isCloud = currentNode.isCloud,
+        cloudFileId = currentNode.cloudFileId,
+        cloudThumbnailUrl = currentNode.cloudThumbnailUrl,
+      )
+    return if (FileFormatUtils.matchesSearchQuery(selfItem, trimmed) && items.none { it.path == selfItem.path }) {
+      listOf(selfItem) + items
+    } else {
+      items
+    }
+  }
+
+  private fun startFolderSearch(
+    directoryPath: String,
+    query: String,
+    debounceMs: Long = 0L,
+  ) {
+    folderSearchJob?.cancel()
+    folderSearchJob =
+      viewModelScope.launch {
+        if (debounceMs > 0L) delay(debounceMs)
+        _uiState.update { state ->
+          if (state.currentFolderNode?.path == directoryPath && state.searchQuery == query) {
+            state.copy(isSearchingFolder = true)
+          } else {
+            state
+          }
+        }
+        repository
+          .searchInDirectory(directoryPath, query)
+          .onSuccess { matches ->
+            _uiState.update { state ->
+              if (state.currentFolderNode?.path != directoryPath || state.searchQuery != query) {
+                return@update state
+              }
+              val sorted =
+                FileFormatUtils.sortStorageItems(
+                  matches,
+                  state.appSettings.sortBy,
+                  state.appSettings.sortOrder,
+                )
+              state.copy(
+                filteredItems = sorted,
+                isSearchingFolder = false,
+              )
+            }
+          }
+          .onFailure {
+            _uiState.update { state ->
+              if (state.currentFolderNode?.path != directoryPath || state.searchQuery != query) {
+                return@update state
+              }
+              state.copy(isSearchingFolder = false)
+            }
+          }
+      }
+  }
+
+  fun onGlobalSearchQueryChange(query: String) {
+    globalSearchJob?.cancel()
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) {
+      _uiState.update {
+        it.copy(
+          globalSearchQuery = query,
+          globalSearchResults = emptyList(),
+          isSearchingGlobal = false,
+          globalSearchError = null,
+        )
+      }
+      return
+    }
+    _uiState.update {
+      it.copy(
+        globalSearchQuery = query,
+        isSearchingGlobal = true,
+        globalSearchError = null,
+      )
+    }
+    startGlobalSearch(query = query, debounceMs = 150L)
+  }
+
+  private fun startGlobalSearch(query: String, debounceMs: Long = 0L) {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return
+    globalSearchJob?.cancel()
+    globalSearchJob =
+      viewModelScope.launch {
+        if (debounceMs > 0L) delay(debounceMs)
+        repository
+          .searchAllStorage(trimmed)
+          .onSuccess { matches ->
+            _uiState.update { state ->
+              if (state.globalSearchQuery != query) return@update state
+              val sorted =
+                FileFormatUtils.sortStorageItems(
+                  matches,
+                  state.appSettings.sortBy,
+                  state.appSettings.sortOrder,
+                )
+              state.copy(
+                globalSearchResults = sorted,
+                isSearchingGlobal = false,
+                globalSearchError = null,
+              )
+            }
+          }
+          .onFailure { err ->
+            _uiState.update { state ->
+              if (state.globalSearchQuery != query) return@update state
+              state.copy(
+                isSearchingGlobal = false,
+                globalSearchError = err.localizedMessage ?: "ストレージ全体の検索に失敗しました",
+              )
+            }
+          }
+      }
   }
 
   // --- Multi-Selection ---
@@ -943,10 +1486,11 @@ class LocusViewModel(
   fun toggleSelectAllCurrentItems() {
     _uiState.update { state ->
       val visibleItems =
-        if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
-          state.filteredCategoryItems
-        } else {
-          state.filteredItems
+        when {
+          state.isGlobalSearchOpen -> state.globalSearchResults
+          state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null ->
+            state.filteredCategoryItems
+          else -> state.filteredItems
         }
       val visiblePaths = visibleItems.map { it.path }.toSet()
       val allSelected = visiblePaths.isNotEmpty() && visiblePaths.all { it in state.selectedItemPaths }
@@ -981,19 +1525,72 @@ class LocusViewModel(
   private fun currentSelectedItems(): List<StorageItem> {
     val state = _uiState.value
     val pool =
-      if (state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null) {
-        state.categoryItems
-      } else {
-        state.allItems
+      when {
+        state.isGlobalSearchOpen -> state.globalSearchResults
+        state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null ->
+          state.categoryItems
+        state.searchQuery.isNotBlank() -> (state.filteredItems + state.allItems).distinctBy { it.path }
+        else -> state.allItems
       }
     return pool.filter { it.path in state.selectedItemPaths }
   }
 
   // --- Opening Files (In-App Viewer vs External App), Sharing, Details, Rename, Create ---
 
+  private suspend fun handleCloudFailure(err: Throwable, fallbackMessage: String) {
+    when (err) {
+      is GoogleDriveAuthResolutionException -> {
+        _events.emit(LocusEvent.LaunchGoogleDriveConsent(err.pendingIntent))
+      }
+      is GoogleDriveReauthRequiredException -> {
+        _events.emit(
+          LocusEvent.ShowSnackbar(
+            "Google ドライブの再認証が必要です。ストレージ切替から再接続してください。",
+            isError = true,
+          ),
+        )
+      }
+      else -> {
+        _events.emit(
+          LocusEvent.ShowSnackbar(
+            err.localizedMessage ?: fallbackMessage,
+            isError = true,
+          ),
+        )
+      }
+    }
+  }
+
+  suspend fun ensureCloudItemStaged(item: StorageItem): StorageItem? {
+    if (!item.isCloud || item.isDirectory || item.localCachePath != null) return item
+    return repository.stageCloudItems(listOf(item)).fold(
+      onSuccess = { list -> list.firstOrNull() ?: item },
+      onFailure = { err ->
+        handleCloudFailure(err, "Google ドライブからファイルを読み込めませんでした")
+        null
+      },
+    )
+  }
+
+  private suspend fun stageSingleCloudItem(item: StorageItem): StorageItem? {
+    if (!item.isCloud || item.isDirectory) return item
+    _uiState.update { it.copy(isStagingCloudFiles = true) }
+    return try {
+      repository.stageCloudItems(listOf(item)).fold(
+        onSuccess = { list -> list.firstOrNull() ?: item },
+        onFailure = { err ->
+          handleCloudFailure(err, "Google ドライブからファイルを読み込めませんでした")
+          null
+        },
+      )
+    } finally {
+      _uiState.update { it.copy(isStagingCloudFiles = false) }
+    }
+  }
+
   fun requestOpenFile(item: StorageItem) {
     if (item.isDirectory) {
-      if (_uiState.value.isCollectionsOpen) {
+      if (_uiState.value.isCollectionsOpen || _uiState.value.isGlobalSearchOpen) {
         openLocationInMainStorage(item)
       } else {
         openFolder(item)
@@ -1004,15 +1601,41 @@ class LocusViewModel(
 
     val viewerType = FileFormatUtils.detectViewerType(item)
     if (viewerType == null) {
-      viewModelScope.launch { _events.emit(LocusEvent.OpenExternalApp(item, forceChooser = false)) }
+      if (!item.isCloud) {
+        viewModelScope.launch {
+          _events.emit(LocusEvent.OpenExternalApp(item, forceChooser = false))
+        }
+      } else {
+        viewModelScope.launch {
+          val resolved = stageSingleCloudItem(item) ?: return@launch
+          _events.emit(LocusEvent.OpenExternalApp(resolved, forceChooser = false))
+        }
+      }
       return
     }
 
+    if (viewerType == ViewerType.TEXT) {
+      openTextViewer(item)
+      return
+    }
+
+    if (!item.isCloud) {
+      applyOpenViewer(viewerType, item)
+    } else {
+      viewModelScope.launch {
+        val resolved = stageSingleCloudItem(item) ?: return@launch
+        applyOpenViewer(viewerType, resolved)
+      }
+    }
+  }
+
+  private fun applyOpenViewer(viewerType: ViewerType, resolved: StorageItem) {
     when (viewerType) {
       ViewerType.IMAGE -> {
         val state = _uiState.value
         val pool =
           when {
+            state.isGlobalSearchOpen -> state.globalSearchResults
             state.isCollectionsOpen && state.activeCollectionId != null ->
               state.filteredCollectionEntries.filter { it.existsOnStorage }.map { it.item }
             state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null ->
@@ -1022,27 +1645,39 @@ class LocusViewModel(
         val imageItems =
           pool
             .filter { FileFormatUtils.detectViewerType(it) == ViewerType.IMAGE }
-            .ifEmpty { listOf(item) }
-        val index = imageItems.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+            .map { if (it.path == resolved.path) resolved else it }
+            .ifEmpty { listOf(resolved) }
+        val index = imageItems.indexOfFirst { it.path == resolved.path }.coerceAtLeast(0)
         _uiState.update {
           it.copy(activeViewer = ActiveViewerState.ImageViewer(imageItems, index))
         }
       }
       ViewerType.VIDEO -> {
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(item)) }
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(resolved)) }
       }
       ViewerType.AUDIO -> {
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.AudioViewer(item)) }
-      }
-      ViewerType.TEXT -> {
-        openTextViewer(item)
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.AudioViewer(resolved)) }
       }
       ViewerType.PDF -> {
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.PdfViewer(item)) }
+        _uiState.update { it.copy(activeViewer = ActiveViewerState.PdfViewer(resolved)) }
       }
       ViewerType.ZIP -> {
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.ZipViewer(item)) }
+        _uiState.update {
+          it.copy(activeViewer = ActiveViewerState.ZipViewer(resolved, canEdit = false))
+        }
+        viewModelScope.launch {
+          val editable = repository.canEditZip(resolved)
+          _uiState.update { state ->
+            val current = state.activeViewer as? ActiveViewerState.ZipViewer
+            if (current != null && current.primaryItem.path == resolved.path) {
+              state.copy(activeViewer = current.copy(canEdit = editable))
+            } else {
+              state
+            }
+          }
+        }
       }
+      ViewerType.TEXT -> Unit
     }
   }
 
@@ -1082,6 +1717,9 @@ class LocusViewModel(
             }
           }
           .onFailure { err ->
+            if (err is GoogleDriveAuthResolutionException || err is GoogleDriveReauthRequiredException) {
+              handleCloudFailure(err, "ファイルを読み込めませんでした")
+            }
             _uiState.update { state ->
               val current = state.activeViewer as? ActiveViewerState.TextViewer
               if (current?.primaryItem?.path == item.path) {
@@ -1156,12 +1794,16 @@ class LocusViewModel(
             val tv = state.activeViewer as? ActiveViewerState.TextViewer ?: return@update state
             state.copy(activeViewer = tv.copy(isSaving = false))
           }
-          _events.emit(
-            LocusEvent.ShowSnackbar(
-              "保存に失敗しました: ${err.localizedMessage ?: "書き込みエラー"}",
-              isError = true,
-            ),
-          )
+          if (err is GoogleDriveAuthResolutionException || err is GoogleDriveReauthRequiredException) {
+            handleCloudFailure(err, "保存に失敗しました")
+          } else {
+            _events.emit(
+              LocusEvent.ShowSnackbar(
+                "保存に失敗しました: ${err.localizedMessage ?: "書き込みエラー"}",
+                isError = true,
+              ),
+            )
+          }
         }
     }
   }
@@ -1173,15 +1815,30 @@ class LocusViewModel(
   fun openImageEditor(item: StorageItem) {
     if (item.isDirectory) return
     val currentImageViewer = _uiState.value.activeViewer as? ActiveViewerState.ImageViewer
-    _uiState.update {
-      it.copy(
-        contextMenuFile = null,
-        activeViewer =
-          ActiveViewerState.ImageEditor(
-            primaryItem = item,
-            returnViewer = currentImageViewer,
-          ),
-      )
+    _uiState.update { it.copy(contextMenuFile = null) }
+    if (!item.isCloud) {
+      _uiState.update {
+        it.copy(
+          activeViewer =
+            ActiveViewerState.ImageEditor(
+              primaryItem = item,
+              returnViewer = currentImageViewer,
+            ),
+        )
+      }
+    } else {
+      viewModelScope.launch {
+        val resolved = stageSingleCloudItem(item) ?: return@launch
+        _uiState.update {
+          it.copy(
+            activeViewer =
+              ActiveViewerState.ImageEditor(
+                primaryItem = resolved,
+                returnViewer = currentImageViewer,
+              ),
+          )
+        }
+      }
     }
   }
 
@@ -1222,12 +1879,16 @@ class LocusViewModel(
         true
       },
       onFailure = { error ->
-        _events.emit(
-          LocusEvent.ShowSnackbar(
-            "画像の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
-            isError = true,
-          ),
-        )
+        if (error is GoogleDriveAuthResolutionException || error is GoogleDriveReauthRequiredException) {
+          handleCloudFailure(error, "画像の保存に失敗しました")
+        } else {
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "画像の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
+              isError = true,
+            ),
+          )
+        }
         false
       },
     )
@@ -1275,12 +1936,16 @@ class LocusViewModel(
         true
       },
       onFailure = { error ->
-        _events.emit(
-          LocusEvent.ShowSnackbar(
-            "画像の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
-            isError = true,
-          ),
-        )
+        if (error is GoogleDriveAuthResolutionException || error is GoogleDriveReauthRequiredException) {
+          handleCloudFailure(error, "画像の保存に失敗しました")
+        } else {
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "画像の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
+              isError = true,
+            ),
+          )
+        }
         false
       },
     )
@@ -1289,15 +1954,30 @@ class LocusViewModel(
   fun openVideoEditor(item: StorageItem) {
     if (item.isDirectory) return
     val currentVideoViewer = _uiState.value.activeViewer as? ActiveViewerState.VideoViewer
-    _uiState.update {
-      it.copy(
-        contextMenuFile = null,
-        activeViewer =
-          ActiveViewerState.VideoEditor(
-            primaryItem = item,
-            returnViewer = currentVideoViewer,
-          ),
-      )
+    _uiState.update { it.copy(contextMenuFile = null) }
+    if (!item.isCloud) {
+      _uiState.update {
+        it.copy(
+          activeViewer =
+            ActiveViewerState.VideoEditor(
+              primaryItem = item,
+              returnViewer = currentVideoViewer,
+            ),
+        )
+      }
+    } else {
+      viewModelScope.launch {
+        val resolved = stageSingleCloudItem(item) ?: return@launch
+        _uiState.update {
+          it.copy(
+            activeViewer =
+              ActiveViewerState.VideoEditor(
+                primaryItem = resolved,
+                returnViewer = currentVideoViewer,
+              ),
+          )
+        }
+      }
     }
   }
 
@@ -1326,12 +2006,16 @@ class LocusViewModel(
         true
       },
       onFailure = { error ->
-        _events.emit(
-          LocusEvent.ShowSnackbar(
-            "動画の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
-            isError = true,
-          ),
-        )
+        if (error is GoogleDriveAuthResolutionException || error is GoogleDriveReauthRequiredException) {
+          handleCloudFailure(error, "動画の保存に失敗しました")
+        } else {
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "動画の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
+              isError = true,
+            ),
+          )
+        }
         false
       },
     )
@@ -1365,12 +2049,16 @@ class LocusViewModel(
         true
       },
       onFailure = { error ->
-        _events.emit(
-          LocusEvent.ShowSnackbar(
-            "動画の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
-            isError = true,
-          ),
-        )
+        if (error is GoogleDriveAuthResolutionException || error is GoogleDriveReauthRequiredException) {
+          handleCloudFailure(error, "動画の保存に失敗しました")
+        } else {
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "動画の保存に失敗しました: ${error.localizedMessage ?: "書き込みエラー"}",
+              isError = true,
+            ),
+          )
+        }
         false
       },
     )
@@ -1379,13 +2067,432 @@ class LocusViewModel(
   fun openWithExternalApp(item: StorageItem) {
     if (item.isDirectory) return
     _uiState.update { it.copy(contextMenuFile = null) }
-    viewModelScope.launch { _events.emit(LocusEvent.OpenExternalApp(item, forceChooser = true)) }
+    viewModelScope.launch {
+      val resolved = stageSingleCloudItem(item) ?: return@launch
+      _events.emit(LocusEvent.OpenExternalApp(resolved, forceChooser = true))
+    }
   }
 
   fun shareItem(item: StorageItem) {
     if (item.isDirectory) return
     _uiState.update { it.copy(contextMenuFile = null) }
-    viewModelScope.launch { _events.emit(LocusEvent.ShareFile(item)) }
+    viewModelScope.launch {
+      val resolved = stageSingleCloudItem(item) ?: return@launch
+      _events.emit(LocusEvent.ShareFile(resolved))
+    }
+  }
+
+  fun searchWithGoogleLens(item: StorageItem) {
+    if (item.isDirectory) return
+    _uiState.update { it.copy(contextMenuFile = null) }
+    viewModelScope.launch {
+      val resolved = stageSingleCloudItem(item) ?: return@launch
+      _events.emit(LocusEvent.SearchWithGoogleLens(resolved))
+    }
+  }
+
+  // --- Archive Compress, Extract & ZIP Edit ---
+
+  fun openCompressDialogForSelected() {
+    val selected = currentSelectedItems()
+    if (selected.isEmpty()) return
+    _uiState.update { it.copy(compressTargets = selected, contextMenuFile = null) }
+  }
+
+  fun dismissCompressDialog() {
+    if (_uiState.value.isCompressing) return
+    _uiState.update { it.copy(compressTargets = null) }
+  }
+
+  fun confirmCompressArchive(baseName: String, format: ArchiveFormat) {
+    val state = _uiState.value
+    val targets = state.compressTargets.orEmpty()
+    if (targets.isEmpty() || state.isCompressing) return
+    val targetNode = resolveCompressTargetFolder(state, targets) ?: return
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isCompressing = true) }
+      repository
+        .compressItemsToArchive(
+          items = targets,
+          targetParentNode = targetNode,
+          archiveBaseName = baseName,
+          format = format,
+        )
+        .onSuccess { created ->
+          _uiState.update {
+            it.copy(
+              isCompressing = false,
+              compressTargets = null,
+              selectedItemPaths = emptySet(),
+            )
+          }
+          refreshCurrentListing()
+          activityRepository.logActivity(
+            actionType = ActivityActionType.COMPRESS_ARCHIVE,
+            title = created.displayName,
+            detail = "${targets.size} 件を圧縮",
+          )
+          _events.emit(LocusEvent.ShowSnackbar("「${created.displayName}」を作成しました"))
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isCompressing = false) }
+          if (err is GoogleDriveAuthResolutionException || err is GoogleDriveReauthRequiredException) {
+            handleCloudFailure(err, "圧縮に失敗しました")
+          } else {
+            _events.emit(
+              LocusEvent.ShowSnackbar(
+                "圧縮に失敗しました: ${err.localizedMessage ?: "書き込みエラー"}",
+                isError = true,
+              ),
+            )
+          }
+        }
+    }
+  }
+
+  private fun resolveCompressTargetFolder(
+    state: LocusUiState,
+    targets: List<StorageItem>,
+  ): BreadcrumbNode? {
+    if (state.selectedTab == MainTab.MAIN_STORAGE &&
+      !state.isGlobalSearchOpen &&
+      !state.isCollectionsOpen &&
+      !state.isStorageAnalysisOpen &&
+      !state.isCloudScreenOpen &&
+      state.searchQuery.isBlank()
+    ) {
+      state.currentFolderNode?.let { return it }
+    }
+    val first = targets.firstOrNull() ?: return state.currentFolderNode
+    val parentPath = first.parentPath
+    if (parentPath.isNotBlank()) {
+      return BreadcrumbNode(
+        path = parentPath,
+        displayName = parentPath.substringAfterLast('/').ifBlank { "保存先" },
+        isSaf = first.isSaf,
+        safTreeUri = first.safTreeUri,
+        safDocumentId = null,
+        isCloud = first.isCloud,
+        cloudFileId = if (first.isCloud) GoogleDrivePathUtils.extractFileId(parentPath) else null,
+      )
+    }
+    return state.currentFolderNode
+  }
+
+  fun openExtractDialog(archiveItem: StorageItem, targetEntry: ZipArchiveEntryItem? = null) {
+    if (archiveItem.isDirectory) return
+    _uiState.update { it.copy(contextMenuFile = null) }
+    if (!archiveItem.isCloud) {
+      _uiState.update {
+        it.copy(extractTarget = archiveItem to targetEntry)
+      }
+    } else {
+      viewModelScope.launch {
+        val resolved = stageSingleCloudItem(archiveItem) ?: return@launch
+        _uiState.update {
+          it.copy(extractTarget = resolved to targetEntry)
+        }
+      }
+    }
+  }
+
+  fun dismissExtractDialog() {
+    if (_uiState.value.isExtracting) return
+    _uiState.update { it.copy(extractTarget = null) }
+  }
+
+  fun confirmExtractZip(createSubfolder: Boolean, customFolderName: String) {
+    val state = _uiState.value
+    val (archiveItem, targetEntry) = state.extractTarget ?: return
+    if (state.isExtracting) return
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExtracting = true) }
+      repository
+        .extractZipArchive(
+          archiveItem = archiveItem,
+          targetEntry = targetEntry,
+          createSubfolder = createSubfolder,
+          customFolderName = if (createSubfolder) customFolderName else null,
+        )
+        .onSuccess { (count, destName) ->
+          _uiState.update {
+            it.copy(
+              isExtracting = false,
+              extractTarget = null,
+            )
+          }
+          refreshCurrentListing()
+          activityRepository.logActivity(
+            actionType = ActivityActionType.EXTRACT_ARCHIVE,
+            title = archiveItem.displayName,
+            detail = "$count 件を「$destName」へ解凍",
+          )
+          _events.emit(LocusEvent.ShowSnackbar("$count 件を「$destName」へ解凍しました"))
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isExtracting = false) }
+          if (err is GoogleDriveAuthResolutionException || err is GoogleDriveReauthRequiredException) {
+            handleCloudFailure(err, "解凍に失敗しました")
+          } else {
+            _events.emit(
+              LocusEvent.ShowSnackbar(
+                "解凍に失敗しました: ${err.localizedMessage ?: "展開エラー"}",
+                isError = true,
+              ),
+            )
+          }
+        }
+    }
+  }
+
+  fun addFilesToActiveZip(uris: List<Uri>, targetZipDir: String, charsetName: String) {
+    if (uris.isEmpty()) return
+    mutateActiveZip(detailLabel = "${uris.size} 件を追加") { archiveItem ->
+      repository.addUrisToZip(archiveItem, uris, targetZipDir, charsetName)
+    }
+  }
+
+  fun createFolderInActiveZip(parentZipDir: String, folderName: String, charsetName: String) {
+    mutateActiveZip(detailLabel = "フォルダ「$folderName」を作成") { archiveItem ->
+      repository.createZipFolder(archiveItem, parentZipDir, folderName, charsetName)
+    }
+  }
+
+  fun renameEntryInActiveZip(
+    entry: ZipArchiveEntryItem,
+    newName: String,
+    charsetName: String,
+  ) {
+    mutateActiveZip(detailLabel = "「${entry.name}」を「$newName」へ変更") { archiveItem ->
+      repository.renameZipEntry(archiveItem, entry, newName, charsetName)
+    }
+  }
+
+  fun deleteEntryFromActiveZip(entry: ZipArchiveEntryItem, charsetName: String) {
+    mutateActiveZip(detailLabel = "「${entry.name}」を削除") { archiveItem ->
+      repository.deleteZipEntry(archiveItem, entry, charsetName)
+    }
+  }
+
+  private fun mutateActiveZip(
+    detailLabel: String,
+    action: suspend (StorageItem) -> Result<StorageItem>,
+  ) {
+    val activeZip = _uiState.value.activeViewer as? ActiveViewerState.ZipViewer ?: return
+    if (_uiState.value.isMutatingZip) return
+    val archiveItem = activeZip.primaryItem
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutatingZip = true) }
+      action(archiveItem)
+        .onSuccess { updatedItem ->
+          _uiState.update { state ->
+            val current = state.activeViewer as? ActiveViewerState.ZipViewer
+            val updatedViewer =
+              if (current != null && current.primaryItem.path == archiveItem.path) {
+                current.copy(primaryItem = updatedItem)
+              } else {
+                state.activeViewer
+              }
+            state.copy(
+              activeViewer = updatedViewer,
+              isMutatingZip = false,
+              zipReloadCounter = state.zipReloadCounter + 1,
+            )
+          }
+          refreshCurrentListing()
+          activityRepository.logActivity(
+            actionType = ActivityActionType.COMPRESS_ARCHIVE,
+            title = updatedItem.displayName,
+            detail = detailLabel,
+          )
+          _events.emit(LocusEvent.ShowSnackbar("アーカイブを更新しました"))
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMutatingZip = false) }
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "アーカイブの更新に失敗しました: ${err.localizedMessage ?: "編集エラー"}",
+              isError = true,
+            ),
+          )
+        }
+    }
+  }
+
+  // --- File Format Conversion (Stage 1 & 2) ---
+
+  fun openConvertDialog(items: List<StorageItem>) {
+    val fileTargets = items.filter { !it.isDirectory && !it.isCloud }
+    if (fileTargets.isEmpty()) return
+    _uiState.update {
+      it.copy(
+        contextMenuFile = null,
+        convertDialogTargets = fileTargets,
+      )
+    }
+  }
+
+  fun dismissConvertDialog() {
+    if (_uiState.value.isConverting) return
+    _uiState.update { it.copy(convertDialogTargets = null) }
+  }
+
+  suspend fun loadPickerDirectory(directoryPath: String): Result<List<StorageItem>> {
+    val result = repository.listChildren(directoryPath)
+    return result.fold(
+      onSuccess = { items ->
+        val settings = _uiState.value.appSettings
+        Result.success(FileFormatUtils.sortStorageItems(items, settings.sortBy, settings.sortOrder))
+      },
+      onFailure = { err ->
+        if (err is GoogleDriveAuthResolutionException) {
+          _events.emit(LocusEvent.LaunchGoogleDriveConsent(err.pendingIntent))
+        }
+        Result.failure(err)
+      },
+    )
+  }
+
+  suspend fun loadPickerCategoryFiles(category: ManagementCategory): Result<List<StorageItem>> =
+    repository.scanCategoryFiles(category).map { items ->
+      val settings = _uiState.value.appSettings
+      FileFormatUtils.sortStorageItems(items, settings.sortBy, settings.sortOrder)
+    }
+
+  fun selectConvertWorkspaceItems(items: List<StorageItem>, replaceExisting: Boolean = true) {
+    val fileTargets = items.filter { !it.isDirectory && !it.isCloud }
+    if (fileTargets.isEmpty()) return
+    _uiState.update { state ->
+      val updated =
+        if (replaceExisting) {
+          fileTargets.distinctBy { it.path }
+        } else {
+          (state.convertWorkspaceTargets + fileTargets).distinctBy { it.path }
+        }
+      state.copy(
+        convertWorkspaceTargets = updated,
+        lastConversionResult = if (replaceExisting) null else state.lastConversionResult,
+      )
+    }
+  }
+
+  fun addConvertWorkspaceUris(uris: List<Uri>, replaceExisting: Boolean = false) {
+    if (uris.isEmpty()) return
+    viewModelScope.launch {
+      val resolved = repository.resolveItemsFromUris(uris).filter { !it.isDirectory }
+      if (resolved.isEmpty()) return@launch
+      selectConvertWorkspaceItems(resolved, replaceExisting)
+    }
+  }
+
+  fun clearConvertWorkspaceItems() {
+    if (_uiState.value.isConverting) return
+    _uiState.update { it.copy(convertWorkspaceTargets = emptyList()) }
+  }
+
+  fun removeConvertWorkspaceItem(item: StorageItem) {
+    if (_uiState.value.isConverting) return
+    _uiState.update { state ->
+      state.copy(
+        convertWorkspaceTargets = state.convertWorkspaceTargets.filterNot { it.path == item.path },
+      )
+    }
+  }
+
+  fun startConversion(
+    items: List<StorageItem>,
+    targetFormat: ConversionTargetFormat,
+    options: ConversionOptions,
+    closeDialogOnSuccess: Boolean,
+  ) {
+    val fileTargets = items.filter { !it.isDirectory && !it.isCloud }
+    if (fileTargets.isEmpty() || _uiState.value.isConverting) return
+    conversionJob?.cancel()
+    conversionJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            isConverting = true,
+            conversionProgress =
+              ConversionProgress(
+                currentIndex = 1,
+                totalCount = fileTargets.size,
+                currentItemName = fileTargets.first().displayName,
+                currentPercent = 0,
+              ),
+          )
+        }
+        try {
+          val result =
+            repository.convertFiles(
+              items = fileTargets,
+              targetFormat = targetFormat,
+              options = options,
+              onProgress = { progress ->
+                _uiState.update { it.copy(conversionProgress = progress) }
+              },
+            )
+          result
+            .onSuccess { batchResult ->
+              _uiState.update { state ->
+                state.copy(
+                  isConverting = false,
+                  conversionProgress = null,
+                  lastConversionResult = batchResult,
+                  convertDialogTargets =
+                    if (closeDialogOnSuccess) null else state.convertDialogTargets,
+                  selectedItemPaths =
+                    if (closeDialogOnSuccess) emptySet() else state.selectedItemPaths,
+                )
+              }
+              refreshCurrentListing()
+              val title =
+                if (batchResult.succeededCount == 1) {
+                  batchResult.createdItems.first().displayName
+                } else {
+                  "${batchResult.succeededCount} 件のファイルを変換"
+                }
+              activityRepository.logActivity(
+                actionType = ActivityActionType.CONVERT_FILE,
+                title = title,
+                detail = "${targetFormat.shortLabel}形式へ変換（${batchResult.destinationFolderLabel}）",
+              )
+              val message =
+                when {
+                  batchResult.failedReasons.isNotEmpty() ->
+                    "${batchResult.succeededCount} 件を${targetFormat.shortLabel}へ変換しました（${batchResult.failedReasons.size} 件失敗）"
+                  batchResult.succeededCount == 1 ->
+                    "「${batchResult.createdItems.first().displayName}」を${targetFormat.shortLabel}へ変換しました"
+                  else ->
+                    "${batchResult.succeededCount} 件を${targetFormat.shortLabel}へ変換しました"
+                }
+              _events.emit(LocusEvent.ShowSnackbar(message))
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(isConverting = false, conversionProgress = null) }
+              _events.emit(
+                LocusEvent.ShowSnackbar(
+                  "変換に失敗しました: ${err.localizedMessage ?: "変換エラー"}",
+                  isError = true,
+                ),
+              )
+            }
+        } catch (_: CancellationException) {
+          _uiState.update { it.copy(isConverting = false, conversionProgress = null) }
+        }
+      }
+  }
+
+  fun cancelConversion() {
+    conversionJob?.cancel()
+    conversionJob = null
+    _uiState.update { it.copy(isConverting = false, conversionProgress = null) }
+    viewModelScope.launch {
+      _events.emit(LocusEvent.ShowSnackbar("変換をキャンセルしました"))
+    }
   }
 
   fun openFileDetails(item: StorageItem) {
@@ -1401,12 +2508,7 @@ class LocusViewModel(
           }
           .onFailure { error ->
             _uiState.update { it.copy(isLoadingDetails = false) }
-            _events.emit(
-              LocusEvent.ShowSnackbar(
-                error.localizedMessage ?: "ファイル詳細の取得に失敗しました",
-                isError = true,
-              ),
-            )
+            handleCloudFailure(error, error.localizedMessage ?: "ファイル詳細の取得に失敗しました")
           }
       }
   }
@@ -1451,7 +2553,12 @@ class LocusViewModel(
           _events.emit(LocusEvent.ShowSnackbar("「${result.renamedItem.displayName}」に変更しました"))
         }
         is RenameResult.Failure -> {
-          _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+          val cause = result.errorCause
+          if (cause is GoogleDriveAuthResolutionException || cause is GoogleDriveReauthRequiredException) {
+            handleCloudFailure(cause, result.reason)
+          } else {
+            _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+          }
         }
       }
     }
@@ -1484,7 +2591,12 @@ class LocusViewModel(
           _events.emit(LocusEvent.ShowSnackbar("「${result.createdItem.displayName}」を作成しました"))
         }
         is CreateEntryResult.Failure -> {
-          _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+          val cause = result.errorCause
+          if (cause is GoogleDriveAuthResolutionException || cause is GoogleDriveReauthRequiredException) {
+            handleCloudFailure(cause, result.reason)
+          } else {
+            _events.emit(LocusEvent.ShowSnackbar(result.reason, isError = true))
+          }
         }
       }
     }
@@ -1528,7 +2640,14 @@ class LocusViewModel(
           else ->
             "ゴミ箱への移動に失敗しました: ${result.failedReasons.firstOrNull().orEmpty()}"
         }
-      _events.emit(LocusEvent.ShowSnackbar(msg, isError = result.succeededCount == 0))
+      val authErr = result.firstError
+      if (result.succeededCount == 0 &&
+        (authErr is GoogleDriveAuthResolutionException || authErr is GoogleDriveReauthRequiredException)
+      ) {
+        handleCloudFailure(authErr, "ゴミ箱への移動に失敗しました")
+      } else {
+        _events.emit(LocusEvent.ShowSnackbar(msg, isError = result.succeededCount == 0))
+      }
     }
   }
 
@@ -1577,12 +2696,17 @@ class LocusViewModel(
         )
         _events.emit(LocusEvent.ShowSnackbar("「${item.displayName}」をゴミ箱へ移動しました"))
       } else {
-        _events.emit(
-          LocusEvent.ShowSnackbar(
-            "ゴミ箱への移動に失敗しました: ${result.failedReasons.firstOrNull().orEmpty()}",
-            isError = true,
-          ),
-        )
+        val authErr = result.firstError
+        if (authErr is GoogleDriveAuthResolutionException || authErr is GoogleDriveReauthRequiredException) {
+          handleCloudFailure(authErr, "ゴミ箱への移動に失敗しました")
+        } else {
+          _events.emit(
+            LocusEvent.ShowSnackbar(
+              "ゴミ箱への移動に失敗しました: ${result.failedReasons.firstOrNull().orEmpty()}",
+              isError = true,
+            ),
+          )
+        }
       }
     }
   }
@@ -2025,10 +3149,14 @@ class LocusViewModel(
             isSaf = root.isSaf,
             safTreeUri = root.treeUriString,
             safDocumentId = root.rootDocumentId,
+            isCloud = root.isCloud,
+            cloudFileId = if (root.isCloud) GoogleDrivePathUtils.DRIVE_ROOT_ID else null,
           ),
         )
       initialFolderPath = root.path
-      sourceFolderName = File(items.first().parentPath).name.ifBlank { root.displayName }
+      sourceFolderName =
+        FileFormatUtils.formatLocationHint(items.first().parentPath, roots = state.storageRoots)
+          ?: root.displayName
     }
 
     val initialPickerState =
@@ -2066,6 +3194,9 @@ class LocusViewModel(
         isSaf = folder.isSaf,
         safTreeUri = folder.safTreeUri,
         safDocumentId = folder.safDocumentId,
+        isCloud = folder.isCloud,
+        cloudFileId = folder.cloudFileId,
+        cloudThumbnailUrl = folder.cloudThumbnailUrl,
       )
     _uiState.update {
       it.copy(
@@ -2108,6 +3239,8 @@ class LocusViewModel(
         isSaf = root.isSaf,
         safTreeUri = root.treeUriString,
         safDocumentId = root.rootDocumentId,
+        isCloud = root.isCloud,
+        cloudFileId = if (root.isCloud) GoogleDrivePathUtils.DRIVE_ROOT_ID else null,
       )
     _uiState.update {
       it.copy(
@@ -2163,6 +3296,7 @@ class LocusViewModel(
       val failures = picker.failedReasons.toMutableList()
       var lastSuccessFileName = ""
 
+      var firstAuthError: Throwable? = null
       while (index < totalCount) {
         val currentItem = picker.sourceFiles[index]
         val currentResolution =
@@ -2196,7 +3330,7 @@ class LocusViewModel(
             succeeded++
             lastSuccessFileName = result.movedFileName
             val destPath =
-              if (!targetNode.isSaf) {
+              if (!targetNode.isSaf && !targetNode.isCloud) {
                 File(targetNode.path, result.movedFileName).path
               } else {
                 null
@@ -2215,6 +3349,11 @@ class LocusViewModel(
                     isSaf = false,
                     safTreeUri = null,
                     safDocumentId = null,
+                    isCloud = false,
+                    cloudFileId = null,
+                    cloudThumbnailUrl = null,
+                    localCachePath = null,
+                    cloudWorkspaceMimeType = null,
                   )
                 val updatedMovedItem =
                   repository.refreshExistingItem(movedCandidate) ?: movedCandidate
@@ -2246,6 +3385,12 @@ class LocusViewModel(
             return@launch
           }
           is MoveResult.Failure -> {
+            if (firstAuthError == null &&
+              (result.errorCause is GoogleDriveAuthResolutionException ||
+                result.errorCause is GoogleDriveReauthRequiredException)
+            ) {
+              firstAuthError = result.errorCause
+            }
             failures.add("${currentItem.displayName}: ${result.reason}")
             index++
           }
@@ -2280,18 +3425,23 @@ class LocusViewModel(
         )
       }
 
-      val message =
-        when {
-          failures.isEmpty() && totalCount == 1 ->
-            "「$lastSuccessFileName」を「${targetNode.displayName}」へ${actionWord}しました"
-          failures.isEmpty() ->
-            "$succeeded 件の項目を「${targetNode.displayName}」へ${actionWord}しました"
-          succeeded > 0 ->
-            "$succeeded 件を${actionWord}しました（${failures.size} 件失敗）"
-          else ->
-            "ファイルの${actionWord}に失敗しました: ${failures.firstOrNull().orEmpty()}"
-        }
-      _events.emit(LocusEvent.ShowSnackbar(message, isError = succeeded == 0))
+      val authFailure = firstAuthError
+      if (succeeded == 0 && authFailure != null) {
+        handleCloudFailure(authFailure, "ファイルの${actionWord}に失敗しました")
+      } else {
+        val message =
+          when {
+            failures.isEmpty() && totalCount == 1 ->
+              "「$lastSuccessFileName」を「${targetNode.displayName}」へ${actionWord}しました"
+            failures.isEmpty() ->
+              "$succeeded 件の項目を「${targetNode.displayName}」へ${actionWord}しました"
+            succeeded > 0 ->
+              "$succeeded 件を${actionWord}しました（${failures.size} 件失敗）"
+            else ->
+              "ファイルの${actionWord}に失敗しました: ${failures.firstOrNull().orEmpty()}"
+          }
+        _events.emit(LocusEvent.ShowSnackbar(message, isError = succeeded == 0))
+      }
     }
   }
 
@@ -2308,6 +3458,10 @@ class LocusViewModel(
       }
       loadCategorySummary()
     }
+    val activeGlobalQuery = _uiState.value.globalSearchQuery
+    if (activeGlobalQuery.isNotBlank()) {
+      startGlobalSearch(activeGlobalQuery)
+    }
   }
 
   private fun startLoadFolderContents(directoryPath: String) {
@@ -2320,6 +3474,7 @@ class LocusViewModel(
     repository
       .listChildren(directoryPath)
       .onSuccess { items ->
+        var pendingSearchQuery: String? = null
         _uiState.update { state ->
           if (state.currentFolderNode?.path != directoryPath) return@update state
           val sorted =
@@ -2328,22 +3483,38 @@ class LocusViewModel(
               state.appSettings.sortBy,
               state.appSettings.sortOrder,
             )
+          if (state.searchQuery.isNotBlank()) {
+            pendingSearchQuery = state.searchQuery
+          }
           state.copy(
             allItems = sorted,
             filteredItems =
               filterItems(
-                sorted,
+                withCurrentFolderIfSearching(sorted, state.breadcrumbs, state.searchQuery),
                 state.searchQuery,
                 state.appSettings.sortBy,
                 state.appSettings.sortOrder,
               ),
-            selectedItemPaths = state.selectedItemPaths.intersect(sorted.map { it.path }.toSet()),
+            selectedItemPaths =
+              if (state.searchQuery.isNotBlank()) {
+                state.selectedItemPaths
+              } else {
+                state.selectedItemPaths.intersect(sorted.map { it.path }.toSet())
+              },
             isLoading = false,
             errorMessage = null,
           )
         }
+        pendingSearchQuery?.let { q ->
+          startFolderSearch(directoryPath = directoryPath, query = q)
+        }
       }
       .onFailure { error ->
+        if (error is GoogleDriveAuthResolutionException) {
+          viewModelScope.launch {
+            _events.emit(LocusEvent.LaunchGoogleDriveConsent(error.pendingIntent))
+          }
+        }
         _uiState.update { state ->
           if (state.currentFolderNode?.path != directoryPath) return@update state
           state.copy(
@@ -2381,6 +3552,9 @@ class LocusViewModel(
             }
           }
           .onFailure { error ->
+            if (error is GoogleDriveAuthResolutionException) {
+              _events.emit(LocusEvent.LaunchGoogleDriveConsent(error.pendingIntent))
+            }
             _uiState.update { state ->
               val currentPicker = state.movePickerState ?: return@update state
               if (currentPicker.currentTargetNode.path != directoryPath) return@update state
@@ -2406,6 +3580,8 @@ class LocusViewModel(
         isStorageAnalysisOpen = false,
         isActivityOpen = false,
         isAboutAppOpen = false,
+        isCloudScreenOpen = false,
+        isGlobalSearchOpen = false,
         contextMenuFile = null,
         selectedItemPaths = emptySet(),
         selectedTrashIds = emptySet(),
@@ -2731,6 +3907,61 @@ class LocusViewModel(
     if (targetFolderPath.isBlank()) return
 
     val roots = state.storageRoots
+    if (item.isCloud) {
+      val matchingRoot =
+        roots.firstOrNull { it.isCloud } ?: state.activeRoot?.takeIf { it.isCloud }
+      val rootNode =
+        matchingRoot?.let {
+          BreadcrumbNode(
+            path = it.path,
+            displayName = it.displayName,
+            isCloud = true,
+            cloudFileId = GoogleDrivePathUtils.DRIVE_ROOT_ID,
+          )
+        }
+      val targetName =
+        when {
+          item.isDirectory -> item.displayName
+          rootNode != null && targetFolderPath == rootNode.path -> rootNode.displayName
+          targetFolderPath == GoogleDrivePathUtils.DRIVE_ROOT_PATH ->
+            matchingRoot?.displayName ?: "Google ドライブ"
+          else -> "フォルダ"
+        }
+      val targetNode =
+        BreadcrumbNode(
+          path = targetFolderPath,
+          displayName = targetName,
+          isCloud = true,
+          cloudFileId = GoogleDrivePathUtils.extractFileId(targetFolderPath),
+        )
+      val chain =
+        when {
+          rootNode == null -> listOf(targetNode)
+          rootNode.path == targetNode.path -> listOf(rootNode)
+          else -> listOf(rootNode, targetNode)
+        }
+      closeCollections()
+      _uiState.update {
+        it.copy(
+          selectedTab = MainTab.MAIN_STORAGE,
+          isGlobalSearchOpen = false,
+          isStorageAnalysisOpen = false,
+          isSettingsOpen = false,
+          isActivityOpen = false,
+          isAboutAppOpen = false,
+          isCloudScreenOpen = false,
+          activeRoot = matchingRoot ?: it.activeRoot,
+          breadcrumbs = chain,
+          searchQuery = "",
+          isSearchingFolder = false,
+          selectedItemPaths = emptySet(),
+          navigationDirection = 1,
+        )
+      }
+      startLoadFolderContents(targetFolderPath)
+      return
+    }
+
     if (item.isSaf) {
       val matchingRoot =
         roots.firstOrNull { it.isSaf && it.treeUriString == item.safTreeUri }
@@ -2766,9 +3997,16 @@ class LocusViewModel(
       _uiState.update {
         it.copy(
           selectedTab = MainTab.MAIN_STORAGE,
+          isGlobalSearchOpen = false,
+          isStorageAnalysisOpen = false,
+          isSettingsOpen = false,
+          isActivityOpen = false,
+          isAboutAppOpen = false,
+          isCloudScreenOpen = false,
           activeRoot = matchingRoot ?: it.activeRoot,
           breadcrumbs = chain,
           searchQuery = "",
+          isSearchingFolder = false,
           selectedItemPaths = emptySet(),
           navigationDirection = 1,
         )
@@ -2780,7 +4018,7 @@ class LocusViewModel(
     val normalizedTarget = File(targetFolderPath).absolutePath
     val matchingRoot =
       roots
-        .filter { !it.isSaf }
+        .filter { !it.isSaf && !it.isCloud }
         .filter { root ->
           val rootAbs = File(root.path).absolutePath.trimEnd(File.separatorChar)
           normalizedTarget == rootAbs || normalizedTarget.startsWith("$rootAbs${File.separator}")
@@ -2817,9 +4055,16 @@ class LocusViewModel(
     _uiState.update {
       it.copy(
         selectedTab = MainTab.MAIN_STORAGE,
+        isGlobalSearchOpen = false,
+        isStorageAnalysisOpen = false,
+        isSettingsOpen = false,
+        isActivityOpen = false,
+        isAboutAppOpen = false,
+        isCloudScreenOpen = false,
         activeRoot = matchingRoot ?: it.activeRoot,
         breadcrumbs = chain,
         searchQuery = "",
+        isSearchingFolder = false,
         selectedItemPaths = emptySet(),
         navigationDirection = 1,
       )
@@ -2833,7 +4078,7 @@ class LocusViewModel(
   ): List<CollectionEntryItem> {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return entries
-    return entries.filter { it.item.displayName.contains(trimmed, ignoreCase = true) }
+    return entries.filter { FileFormatUtils.matchesSearchQuery(it.item, trimmed) }
   }
 
   private fun filterItems(
@@ -2847,7 +4092,7 @@ class LocusViewModel(
       if (trimmed.isEmpty()) {
         items
       } else {
-        items.filter { it.displayName.contains(trimmed, ignoreCase = true) }
+        items.filter { FileFormatUtils.matchesSearchQuery(it, trimmed) }
       }
     return FileFormatUtils.sortStorageItems(filtered, sortBy, sortOrder)
   }
@@ -2877,6 +4122,8 @@ class LocusViewModelFactory(
   private val settingsRepository: SettingsRepository,
   private val collectionRepository: CollectionRepository = InMemoryCollectionRepository(),
   private val activityRepository: ActivityRepository = InMemoryActivityRepository(),
+  private val cloudDriveAuthManager: GoogleDriveAuthManager? = null,
+  private val cloudDriveClient: CloudDriveClient? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2886,6 +4133,8 @@ class LocusViewModelFactory(
         settingsRepository = settingsRepository,
         collectionRepository = collectionRepository,
         activityRepository = activityRepository,
+        cloudDriveAuthManager = cloudDriveAuthManager,
+        cloudDriveClient = cloudDriveClient,
       ) as T
     }
     throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

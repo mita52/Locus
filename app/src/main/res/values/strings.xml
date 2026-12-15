@@ -401,7 +401,7 @@
 
     <!-- Media Grid & Image Preview Bottom Bar -->
     <string name="settings_media_grid_columns_label">画像・動画のグリッド列数</string>
-    <string name="settings_media_grid_columns_desc">写真や動画フォルダ内のサムネイル列数を設定します</string>
+    <string name="settings_media_grid_columns_desc">写真・動画カテゴリおよびフォルダ内のグリッド列数を設定します</string>
     <string name="settings_media_grid_columns_option_format">%1$d列</string>
     <string name="image_action_edit">編集</string>
     <string name="image_action_delete">削除</string>
@@ -499,26 +499,30 @@
 
     <!-- Video Editor & Context Edit -->
     <string name="action_edit">編集</string>
-    <string name="video_editor_tab_editor">エディター</string>
-    <string name="video_editor_tab_audio">音声</string>
-    <string name="video_editor_tab_caption">キャプション</string>
-    <string name="video_editor_tab_aspect_ratio">アスペクト比</string>
+    <string name="video_editor_tab_assets">素材</string>
+    <string name="video_editor_tab_text">テキスト</string>
+    <string name="video_editor_tab_aspect_ratio">比率</string>
     <string name="video_editor_tab_adjust">調整</string>
-    <string name="video_editor_tool_trim">切り取り</string>
     <string name="video_editor_tool_speed">速度</string>
     <string name="video_editor_tool_volume">音量</string>
-    <string name="video_editor_tool_crop">トリミング</string>
+    <string name="video_editor_tool_crop">クロップ</string>
     <string name="video_editor_tool_split">分割</string>
     <string name="video_editor_tool_copy">コピー</string>
     <string name="video_editor_tool_delete">削除</string>
     <string name="video_editor_tool_replace">置き換え</string>
+    <string name="video_editor_caption_edit">編集</string>
+    <string name="video_editor_caption_style">スタイル</string>
+    <string name="video_editor_contextual_done_cd">選択を完了</string>
+    <string name="video_editor_assets_title">素材を追加</string>
+    <string name="video_editor_assets_add_video">動画を追加</string>
+    <string name="video_editor_assets_add_video_desc">タイムラインに動画クリップを追加します</string>
+    <string name="video_editor_assets_add_audio">音声・BGMを追加</string>
+    <string name="video_editor_assets_add_audio_desc">現在の再生位置に音声やBGMを重ねます</string>
+    <string name="video_editor_seconds_format">%1$.1f秒</string>
+    <string name="video_editor_ruler_seconds_format">%1$d秒</string>
     <string name="video_aspect_original">元動画</string>
     <string name="video_editor_master_mute_cd">音声のミュートを切り替え</string>
-    <string name="video_editor_append_clip_cd">動画を追加</string>
-    <string name="video_editor_trim_start_label">開始: %1$s</string>
-    <string name="video_editor_trim_end_label">終了: %1$s</string>
-    <string name="video_editor_trim_set_start">現在位置を開始に</string>
-    <string name="video_editor_trim_set_end">現在位置を終了に</string>
+    <string name="video_editor_append_clip_cd">素材を追加</string>
     <string name="video_editor_speed_label">再生速度</string>
     <string name="video_editor_volume_label">音量</string>
     <string name="video_editor_mute_clip">ミュート</string>
@@ -526,15 +530,7 @@
     <string name="video_editor_split_too_short_hint">分割するにはクリップの端から0.25秒以上離してください</string>
     <string name="video_editor_delete_last_hint">最後のクリップは削除できません</string>
     <string name="video_editor_replace_action">別の動画で置き換え</string>
-    <string name="video_editor_add_audio">音声を追加</string>
-    <string name="video_editor_audio_empty_hint">「音声を追加」からBGMや音声を重ねられます</string>
-    <string name="video_editor_audio_move_to_playhead">現在位置から開始</string>
-    <string name="video_editor_audio_trim_end">終了位置</string>
     <string name="video_editor_audio_volume">音量</string>
-    <string name="video_editor_add_caption">テキストを追加</string>
-    <string name="video_editor_caption_empty_hint">「テキストを追加」で現在の再生位置に文字を重ねます</string>
-    <string name="video_editor_caption_start_playhead">開始を現在位置に</string>
-    <string name="video_editor_caption_end_playhead">終了を現在位置に</string>
     <string name="video_editor_caption_range_format">表示: %1$s 〜 %2$s</string>
     <string name="video_editor_save_title">編集した動画を保存</string>
     <string name="video_editor_save_copy">新しい動画として保存</string>
@@ -667,4 +663,179 @@
     <string name="onboarding_step_back">戻る</string>
     <string name="onboarding_cd_app_icon">Locus アプリアイコン</string>
     <string name="video_editor_audio_duration_fallback">音声の長さを読み取れなかったため、タイムライン長に合わせて追加しました。</string>
+
+    <!-- Global Search & Drawer Search -->
+    <string name="drawer_global_search_placeholder">ファイル名で検索</string>
+    <string name="drawer_global_search_searching">ストレージ全体を検索中…</string>
+    <string name="drawer_global_search_count_format">検索結果 %1$d 件</string>
+    <string name="drawer_global_search_show_all">すべて表示</string>
+    <string name="drawer_global_search_more_format">ほか %1$d 件を一覧で表示</string>
+    <string name="drawer_global_search_empty">該当するファイルが見つかりません</string>
+    <string name="drawer_global_search_permission_needed">ストレージ全体を検索するにはアクセス権限が必要です</string>
+    <string name="global_search_title">ストレージ全体の検索</string>
+    <string name="global_search_empty_prompt_title">ストレージ全体からファイルを検索</string>
+    <string name="global_search_empty_prompt_subtitle">ファイル名や拡張子（例: .pdf, mp4, report）を入力すると、接続されているストレージ全体から探せます。</string>
+    <string name="action_open_folder_location">保存場所を開く</string>
+    <string name="search_current_folder_badge">現在のフォルダ</string>
+
+    <!-- Google Lens -->
+    <string name="image_lens_not_found">GoogleレンズまたはGoogleアプリが見つかりませんでした</string>
+    <string name="image_lens_open_failed">Googleレンズを起動できませんでした: %1$s</string>
+
+    <!-- Archive Compress, Extract & Edit -->
+    <string name="action_compress">圧縮</string>
+    <string name="action_extract">解凍</string>
+    <string name="action_extract_all">すべて解凍</string>
+    <string name="compress_dialog_title">アーカイブを作成</string>
+    <string name="compress_target_count_format">選択中の %1$d 件を圧縮</string>
+    <string name="compress_name_label">アーカイブ名</string>
+    <string name="compress_format_label">圧縮形式</string>
+    <string name="compress_format_zip">ZIP (.zip)</string>
+    <string name="compress_output_preview_format">出力ファイル: %1$s</string>
+    <string name="compress_confirm_button">圧縮を実行</string>
+    <string name="compress_in_progress">ファイルを圧縮しています…</string>
+    <string name="compress_success_format">「%1$s」を作成しました</string>
+    <string name="compress_failed_format">圧縮に失敗しました: %1$s</string>
+
+    <string name="extract_dialog_title">ZIPアーカイブを解凍</string>
+    <string name="extract_entry_title">「%1$s」を解凍</string>
+    <string name="extract_destination_folder_mode">フォルダを作成して解凍（%1$s）</string>
+    <string name="extract_destination_current_mode">現在のフォルダへ直接解凍</string>
+    <string name="extract_folder_name_label">展開先フォルダ名</string>
+    <string name="extract_confirm_button">解凍を実行</string>
+    <string name="extract_in_progress">アーカイブを解凍しています…</string>
+    <string name="extract_success_format">%1$d 件を「%2$s」へ解凍しました</string>
+    <string name="extract_failed_format">解凍に失敗しました: %1$s</string>
+
+    <string name="viewer_zip_editable_badge">編集可能</string>
+    <string name="viewer_zip_add_files">ファイルを追加</string>
+    <string name="viewer_zip_create_folder">フォルダを作成</string>
+    <string name="viewer_zip_create_folder_title">アーカイブ内にフォルダを作成</string>
+    <string name="viewer_zip_rename_entry">名前を変更</string>
+    <string name="viewer_zip_delete_entry">アーカイブから削除</string>
+    <string name="viewer_zip_delete_confirm_title">項目を削除しますか？</string>
+    <string name="viewer_zip_delete_confirm_message">「%1$s」をアーカイブから削除します。</string>
+    <string name="viewer_zip_edit_in_progress">アーカイブを更新しています…</string>
+    <string name="viewer_zip_edit_success">アーカイブを更新しました</string>
+    <string name="viewer_zip_edit_failed">アーカイブの更新に失敗しました: %1$s</string>
+    <string name="viewer_zip_duplicate_entry">同じフォルダ内に「%1$s」がすでに存在します</string>
+
+    <string name="activity_type_compress">圧縮</string>
+    <string name="activity_type_extract">解凍</string>
+
+    <!-- Storage Analysis Accuracy & Usage Access -->
+    <string name="storage_analysis_usage_access_title">アプリ使用状況へのアクセスを許可</string>
+    <string name="storage_analysis_usage_access_subtitle">「使用状況へのアクセス」を許可すると、各アプリのキャッシュやユーザーデータを含めたより正確な容量分析ができます。</string>
+    <string name="storage_analysis_usage_access_cta">設定を開く</string>
+    <string name="storage_analysis_trash_format">うちゴミ箱: %1$d 件（%2$s）</string>
+
+    <!-- File Format Conversion -->
+    <string name="action_convert">変換</string>
+    <string name="activity_type_convert">形式変換</string>
+    <string name="convert_screen_subtitle">画像・動画・音声・ドキュメントを端末内で変換します</string>
+    <string name="convert_pick_files_button">ファイルを選択</string>
+    <string name="convert_pick_more_button">変更</string>
+    <string name="convert_clear_selection">クリア</string>
+    <string name="convert_selected_files_header">変換対象（%1$d 件 / %2$s）</string>
+    <string name="convert_category_cards_title">カテゴリから選ぶ</string>
+    <string name="convert_cat_image_desc">JPG / PNG / WebP / BMP / PDF</string>
+    <string name="convert_cat_doc_desc">PDF→画像・文字コード変換・PDF化</string>
+    <string name="convert_cat_audio_desc">M4A (AAC) / WAV (PCM)</string>
+    <string name="convert_cat_video_desc">MP4圧縮・音声抽出・フレーム抽出</string>
+    <string name="convert_empty_hint">上のボタンまたはファイル一覧のメニュー（︙）から変換したいファイルを選べます。</string>
+    <string name="convert_mixed_warning">異なる種類のファイルやフォルダが混在しているため変換できません。同じカテゴリのみを選択してください。</string>
+    <string name="convert_unsupported_warning">選択中のファイル形式は変換に対応していません。</string>
+    <string name="convert_target_format_label">変換先の形式</string>
+    <string name="convert_options_label">変換設定</string>
+    <string name="convert_quality_format">品質: %1$d%%</string>
+    <string name="convert_webp_lossless">可逆圧縮（ロスレス）</string>
+    <string name="convert_resolution_limit_label">長辺サイズ上限</string>
+    <string name="convert_resolution_original">原寸</string>
+    <string name="convert_bg_transparent_label">透過部分の背景色</string>
+    <string name="convert_bg_white">白背景</string>
+    <string name="convert_bg_black">黒背景</string>
+    <string name="convert_merge_images_pdf">選択した画像を1つのPDFにまとめる</string>
+    <string name="convert_pdf_render_quality_label">書き出し解像度</string>
+    <string name="convert_text_charset_label">出力文字コード</string>
+    <string name="convert_video_resolution_label">出力解像度</string>
+    <string name="convert_video_codec_label">映像コーデック</string>
+    <string name="convert_video_codec_h264">H.264（互換性重視）</string>
+    <string name="convert_video_codec_hevc">H.265（高圧縮）</string>
+    <string name="convert_video_frame_mode_label">静止画抽出数</string>
+    <string name="convert_audio_bitrate_label">音声ビットレート</string>
+    <string name="convert_wav_size_notice">WAVは無圧縮PCMのため、ファイルサイズが元の約5〜10倍（約10MB/分）に増加します。</string>
+    <string name="convert_output_name_label">出力ファイル名（拡張子なし・任意）</string>
+    <string name="convert_save_hint_same_folder">保存先: 元のファイルと同じフォルダ</string>
+    <string name="convert_save_hint_downloads">保存先: Download / Locus Converted</string>
+    <string name="convert_start_button">変換を実行</string>
+    <string name="convert_in_progress_format">変換中 (%1$d/%2$d): %3$s (%4$d%%)</string>
+    <string name="convert_success_single_format">「%1$s」に変換しました</string>
+    <string name="convert_success_batch_format">%1$d 件の変換が完了しました（%2$s）</string>
+    <string name="convert_partial_failure_format">%1$d 件成功 / %2$d 件失敗: %3$s</string>
+    <string name="convert_failed_format">変換に失敗しました: %1$s</string>
+    <string name="convert_open_output_button">変換結果を開く</string>
+    <string name="convert_open_folder_button">保存場所を開く</string>
+    <string name="convert_last_result_title">直近の変換結果</string>
+    <string name="convert_preview_title">プレビュー</string>
+    <string name="convert_preview_counter_format">%1$d / %2$d</string>
+    <string name="convert_preview_prev_cd">前のファイル</string>
+    <string name="convert_preview_next_cd">次のファイル</string>
+    <string name="convert_preview_unavailable">プレビューを読み込めません</string>
+    <string name="convert_preview_video_hint">シークバーで再生位置を確認できます</string>
+    <string name="convert_preview_audio_hint">音声を再生して内容を確認できます</string>
+    <string name="convert_preview_mute_cd">ミュート</string>
+    <string name="convert_preview_unmute_cd">ミュート解除</string>
+    <string name="convert_preview_bg_white_badge">白背景で透過を塗りつぶし</string>
+    <string name="convert_preview_bg_black_badge">黒背景で透過を塗りつぶし</string>
+    <string name="convert_preview_max_dim_badge">長辺最大 %1$dpx</string>
+    <string name="convert_step_1_pick">ファイル選択</string>
+    <string name="convert_step_2_preview">プレビュー</string>
+    <string name="convert_step_3_convert">形式を選んで変換</string>
+    <string name="convert_start_with_format">%1$s に変換を実行</string>
+    <string name="convert_flow_source_prefix">変換元</string>
+    <string name="convert_flow_target_prefix">変換先</string>
+    <string name="convert_pdf_pages_format">%1$d ページ</string>
+
+    <!-- In-App Conversion File Picker -->
+    <string name="convert_picker_title">変換するファイルを選択</string>
+    <string name="convert_picker_mode_folders">フォルダから選ぶ</string>
+    <string name="convert_picker_mode_category">種類別の一覧</string>
+    <string name="convert_picker_filter_all">すべて</string>
+    <string name="convert_picker_selected_count_format">%1$d 件を選択中</string>
+    <string name="convert_picker_confirm_action">決定（%1$d件）</string>
+    <string name="convert_picker_category_lock_hint">同じカテゴリのファイルのみまとめて選択できます（%1$sを選択中）</string>
+    <string name="convert_picker_empty_title">表示できる項目がありません</string>
+    <string name="convert_picker_empty_subtitle">このフォルダに対応形式のファイルがないか、条件に一致する項目がありません。</string>
+    <string name="convert_picker_permission_hint">端末内のフォルダを参照するにはアクセス権限を許可するか、外部ストレージを選択してください。</string>
+
+    <!-- Cloud Location & Google Drive -->
+    <string name="google_oauth_web_client_id" translatable="false">695164195736-pcd1snkvmf3o4v5flfjscbre15m8mttu.apps.googleusercontent.com</string>
+    <string name="storage_kind_cloud">クラウドストレージ</string>
+    <string name="cloud_section_title">クラウドストレージ (Cloud Location)</string>
+    <string name="cloud_google_drive_title">Google ドライブ</string>
+    <string name="cloud_google_drive_desc">Google アカウントでログインしてマイドライブのファイルを閲覧・管理</string>
+    <string name="cloud_google_drive_connect_button">Google ドライブを接続</string>
+    <string name="cloud_google_drive_connecting">Google ドライブに接続中…</string>
+    <string name="cloud_google_drive_connected_account">接続中: %1$s</string>
+    <string name="cloud_google_drive_connected_snackbar">Google ドライブを接続しました</string>
+    <string name="cloud_google_drive_disconnected_snackbar">Google ドライブの接続を解除しました</string>
+    <string name="cloud_google_drive_auth_failed">Google ドライブの認証に失敗しました: %1$s</string>
+    <string name="cloud_google_drive_auth_cancelled">Google ドライブの認証がキャンセルされました</string>
+    <string name="cloud_google_drive_reauth_required">Google ドライブの再認証が必要です。ストレージ切替から再接続してください。</string>
+    <string name="cloud_google_drive_staging_message">Google ドライブからファイルを読み込み中…</string>
+    <string name="cloud_google_drive_read_only_workspace">マイドライブ内の閲覧・検索・プレビュー・ダウンロード（コピー）・アップロードに対応しています。</string>
+    <string name="cloud_coming_soon_hint">今後 OneDrive / Dropbox などのクラウドストレージにも対応予定です。</string>
+    <string name="drawer_cloud">クラウド</string>
+    <string name="drawer_cloud_connected_badge">接続中</string>
+    <string name="cloud_screen_title">クラウド</string>
+    <string name="cloud_screen_hero_title">クラウドストレージと連携</string>
+    <string name="cloud_screen_hero_subtitle">クラウド上のファイルを端末内のファイルと同じ感覚で閲覧・プレビュー・コピー・移動できます。</string>
+    <string name="cloud_screen_status_connected">接続済み</string>
+    <string name="cloud_screen_status_disconnected">未接続</string>
+    <string name="cloud_screen_open_drive_button">マイドライブを開く</string>
+    <string name="cloud_screen_refresh_button">最新の情報に更新</string>
+    <string name="cloud_screen_disconnect_button">接続を解除</string>
+    <string name="cloud_screen_quota_format">%1$s / %2$s 使用中</string>
+    <string name="cloud_screen_quota_used_only_format">%1$s 使用中</string>
+    <string name="cloud_screen_actions_title">対応機能とご案内</string>
 </resources>

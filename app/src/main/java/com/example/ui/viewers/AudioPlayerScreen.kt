@@ -123,7 +123,7 @@ fun AudioPlayerScreen(
     }
   }
 
-  val mediaUri = remember(item.path) { FileOpener.resolveInternalPlaybackUri(item) }
+  val mediaUri = remember(item.path, item.localCachePath) { FileOpener.resolveInternalPlaybackUri(item) }
 
   LaunchedEffect(item.path) {
     trackTags = withContext(Dispatchers.IO) { extractAudioTrackTags(context, item, mediaUri) }
@@ -495,7 +495,7 @@ private fun extractAudioTrackTags(
     if (item.isSaf) {
       retriever.setDataSource(context, mediaUri)
     } else {
-      retriever.setDataSource(item.path)
+      retriever.setDataSource(item.effectiveLocalPath)
     }
     AudioTrackTagInfo(
       title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() },

@@ -90,7 +90,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppSettings
 import com.example.data.CategoryFolderGroup
+import com.example.data.ConversionCapabilityAnalyzer
 import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
 import com.example.data.InstalledAppInfo
@@ -144,6 +146,8 @@ fun FileManagementScreen(
   onOpenCollections: () -> Unit = {},
   onAddToCollection: (StorageItem) -> Unit = {},
   onEditItem: (StorageItem) -> Unit = {},
+  onExtractItem: (StorageItem) -> Unit = {},
+  onConvertItem: (StorageItem) -> Unit = {},
   isActive: Boolean = true,
 ) {
   val selectedCategory = uiState.selectedCategory
@@ -224,6 +228,8 @@ fun FileManagementScreen(
         onMoveToTrash = onMoveToTrash,
         onAddToCollection = onAddToCollection,
         onEditItem = onEditItem,
+        onExtractItem = onExtractItem,
+        onConvertItem = onConvertItem,
       )
     }
   }
@@ -523,6 +529,8 @@ private fun CategoryFilesScreen(
   onMoveToTrash: (StorageItem) -> Unit,
   onAddToCollection: (StorageItem) -> Unit,
   onEditItem: (StorageItem) -> Unit,
+  onExtractItem: (StorageItem) -> Unit = {},
+  onConvertItem: (StorageItem) -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -661,19 +669,52 @@ private fun CategoryFilesScreen(
             )
           }
           "folder_grid" -> {
-            LazyVerticalGrid(
-              columns = GridCells.Adaptive(minSize = 156.dp),
-              contentPadding = PaddingValues(12.dp),
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.fillMaxSize().testTag("category_folder_grid"),
-            ) {
-              items(uiState.categoryFolderGroups, key = { it.folderPath }) { group ->
-                CategoryFolderGridCard(
-                  group = group,
-                  onClick = { onOpenCategoryFolder(group.folderPath) },
-                  modifier = Modifier.animateItem(),
-                )
+            val isMediaGallery =
+              category == ManagementCategory.IMAGES || category == ManagementCategory.VIDEOS
+            if (isMediaGallery) {
+              BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val baseCols =
+                  uiState.appSettings.mediaGridColumns.coerceIn(
+                    AppSettings.MEDIA_GRID_COLUMNS_OPTIONS.first(),
+                    AppSettings.MEDIA_GRID_COLUMNS_OPTIONS.last(),
+                  )
+                val columns =
+                  if (maxWidth >= 600.dp) (baseCols + 2).coerceAtLeast(4) else baseCols
+                LazyVerticalGrid(
+                  columns = GridCells.Fixed(columns),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                  horizontalArrangement = Arrangement.spacedBy(if (columns >= 4) 6.dp else 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(if (columns >= 4) 6.dp else 8.dp),
+                  modifier = Modifier.fillMaxSize().testTag("category_folder_grid"),
+                ) {
+                  items(uiState.categoryFolderGroups, key = { it.folderPath }) { group ->
+                    CategoryFolderGridCard(
+                      group = group,
+                      compact = columns >= 3,
+                      dense = columns >= 4,
+                      onClick = { onOpenCategoryFolder(group.folderPath) },
+                      modifier = Modifier.animateItem(),
+                    )
+                  }
+                }
+              }
+            } else {
+              LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 156.dp),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().testTag("category_folder_grid"),
+              ) {
+                items(uiState.categoryFolderGroups, key = { it.folderPath }) { group ->
+                  CategoryFolderGridCard(
+                    group = group,
+                    compact = false,
+                    dense = false,
+                    onClick = { onOpenCategoryFolder(group.folderPath) },
+                    modifier = Modifier.animateItem(),
+                  )
+                }
               }
             }
           }
@@ -761,6 +802,18 @@ private fun CategoryFilesScreen(
                       } else {
                         null
                       },
+                    onActionExtract =
+                      if (!item.isDirectory && FileFormatUtils.detectViewerType(item) == ViewerType.ZIP) {
+                        { onExtractItem(item) }
+                      } else {
+                        null
+                      },
+                    onActionConvert =
+                      if (!item.isDirectory && ConversionCapabilityAnalyzer.isConvertible(item)) {
+                        { onConvertItem(item) }
+                      } else {
+                        null
+                      },
                     modifier = Modifier.animateItem(),
                   )
                 }
@@ -803,6 +856,18 @@ private fun CategoryFilesScreen(
                     } else {
                       null
                     },
+                  onActionExtract =
+                    if (!item.isDirectory && FileFormatUtils.detectViewerType(item) == ViewerType.ZIP) {
+                      { onExtractItem(item) }
+                    } else {
+                      null
+                    },
+                  onActionConvert =
+                    if (!item.isDirectory && ConversionCapabilityAnalyzer.isConvertible(item)) {
+                      { onConvertItem(item) }
+                    } else {
+                      null
+                    },
                   showDivider = index < uiState.filteredCategoryItems.lastIndex,
                   modifier = Modifier.animateItem(),
                 )
@@ -818,38 +883,45 @@ private fun CategoryFilesScreen(
 @Composable
 private fun CategoryFolderGridCard(
   group: CategoryFolderGroup,
+  compact: Boolean = false,
+  dense: Boolean = false,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val cardCorner = if (dense) 12.dp else if (compact) 14.dp else 16.dp
+  val cardPadding = if (dense) 5.dp else if (compact) 6.dp else 8.dp
 
   Surface(
     modifier =
       modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(16.dp))
+        .clip(RoundedCornerShape(cardCorner))
         .clickable(onClick = onClick)
         .testTag("category_folder_grid_${group.folderName}"),
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(cardCorner),
     color = colors.surfaceContainer,
     tonalElevation = 1.dp,
     border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.8f)),
   ) {
-    Column(modifier = Modifier.padding(8.dp)) {
-      Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.1f)) {
+    Column(modifier = Modifier.padding(cardPadding)) {
+      Box(
+        modifier =
+          Modifier.fillMaxWidth().aspectRatio(if (compact) 1f else 1.1f),
+      ) {
         val preview = group.previewItem
         if (preview != null) {
           StorageItemGridPreview(
             item = preview,
-            height = 148.dp,
+            height = if (dense) 96.dp else 148.dp,
             modifier = Modifier.fillMaxSize(),
           )
         } else {
           Box(
             modifier =
               Modifier.fillMaxSize()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(colors.primaryContainer.copy(alpha = 0.62f)),
             contentAlignment = Alignment.Center,
           ) {
@@ -857,7 +929,7 @@ private fun CategoryFolderGridCard(
               imageVector = Icons.Rounded.Folder,
               contentDescription = stringResource(R.string.cd_folder_icon),
               tint = colors.primary,
-              modifier = Modifier.size(36.dp),
+              modifier = Modifier.size(if (dense) 28.dp else 36.dp),
             )
           }
         }
@@ -865,19 +937,22 @@ private fun CategoryFolderGridCard(
         Row(
           modifier =
             Modifier.align(Alignment.TopStart)
-              .padding(6.dp)
+              .padding(if (dense) 4.dp else 6.dp)
               .clip(RoundedCornerShape(8.dp))
               .background(colors.surface.copy(alpha = 0.90f))
               .border(0.5.dp, colors.outlineVariant, RoundedCornerShape(8.dp))
-              .padding(horizontal = 7.dp, vertical = 3.dp),
+              .padding(
+                horizontal = if (dense) 5.dp else 7.dp,
+                vertical = if (dense) 2.dp else 3.dp,
+              ),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Folder,
             contentDescription = null,
             tint = colors.primary,
-            modifier = Modifier.size(13.dp),
+            modifier = Modifier.size(if (dense) 11.dp else 13.dp),
           )
           Text(
             text = group.itemCount.toString(),
@@ -887,37 +962,48 @@ private fun CategoryFolderGridCard(
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      Spacer(modifier = Modifier.height(if (dense) 5.dp else if (compact) 7.dp else 10.dp))
 
       Text(
         text = group.folderName,
-        style = typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp),
+        style =
+          if (dense) {
+            typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+          } else if (compact) {
+            typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+          } else {
+            typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+          },
         color = colors.onSurface,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
 
-      Spacer(modifier = Modifier.height(3.dp))
+      if (!dense) {
+        Spacer(modifier = Modifier.height(2.dp))
 
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text(
-          text = group.parentLocationHint,
-          style = typography.labelSmall,
-          color = colors.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f).padding(end = 6.dp),
-        )
-        Text(
-          text = stringResource(R.string.item_count_format, group.itemCount),
-          style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-          color = colors.primary,
-          maxLines = 1,
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = group.parentLocationHint,
+            style = typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 4.dp),
+          )
+          if (!compact) {
+            Text(
+              text = stringResource(R.string.item_count_format, group.itemCount),
+              style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+              color = colors.primary,
+              maxLines = 1,
+            )
+          }
+        }
       }
     }
   }

@@ -82,8 +82,14 @@ object FileThumbnailLoader {
 
   private val negativeCache = LruCache<String, Boolean>(512)
 
+  @Volatile
+  var cloudThumbnailFetcher: (suspend (StorageItem) -> ByteArray?)? = null
+
   fun isThumbnailSupported(item: StorageItem): Boolean {
     if (item.isDirectory) return false
+    if (item.isCloud) {
+      return !item.cloudThumbnailUrl.isNullOrBlank() || !item.localCachePath.isNullOrBlank()
+    }
     val ext = item.extension?.lowercase(Locale.ROOT).orEmpty()
     val mime = item.mimeType.lowercase(Locale.ROOT)
     return isImage(ext, mime) ||
@@ -187,10 +193,24 @@ object FileThumbnailLoader {
   }
 
   private fun cacheKey(item: StorageItem, targetPx: Int): String {
-    return "${item.path}|${item.lastModifiedMillis ?: 0L}|${item.sizeBytes ?: 0L}|$targetPx"
+    val storageState =
+      when {
+        !item.isCloud -> "local"
+        !item.localCachePath.isNullOrBlank() -> "staged"
+        else -> "remote"
+      }
+    return "${item.path}|${item.lastModifiedMillis ?: 0L}|${item.sizeBytes ?: 0L}|$targetPx|$storageState"
   }
 
-  private fun decodeItemThumbnail(context: Context, item: StorageItem, targetPx: Int): Bitmap? {
+  private suspend fun decodeItemThumbnail(
+    context: Context,
+    item: StorageItem,
+    targetPx: Int,
+  ): Bitmap? {
+    if (item.isCloud && item.localCachePath.isNullOrBlank()) {
+      val bytes = cloudThumbnailFetcher?.invoke(item) ?: return null
+      return decodeByteArrayScaled(bytes, targetPx)
+    }
     val ext = item.extension?.lowercase(Locale.ROOT).orEmpty()
     val mime = item.mimeType.lowercase(Locale.ROOT)
     return when {
@@ -241,7 +261,7 @@ object FileThumbnailLoader {
             if (item.isSaf) {
               ImageDecoder.createSource(context.contentResolver, Uri.parse(item.path))
             } else {
-              val file = File(item.path)
+              val file = File(item.effectiveLocalPath)
               if (!file.exists() || !file.canRead() || file.length() <= 0L) return null
               ImageDecoder.createSource(file)
             }
@@ -276,7 +296,7 @@ object FileThumbnailLoader {
         BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
       }
     } else {
-      val file = File(item.path)
+      val file = File(item.effectiveLocalPath)
       if (!file.exists() || !file.canRead() || file.length() <= 0L) return null
       val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
@@ -373,7 +393,7 @@ object FileThumbnailLoader {
       if (item.isSaf) {
         retriever.setDataSource(context, Uri.parse(item.path))
       } else {
-        val file = File(item.path)
+        val file = File(item.effectiveLocalPath)
         if (!file.exists() || !file.canRead()) return null
         retriever.setDataSource(file.absolutePath)
       }
@@ -401,7 +421,7 @@ object FileThumbnailLoader {
       if (item.isSaf) {
         context.contentResolver.openFileDescriptor(Uri.parse(item.path), "r") ?: return null
       } else {
-        val file = File(item.path)
+        val file = File(item.effectiveLocalPath)
         if (!file.exists() || !file.canRead()) return null
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
       }
@@ -430,7 +450,7 @@ object FileThumbnailLoader {
       if (item.isSaf) {
         retriever.setDataSource(context, Uri.parse(item.path))
       } else {
-        val file = File(item.path)
+        val file = File(item.effectiveLocalPath)
         if (!file.exists() || !file.canRead()) return null
         retriever.setDataSource(file.absolutePath)
       }
@@ -446,7 +466,7 @@ object FileThumbnailLoader {
   @Suppress("DEPRECATION")
   private fun decodeApkIcon(context: Context, item: StorageItem, targetPx: Int): Bitmap? {
     if (item.isSaf) return null
-    val file = File(item.path)
+    val file = File(item.effectiveLocalPath)
     if (!file.exists() || !file.canRead()) return null
     val pm = context.packageManager
     val pkgInfo =
@@ -464,7 +484,7 @@ object FileThumbnailLoader {
 
   private fun decodeOfficeThumbnail(item: StorageItem, targetPx: Int): Bitmap? {
     if (item.isSaf) return null
-    val file = File(item.path)
+    val file = File(item.effectiveLocalPath)
     if (!file.exists() || !file.canRead() || file.length() > 30L * 1024L * 1024L) return null
     return runCatching {
       ZipFile(file).use { zip ->
@@ -530,7 +550,7 @@ object FileThumbnailLoader {
         if (item.isSaf) {
           context.contentResolver.openInputStream(Uri.parse(item.path))
         } else {
-          val file = File(item.path)
+          val file = File(item.effectiveLocalPath)
           if (!file.exists() || !file.canRead()) null else FileInputStream(file)
         } ?: return@runCatching null
 

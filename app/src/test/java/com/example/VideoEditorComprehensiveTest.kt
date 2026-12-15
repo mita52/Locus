@@ -35,14 +35,16 @@ import com.example.data.NormalizedPoint
 import com.example.data.NormalizedRect
 import com.example.data.StorageItem
 import com.example.data.VideoAspectRatio
+import com.example.data.VideoAudioContextTool
+import com.example.data.VideoCaptionContextTool
 import com.example.data.VideoCaptionLayoutSpec
 import com.example.data.VideoCaptionOverlay
+import com.example.data.VideoClipContextTool
 import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
 import com.example.data.VideoEditorHistoryState
-import com.example.data.VideoEditorPrimaryTab
-import com.example.data.VideoEditorSubTool
+import com.example.data.VideoEditorRootTab
 import com.example.data.VideoTimelineUtils
 import com.example.ui.editor.VideoEditorScreen
 import com.example.ui.editor.VideoEditorTimeline
@@ -197,6 +199,27 @@ class VideoEditorComprehensiveTest {
     assertEquals("replaced.mp4", replaced.clips[1].displayName)
     assertEquals(8_000L, replaced.clips[1].sourceDurationMs)
     assertEquals(0, replaced.clips[1].rotationQuarterTurns)
+
+    // Replace audio clip
+    val withAudio =
+      VideoTimelineUtils.addAudioClip(
+        doc = replaced,
+        newAudioId = 10L,
+        uriString = "/tmp/a1.mp3",
+        displayName = "a1.mp3",
+        sourceDurationMs = 5_000L,
+        timelineStartMs = 1_000L,
+      )
+    val replacedAudio =
+      VideoTimelineUtils.replaceAudioClip(
+        doc = withAudio,
+        audioId = 10L,
+        newUriString = "/tmp/a2.mp3",
+        newDisplayName = "a2.mp3",
+        newSourceDurationMs = 6_000L,
+      )
+    assertEquals("a2.mp3", replacedAudio.audioClips.single().displayName)
+    assertEquals(1_000L, replacedAudio.audioClips.single().timelineStartMs)
   }
 
   @Test
@@ -281,7 +304,7 @@ class VideoEditorComprehensiveTest {
   }
 
   @Test
-  fun `video editor screen loads switches all 5 tabs and toggles master mute`() {
+  fun `video editor screen displays root dock with assets sheet removes trim bar and toggles master mute`() {
     assertTrue(VideoEditorEngine.isRobolectricEnvironment())
     val item = createDummyVideoItem("trip.mp4")
 
@@ -305,27 +328,27 @@ class VideoEditorComprehensiveTest {
     composeRule.onNodeWithTag("video_editor_redo_button").assertIsNotEnabled()
     composeRule.onNodeWithTag("video_editor_time_indicator").assertIsDisplayed()
 
-    // Switch through all 5 bottom tabs
-    VideoEditorPrimaryTab.entries.forEach { tab ->
-      composeRule.onNodeWithTag("video_tab_${tab.name.lowercase()}").performScrollTo().performClick()
-      composeRule.waitForIdle()
+    // Bottom trim seekbar and start/end playhead buttons must be completely gone
+    composeRule.onAllNodesWithTag("video_trim_range_slider").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_set_start").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_set_end").assertCountEquals(0)
+
+    // Root dock displays unified Assets (素材), Text (テキスト), Adjust (調整), Ratio (比率)
+    composeRule.onNodeWithTag("video_editor_root_bottom_bar").assertIsDisplayed()
+    VideoEditorRootTab.entries.forEach { tab ->
+      composeRule.onNodeWithTag("video_root_tab_${tab.name.lowercase()}").assertExists()
     }
 
-    // Check Audio tab displays add audio button
-    composeRule.onNodeWithTag("video_tab_audio").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_editor_add_audio_button").assertIsDisplayed()
-
-    // Toggle timeline master mute & verify undo/redo
-    composeRule.onNodeWithTag("video_editor_master_mute_button").performClick()
+    // Open 素材 (Assets) sheet -> both add-video and add-audio are consolidated here
+    composeRule.onNodeWithTag("video_root_tab_assets").performScrollTo().performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled()
-    composeRule.onNodeWithTag("video_editor_undo_button").performClick()
-    composeRule.onNodeWithTag("video_editor_undo_button").assertIsNotEnabled()
-    composeRule.onNodeWithTag("video_editor_redo_button").assertIsEnabled()
+    composeRule.onNodeWithTag("video_assets_sheet").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_assets_add_video_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_assets_add_audio_button").assertIsDisplayed()
   }
 
   @Test
-  fun `video editor screen editor subtools copy delete speed volume crop and split`() {
+  fun `video editor screen tapping clip block opens contextual toolbar without trim seekbar`() {
     val item = createDummyVideoItem("action.mp4")
 
     composeRule.setContent {
@@ -343,32 +366,49 @@ class VideoEditorComprehensiveTest {
       composeRule.onAllNodesWithTag("video_editor_stage").fetchSemanticsNodes().isNotEmpty()
     }
 
-    // All 8 editor sub-tools exist
-    VideoEditorSubTool.entries.forEach { tool ->
+    // Initially no contextual bar and no clip trim handles
+    composeRule.onAllNodesWithTag("video_clip_context_bar").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_left_handle").assertCountEquals(0)
+
+    // Toggle master mute & verify undo/redo
+    composeRule.onNodeWithTag("video_editor_master_mute_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled().performClick()
+    composeRule.onNodeWithTag("video_editor_undo_button").assertIsNotEnabled()
+    composeRule.onNodeWithTag("video_editor_redo_button").assertIsEnabled()
+
+    // Tap video clip block -> contextual bottom bar and timeline trim handles appear
+    composeRule.onNodeWithTag("video_clip_segment_1").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_clip_context_bar").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_trim_left_handle", useUnmergedTree = true).assertExists()
+    composeRule.onNodeWithTag("video_trim_right_handle", useUnmergedTree = true).assertExists()
+    // Verify no bottom trim seekbar or set-start/end buttons exist in contextual bar either
+    composeRule.onAllNodesWithTag("video_trim_range_slider").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_set_start").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_set_end").assertCountEquals(0)
+
+    VideoClipContextTool.entries.forEach { tool ->
       composeRule.onNodeWithTag("video_tool_${tool.name.lowercase()}").assertExists()
     }
 
-    // Delete is disabled with single clip
+    // Copy duplicates clip immediately and delete removes the copy
     composeRule.onNodeWithTag("video_tool_copy").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_copy_confirm_button").performClick()
     composeRule.waitForIdle()
-    // Now 2 clips exist; undo works and delete becomes enabled
-    composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled()
+    composeRule.onNodeWithTag("video_clip_segment_2").assertExists()
 
     composeRule.onNodeWithTag("video_tool_delete").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_delete_confirm_button").assertIsEnabled()
-    composeRule.onNodeWithTag("video_delete_confirm_button").performClick()
     composeRule.waitForIdle()
+    composeRule.onAllNodesWithTag("video_clip_segment_2").assertCountEquals(0)
 
-    // Speed tool
+    // Speed tool opens expandable speed tray
     composeRule.onNodeWithTag("video_tool_speed").performScrollTo().performClick()
     composeRule.onNodeWithTag("video_speed_value").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("video_speed_presets_row").performScrollTo()
     composeRule.onNodeWithText("2x").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_speed_value").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("2.00x").performScrollTo().assertIsDisplayed()
 
-    // Volume tool
+    // Volume tool opens expandable volume tray
     composeRule.onNodeWithTag("video_tool_volume").performScrollTo().performClick()
     composeRule.onNodeWithTag("video_clip_mute_chip").performScrollTo().performClick()
     composeRule.onNodeWithText("0%").performScrollTo().assertIsDisplayed()
@@ -378,10 +418,17 @@ class VideoEditorComprehensiveTest {
     composeRule.onNodeWithTag("video_crop_overlay").assertIsDisplayed()
     composeRule.onNodeWithTag("editor_rotate_90_button").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_flip_horizontal_button").performScrollTo().performClick()
+
+    // Tap checkmark done button -> returns to root bottom bar and hides trim handles
+    composeRule.onNodeWithTag("video_contextual_done_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_editor_root_bottom_bar").assertIsDisplayed()
+    composeRule.onAllNodesWithTag("video_clip_context_bar").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("video_trim_left_handle").assertCountEquals(0)
   }
 
   @Test
-  fun `video editor screen caption tab adds edits deletes and aspect adjust work`() {
+  fun `video editor screen text contextual bar edits deletes and root adjust aspect work`() {
     val item = createDummyVideoItem("vlog.mp4")
 
     composeRule.setContent {
@@ -399,15 +446,25 @@ class VideoEditorComprehensiveTest {
       composeRule.onAllNodesWithTag("video_editor_stage").fetchSemanticsNodes().isNotEmpty()
     }
 
-    // Caption tab -> Add caption -> Dialog -> Stage overlay
-    composeRule.onNodeWithTag("video_tab_caption").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_editor_add_caption_button").performClick()
+    // Root dock -> Text (テキスト) -> Dialog -> Stage overlay & Text contextual bar
+    composeRule.onNodeWithTag("video_root_tab_text").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_text_input_field").performTextInput("オープニング")
     composeRule.onNodeWithTag("editor_text_confirm_button").performClick()
     composeRule.waitForIdle()
 
     composeRule.onNodeWithTag("video_stage_caption_2").assertIsDisplayed()
-    composeRule.onAllNodesWithText("オープニング").assertCountEquals(2)
+    composeRule.onNodeWithTag("video_caption_context_bar").assertIsDisplayed()
+    VideoCaptionContextTool.entries.forEach { tool ->
+      val tag =
+        when (tool) {
+          VideoCaptionContextTool.EDIT -> "video_caption_edit_button"
+          VideoCaptionContextTool.STYLE -> "video_caption_style_button"
+          VideoCaptionContextTool.DELETE -> "video_caption_delete_button"
+        }
+      composeRule.onNodeWithTag(tag).assertExists()
+    }
+
+    // Edit text via contextual bar
     composeRule.onNodeWithTag("video_caption_edit_button").performClick()
     composeRule.onNodeWithTag("editor_text_input_field").performTextReplacement("本編スタート")
     composeRule.onNodeWithTag("editor_text_confirm_button").performClick()
@@ -415,18 +472,24 @@ class VideoEditorComprehensiveTest {
     composeRule.onNodeWithTag("video_stage_caption_2").assertIsDisplayed()
     composeRule.onAllNodesWithText("本編スタート").assertCountEquals(2)
 
+    // Style tray opens font slider
+    composeRule.onNodeWithTag("video_caption_style_button").performClick()
+    composeRule.onNodeWithTag("video_caption_font_slider").performScrollTo().assertIsDisplayed()
+
+    // Delete caption returns to root dock
     composeRule.onNodeWithTag("video_caption_delete_button").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_editor_root_bottom_bar").assertIsDisplayed()
     composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled()
 
-    // Aspect ratio presets
-    composeRule.onNodeWithTag("video_tab_aspect_ratio").performScrollTo().performClick()
+    // Aspect ratio presets from root dock
+    composeRule.onNodeWithTag("video_root_tab_aspect_ratio").performScrollTo().performClick()
     VideoAspectRatio.entries.forEach { aspect ->
       composeRule.onNodeWithTag("video_aspect_${aspect.name.lowercase()}").performScrollTo().performClick()
     }
 
-    // Adjust tab (all 14 adjustment sub-tools + ruler swipe + reset)
-    composeRule.onNodeWithTag("video_tab_adjust").performScrollTo().performClick()
+    // Adjust from root dock (all 14 adjustment sub-tools + ruler swipe + reset)
+    composeRule.onNodeWithTag("video_root_tab_adjust").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_ruler_slider").performScrollTo().assertIsDisplayed()
     AdjustSubTool.entries.forEach { tool ->
       composeRule.onNodeWithTag("adjust_tool_${tool.name.lowercase()}").performScrollTo().performClick()
@@ -795,7 +858,7 @@ class VideoEditorComprehensiveTest {
   }
 
   @Test
-  fun `video editor screen keeps preview stage size fixed across tabs and drag caption does not switch tab`() {
+  fun `video editor screen keeps preview stage size fixed across contextual docks and drag caption does not switch dock`() {
     val item = createDummyVideoItem("stage_stability.mp4")
 
     composeRule.setContent {
@@ -815,27 +878,37 @@ class VideoEditorComprehensiveTest {
 
     val baselineStageBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
 
-    // Add a caption on CAPTION tab
-    composeRule.onNodeWithTag("video_tab_caption").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_editor_add_caption_button").performClick()
+    // Add a caption via root Text tab
+    composeRule.onNodeWithTag("video_root_tab_text").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_text_input_field").performTextInput("固定字幕")
     composeRule.onNodeWithTag("editor_text_confirm_button").performClick()
     composeRule.waitForIdle()
 
-    // Check stage dimensions are unchanged across ALL 5 tabs even with a caption track added
-    VideoEditorPrimaryTab.entries.forEach { tab ->
-      composeRule.onNodeWithTag("video_tab_${tab.name.lowercase()}").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      val bounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
-      assertEquals(baselineStageBounds.width.value, bounds.width.value, 0.5f)
-      assertEquals(baselineStageBounds.height.value, bounds.height.value, 0.5f)
-    }
+    // Check stage dimensions remain unchanged across Caption context, Root Adjust/Ratio, and Clip context
+    composeRule.onNodeWithTag("video_caption_style_button").performClick()
+    composeRule.waitForIdle()
+    var bounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    assertEquals(baselineStageBounds.width.value, bounds.width.value, 0.5f)
+    assertEquals(baselineStageBounds.height.value, bounds.height.value, 0.5f)
 
-    // Switch to EDITOR tab & undo until just after caption creation if needed;
-    // right now undo is enabled from caption creation — verify dragging caption on stage keeps EDITOR tab active
-    composeRule.onNodeWithTag("video_tab_editor").performScrollTo().performClick()
+    composeRule.onNodeWithTag("video_contextual_done_button").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("video_root_tab_adjust").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    bounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    assertEquals(baselineStageBounds.width.value, bounds.width.value, 0.5f)
+    assertEquals(baselineStageBounds.height.value, bounds.height.value, 0.5f)
+
+    // Dismiss Adjust tray via done checkmark and tap video clip segment -> opens Clip contextual bar
+    composeRule.onNodeWithTag("video_contextual_done_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_clip_segment_1").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("video_tool_speed").assertExists()
+    bounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
+    assertEquals(baselineStageBounds.width.value, bounds.width.value, 0.5f)
+    assertEquals(baselineStageBounds.height.value, bounds.height.value, 0.5f)
 
     val captionBoundsBefore =
       composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
@@ -847,7 +920,7 @@ class VideoEditorComprehensiveTest {
     }
     composeRule.waitForIdle()
 
-    // Tab must stay EDITOR (speed subtool still visible), caption must have moved, and undo must work twice (move + add)
+    // Dock must stay Clip contextual (video_tool_speed still visible), caption must have moved, and undo restores coordinates
     composeRule.onNodeWithTag("video_tool_speed").assertExists()
     val captionBoundsAfter =
       composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
@@ -856,15 +929,15 @@ class VideoEditorComprehensiveTest {
 
     composeRule.onNodeWithTag("video_editor_undo_button").assertIsEnabled().performClick()
     composeRule.waitForIdle()
-    // After undoing the drag, caption is back at its pre-drag coordinates
     val captionBoundsRestored =
       composeRule.onNodeWithTag("video_stage_caption_2").getUnclippedBoundsInRoot()
     assertEquals(captionBoundsBefore.left.value, captionBoundsRestored.left.value, 1.0f)
 
-    // Tapping (without dragging) DOES switch to CAPTION tab
+    // Tapping caption (without dragging) DOES switch to Text contextual bar
     composeRule.onNodeWithTag("video_stage_caption_2").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("video_editor_add_caption_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_caption_context_bar").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_stage_caption_quick_pill").assertIsDisplayed()
   }
 
   @Test
@@ -925,7 +998,9 @@ class VideoEditorComprehensiveTest {
     val uncroppedRatio = uncroppedBounds.width.value / uncroppedBounds.height.value
     assertTrue(uncroppedRatio > 1.5f)
 
-    // Open Crop subtool and drag left handle rightward to narrow crop width significantly
+    // Tap video clip block -> open Crop tool -> drag left handle rightward to narrow crop width
+    composeRule.onNodeWithTag("video_clip_segment_1").performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("video_tool_crop").performScrollTo().performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("video_crop_overlay").performTouchInput {
@@ -940,16 +1015,17 @@ class VideoEditorComprehensiveTest {
     val whileEditingCropBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
     assertEquals(uncroppedBounds.width.value, whileEditingCropBounds.width.value, 1.0f)
 
-    // Leave Crop subtool (e.g. switch to Speed) -> preview stage now reflects cropped ratio!
+    // Leave Crop subtool (e.g. switch to Speed or tap done) -> preview stage reflects cropped ratio!
     composeRule.onNodeWithTag("video_tool_speed").performScrollTo().performClick()
     composeRule.waitForIdle()
     val croppedStageBounds = composeRule.onNodeWithTag("video_editor_stage").getUnclippedBoundsInRoot()
     val croppedRatio = croppedStageBounds.width.value / croppedStageBounds.height.value
     assertTrue(croppedRatio < uncroppedRatio - 0.3f)
 
-    // Add a multi-line long caption -> displayed cleanly without vertical 48dp truncation
-    composeRule.onNodeWithTag("video_tab_caption").performScrollTo().performClick()
-    composeRule.onNodeWithTag("video_editor_add_caption_button").performClick()
+    // Dismiss clip context and add a multi-line long caption via root Text tab
+    composeRule.onNodeWithTag("video_contextual_done_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_root_tab_text").performScrollTo().performClick()
     val longText = "長いキャプションのテスト行その1\n長いキャプションのテスト行その2"
     composeRule.onNodeWithTag("editor_text_input_field").performTextInput(longText)
     composeRule.onNodeWithTag("editor_text_confirm_button").performClick()

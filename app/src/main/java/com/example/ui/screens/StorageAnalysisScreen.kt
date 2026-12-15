@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,6 +86,7 @@ fun StorageAnalysisScreen(
   onBack: () -> Unit,
   onRefresh: () -> Unit,
   onRequestPermission: () -> Unit,
+  onRequestUsageAccess: () -> Unit = {},
   onNavigate: (StorageAnalysisDestination) -> Unit,
   onSelectChartMode: (StorageAnalysisChartMode) -> Unit,
   onOpenFile: (StorageItem) -> Unit,
@@ -224,6 +227,7 @@ fun StorageAnalysisScreen(
                       hasPermission = hasPermission,
                       report = activeReport,
                       onRequestPermission = onRequestPermission,
+                      onRequestUsageAccess = onRequestUsageAccess,
                       onNavigate = onNavigate,
                     )
                   }
@@ -279,11 +283,13 @@ private fun destinationDepth(destination: StorageAnalysisDestination): Int =
     is StorageAnalysisDestination.FormatExtensionChart -> 2
   }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageAnalysisOverviewContent(
   hasPermission: Boolean,
   report: StorageAnalysisReport,
   onRequestPermission: () -> Unit,
+  onRequestUsageAccess: () -> Unit,
   onNavigate: (StorageAnalysisDestination) -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -374,6 +380,53 @@ private fun StorageAnalysisOverviewContent(
       }
     }
 
+    if (!report.hasUsageStatsPermission) {
+      item {
+        Surface(
+          color = colors.secondaryContainer.copy(alpha = 0.72f),
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier.fillMaxWidth().testTag("storage_usage_access_card"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AdminPanelSettings,
+              contentDescription = null,
+              tint = colors.onSecondaryContainer,
+              modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.storage_analysis_usage_access_title),
+                style = typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onSecondaryContainer,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = stringResource(R.string.storage_analysis_usage_access_subtitle),
+                style = typography.labelSmall,
+                color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(
+              onClick = onRequestUsageAccess,
+              modifier =
+                Modifier.minimumInteractiveComponentSize().testTag("storage_usage_access_button"),
+            ) {
+              Text(
+                text = stringResource(R.string.storage_analysis_usage_access_cta),
+                color = colors.onSecondaryContainer,
+              )
+            }
+          }
+        }
+      }
+    }
+
     item {
       Surface(
         color = colors.surfaceContainerLow,
@@ -419,21 +472,46 @@ private fun StorageAnalysisOverviewContent(
 
           Spacer(modifier = Modifier.height(14.dp))
 
-          Surface(
-            color = colors.surfaceContainerHighest.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(10.dp),
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Text(
-              text =
-                stringResource(
-                  R.string.storage_analysis_scanned_files_format,
-                  report.scannedFileCount,
-                  FileFormatUtils.formatFileSize(report.scannedFilesTotalBytes),
-                ),
-              style = typography.labelSmall,
-              color = colors.onSurfaceVariant,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            )
+            Surface(
+              color = colors.surfaceContainerHighest.copy(alpha = 0.65f),
+              shape = RoundedCornerShape(10.dp),
+            ) {
+              Text(
+                text =
+                  stringResource(
+                    R.string.storage_analysis_scanned_files_format,
+                    report.scannedFileCount,
+                    FileFormatUtils.formatFileSize(report.scannedFilesTotalBytes),
+                  ),
+                style = typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+            if (report.trashCount > 0) {
+              Surface(
+                color = colors.surfaceContainerHighest.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("storage_analysis_trash_summary"),
+              ) {
+                Text(
+                  text =
+                    stringResource(
+                      R.string.storage_analysis_trash_format,
+                      report.trashCount,
+                      FileFormatUtils.formatFileSize(report.trashBytes),
+                    ),
+                  style = typography.labelSmall,
+                  color = colors.onSurfaceVariant,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+              }
+            }
           }
         }
       }

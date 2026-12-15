@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.SnackbarHostState
@@ -26,8 +27,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AllFilesRepository
 import com.example.data.AppThemeMode
+import com.example.data.DataStoreCloudAccountStore
 import com.example.data.DataStoreSettingsRepository
 import com.example.data.FileOpener
+import com.example.data.GoogleDriveAuthManager
+import com.example.data.GoogleDriveHttpClient
 import com.example.data.InstalledAppsHelper
 import com.example.data.LocusCollectionsDatabase
 import com.example.data.RoomActivityRepository
@@ -44,7 +48,16 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    val repository = AllFilesRepository(applicationContext)
+    val cloudAccountStore = DataStoreCloudAccountStore(applicationContext)
+    val cloudAuthManager = GoogleDriveAuthManager(applicationContext, cloudAccountStore)
+    val cloudDriveClient =
+      GoogleDriveHttpClient(
+        accountStore = cloudAccountStore,
+        tokenProvider = { forceRefresh -> cloudAuthManager.getAccessToken(forceRefresh) },
+        onInvalidateToken = { cloudAuthManager.invalidateToken() },
+        onClearAccountOnSignOut = { cloudAuthManager.signOut() },
+      )
+    val repository = AllFilesRepository(applicationContext, cloudDriveClient = cloudDriveClient)
     val settingsRepository = DataStoreSettingsRepository(applicationContext)
     val collectionsDatabase = LocusCollectionsDatabase.getInstance(applicationContext)
     val collectionRepository = RoomCollectionRepository(collectionsDatabase.collectionDao())
@@ -62,6 +75,8 @@ class MainActivity : ComponentActivity() {
               settingsRepository = settingsRepository,
               collectionRepository = collectionRepository,
               activityRepository = activityRepository,
+              cloudDriveAuthManager = cloudAuthManager,
+              cloudDriveClient = cloudDriveClient,
             ),
         )
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -96,6 +111,13 @@ class MainActivity : ComponentActivity() {
           if (uri != null) {
             viewModel.onSafTreeSelected(uri.toString())
           }
+        }
+
+      val googleDriveConsentLauncher =
+        rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.StartIntentSenderForResult(),
+        ) { result ->
+          viewModel.onGoogleDriveConsentResult(result.resultCode, result.data)
         }
 
       DisposableEffect(lifecycleOwner) {
@@ -182,6 +204,38 @@ class MainActivity : ComponentActivity() {
                   context.getString(R.string.apps_launch_error),
                 )
               }
+            }
+            is LocusEvent.SearchWithGoogleLens -> {
+              val resolvedUri = FileOpener.resolveShareableUri(context, event.item)
+              when (
+                val res =
+                  if (resolvedUri == null) {
+                    FileOpener.OpenResult.Error("画像ファイルが見つかりません")
+                  } else {
+                    FileOpener.searchWithGoogleLens(
+                      context = context,
+                      item = event.item,
+                      preResolvedUri = resolvedUri,
+                    )
+                  }
+              ) {
+                FileOpener.OpenResult.Launched -> Unit
+                is FileOpener.OpenResult.NoHandler -> {
+                  snackbarHostState.showSnackbar(
+                    context.getString(R.string.image_lens_not_found),
+                  )
+                }
+                is FileOpener.OpenResult.Error -> {
+                  snackbarHostState.showSnackbar(
+                    context.getString(R.string.image_lens_open_failed, res.message),
+                  )
+                }
+              }
+            }
+            is LocusEvent.LaunchGoogleDriveConsent -> {
+              googleDriveConsentLauncher.launch(
+                IntentSenderRequest.Builder(event.pendingIntent.intentSender).build(),
+              )
             }
           }
         }
@@ -353,7 +407,57 @@ class MainActivity : ComponentActivity() {
           onClearActivityLogs = viewModel::clearActivityLogs,
           onOpenAboutApp = viewModel::openAboutApp,
           onCloseAboutApp = viewModel::closeAboutApp,
+          onGlobalSearchQueryChange = viewModel::onGlobalSearchQueryChange,
+          onOpenGlobalSearch = viewModel::openGlobalSearch,
+          onCloseGlobalSearch = viewModel::closeGlobalSearch,
+          onOpenItemLocation = viewModel::openLocationInMainStorage,
           onCompleteOnboarding = viewModel::completeOnboarding,
+          onSearchWithGoogleLens = viewModel::searchWithGoogleLens,
+          onOpenCompressSelected = viewModel::openCompressDialogForSelected,
+          onDismissCompressDialog = viewModel::dismissCompressDialog,
+          onConfirmCompressArchive = viewModel::confirmCompressArchive,
+          onOpenExtractArchive = viewModel::openExtractDialog,
+          onDismissExtractDialog = viewModel::dismissExtractDialog,
+          onConfirmExtractZip = viewModel::confirmExtractZip,
+          onAddFilesToZip = viewModel::addFilesToActiveZip,
+          onCreateFolderInZip = viewModel::createFolderInActiveZip,
+          onRenameZipEntry = viewModel::renameEntryInActiveZip,
+          onDeleteZipEntry = viewModel::deleteEntryFromActiveZip,
+          onOpenConvertDialog = viewModel::openConvertDialog,
+          onDismissConvertDialog = viewModel::dismissConvertDialog,
+          onSelectConvertWorkspaceItems = viewModel::selectConvertWorkspaceItems,
+          onLoadPickerDirectory = viewModel::loadPickerDirectory,
+          onLoadPickerCategoryFiles = viewModel::loadPickerCategoryFiles,
+          onConnectGoogleDrive = viewModel::connectGoogleDrive,
+          onDisconnectCloudDrive = viewModel::disconnectCloudDrive,
+          onStageCloudItem = viewModel::ensureCloudItemStaged,
+          onRemoveConvertWorkspaceItem = viewModel::removeConvertWorkspaceItem,
+          onClearConvertWorkspaceItems = viewModel::clearConvertWorkspaceItems,
+          onStartConversion = viewModel::startConversion,
+          onCancelConversion = viewModel::cancelConversion,
+          onOpenCloudLocation = viewModel::openCloudScreen,
+          onCloseCloudLocation = viewModel::closeCloudScreen,
+          onRefreshCloudAccount = { viewModel.refreshCloudDriveAccountInfo(showSuccessNotice = true) },
+          onOpenCloudDriveBrowser = viewModel::openCloudDriveInBrowser,
+          onRequestUsageAccess = {
+            val intent =
+              Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+              }
+            try {
+              allFilesSettingsLauncher.launch(intent)
+            } catch (_: Exception) {
+              runCatching {
+                allFilesSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+              }.onFailure {
+                coroutineScope.launch {
+                  snackbarHostState.showSnackbar(
+                    context.getString(R.string.storage_analysis_usage_access_subtitle),
+                  )
+                }
+              }
+            }
+          },
         )
       }
     }

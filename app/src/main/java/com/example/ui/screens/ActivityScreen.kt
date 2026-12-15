@@ -36,11 +36,14 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.SdStorage
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -374,6 +377,12 @@ private fun activityVisuals(
       Triple(Icons.Outlined.RestoreFromTrash, colors.tertiary, R.string.activity_type_restore)
     ActivityActionType.DELETE_PERMANENTLY ->
       Triple(Icons.Outlined.DeleteForever, colors.error, R.string.activity_type_delete)
+    ActivityActionType.COMPRESS_ARCHIVE ->
+      Triple(Icons.Outlined.FolderZip, colors.primary, R.string.activity_type_compress)
+    ActivityActionType.EXTRACT_ARCHIVE ->
+      Triple(Icons.Outlined.Unarchive, colors.primary, R.string.activity_type_extract)
+    ActivityActionType.CONVERT_FILE ->
+      Triple(Icons.Rounded.Transform, colors.primary, R.string.activity_type_convert)
     ActivityActionType.EDIT_IMAGE ->
       Triple(Icons.Outlined.Edit, colors.tertiary, R.string.activity_type_edit_image)
     ActivityActionType.EDIT_VIDEO ->

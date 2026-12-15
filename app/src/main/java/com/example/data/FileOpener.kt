@@ -39,7 +39,11 @@ object FileOpener {
    * Never pass the returned URI to external Intents.
    */
   fun resolveInternalPlaybackUri(item: StorageItem): Uri {
-    return if (item.isSaf) Uri.parse(item.path) else Uri.fromFile(File(item.path))
+    return if (item.isSaf) {
+      Uri.parse(item.path)
+    } else {
+      Uri.fromFile(File(item.effectiveLocalPath))
+    }
   }
 
   suspend fun resolveShareableUri(context: Context, item: StorageItem): Uri? =
@@ -130,6 +134,73 @@ object FileOpener {
     }
   }
 
+  fun searchWithGoogleLens(
+    context: Context,
+    item: StorageItem,
+    preResolvedUri: Uri? = null,
+  ): OpenResult {
+    if (item.isDirectory) return OpenResult.Error("フォルダはGoogleレンズで検索できません")
+
+    val uri = preResolvedUri ?: resolveExternalContentUri(context, item)
+      ?: return OpenResult.Error("画像ファイルが見つかりません")
+
+    return try {
+      val mime = item.mimeType.ifBlank { "image/*" }
+      val lensIntent = buildGoogleLensIntent(context, uri, mime)
+        ?: return OpenResult.NoHandler(mime)
+      lensIntent.component?.packageName?.let { targetPkg ->
+        runCatching {
+          context.grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+      }
+      context.startActivity(lensIntent)
+      OpenResult.Launched
+    } catch (_: ActivityNotFoundException) {
+      OpenResult.NoHandler("image/*")
+    } catch (e: Exception) {
+      OpenResult.Error(e.localizedMessage ?: "Googleレンズを起動できませんでした")
+    }
+  }
+
+  @VisibleForTesting
+  internal fun buildGoogleLensIntent(
+    context: Context,
+    uri: Uri,
+    mimeType: String,
+  ): Intent? {
+    val normalizedMime =
+      if (mimeType.lowercase(java.util.Locale.ROOT).startsWith("image/")) mimeType else "image/*"
+    val candidatePackages = listOf("com.google.ar.lens", "com.google.android.googlequicksearchbox")
+    val pm = context.packageManager
+
+    for (pkg in candidatePackages) {
+      val sendIntent =
+        Intent(Intent.ACTION_SEND).apply {
+          type = normalizedMime
+          putExtra(Intent.EXTRA_STREAM, uri)
+          clipData = ClipData.newRawUri("google_lens_image", uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          setPackage(pkg)
+          if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        }
+      val resolved = pm.queryIntentActivities(sendIntent, PackageManager.MATCH_DEFAULT_ONLY)
+      if (resolved.isNotEmpty()) {
+        val preferred =
+          resolved.firstOrNull { info ->
+            info.activityInfo?.name?.contains("lens", ignoreCase = true) == true
+          } ?: resolved.first()
+        val activityInfo = preferred.activityInfo
+        if (activityInfo != null) {
+          sendIntent.setClassName(activityInfo.packageName, activityInfo.name)
+        }
+        return sendIntent
+      }
+    }
+    return null
+  }
+
   @VisibleForTesting
   internal fun resolveExternalContentUri(context: Context, item: StorageItem): Uri? {
     val authority = "${context.packageName}.fileprovider"
@@ -140,7 +211,17 @@ object FileOpener {
       return uri
     }
 
-    val canonical = runCatching { File(item.path).canonicalFile }.getOrNull() ?: return null
+    if (item.isCloud) {
+      val stagedSource =
+        item.localCachePath?.let { path ->
+          runCatching { File(path).canonicalFile }.getOrNull()
+        } ?: return null
+      if (!stagedSource.exists() || !stagedSource.isFile || !stagedSource.canRead()) return null
+      val sharedCopy = stageExternalVolumeFile(context, stagedSource) ?: return null
+      return runCatching { FileProvider.getUriForFile(context, authority, sharedCopy) }.getOrNull()
+    }
+
+    val canonical = runCatching { File(item.effectiveLocalPath).canonicalFile }.getOrNull() ?: return null
     val primaryRoot =
       runCatching { Environment.getExternalStorageDirectory().canonicalFile }.getOrNull()
     val externalVolumeRoots = getNonPrimaryExternalVolumeRoots(context)

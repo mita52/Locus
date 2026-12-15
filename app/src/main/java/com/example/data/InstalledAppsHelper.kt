@@ -56,9 +56,21 @@ object InstalledAppsHelper {
 
       val sourcePath = appInfo.publicSourceDir ?: appInfo.sourceDir
       val apkBytes = computeApkSizeBytes(appInfo)
-      val sizeBytes =
+      val detailedStats =
         if (storageStatsManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          queryPackageTotalStorageBytes(storageStatsManager, appInfo, packageName) ?: apkBytes
+          queryPackageStorageBreakdown(storageStatsManager, appInfo, packageName)
+        } else {
+          null
+        }
+      val appCodeBytes = detailedStats?.appBytes
+      val appDataBytes = detailedStats?.dataBytes
+      val appCacheBytes = detailedStats?.cacheBytes
+      val isUserDataApk = !isSystem || (sourcePath?.startsWith("/data/") == true)
+      val sizeBytes =
+        if (detailedStats != null) {
+          val codePart = if (isUserDataApk) detailedStats.appBytes else 0L
+          val combined = codePart + detailedStats.dataBytes + detailedStats.cacheBytes
+          if (combined > 0L) combined else apkBytes
         } else {
           apkBytes
         }
@@ -77,6 +89,10 @@ object InstalledAppsHelper {
           lastUpdateTimeMillis = pkg.lastUpdateTime,
           sourceApkPath = sourcePath,
           hasLaunchIntent = hasLaunchIntent,
+          uid = appInfo.uid,
+          appCodeBytes = appCodeBytes,
+          appDataBytes = appDataBytes,
+          appCacheBytes = appCacheBytes,
         ),
       )
     }
@@ -147,7 +163,7 @@ object InstalledAppsHelper {
     return if (total > 0L) total else null
   }
 
-  private fun hasUsageStatsPermission(context: Context): Boolean {
+  fun hasUsageStatsPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
     return runCatching {
       val appOps = context.getSystemService(AppOpsManager::class.java) ?: return false
@@ -162,17 +178,37 @@ object InstalledAppsHelper {
     }.getOrDefault(false)
   }
 
-  private fun queryPackageTotalStorageBytes(
+  fun queryPrimaryVolumeStorageTotals(context: Context): Pair<Long?, Long?> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null to null
+    return runCatching {
+      val statsManager = context.getSystemService(StorageStatsManager::class.java)
+        ?: return@runCatching null to null
+      val total = statsManager.getTotalBytes(StorageManager.UUID_DEFAULT).takeIf { it > 0L }
+      val free = statsManager.getFreeBytes(StorageManager.UUID_DEFAULT).takeIf { it >= 0L }
+      total to free
+    }.getOrDefault(null to null)
+  }
+
+  private data class AppStorageBreakdown(
+    val appBytes: Long,
+    val dataBytes: Long,
+    val cacheBytes: Long,
+  )
+
+  private fun queryPackageStorageBreakdown(
     statsManager: StorageStatsManager,
     appInfo: ApplicationInfo,
     packageName: String,
-  ): Long? {
+  ): AppStorageBreakdown? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
     return runCatching {
       val uuid = appInfo.storageUuid ?: StorageManager.UUID_DEFAULT
       val stats = statsManager.queryStatsForPackage(uuid, packageName, Process.myUserHandle())
-      val total = stats.appBytes + stats.dataBytes
-      if (total > 0L) total else null
+      AppStorageBreakdown(
+        appBytes = stats.appBytes.coerceAtLeast(0L),
+        dataBytes = stats.dataBytes.coerceAtLeast(0L),
+        cacheBytes = stats.cacheBytes.coerceAtLeast(0L),
+      )
     }.getOrNull()
   }
 }

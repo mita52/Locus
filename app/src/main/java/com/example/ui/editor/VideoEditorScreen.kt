@@ -3,15 +3,21 @@ package com.example.ui.editor
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,19 +29,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -47,7 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +76,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -76,9 +90,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import android.view.LayoutInflater
-import androidx.compose.runtime.key
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -96,20 +107,21 @@ import com.example.data.ImageEditorPalette
 import com.example.data.NormalizedPoint
 import com.example.data.NormalizedRect
 import com.example.data.StorageItem
+import com.example.data.VideoAudioContextTool
+import com.example.data.VideoCaptionContextTool
 import com.example.data.VideoCaptionLayoutSpec
 import com.example.data.VideoCaptionOverlay
+import com.example.data.VideoClipContextTool
 import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
 import com.example.data.VideoEditorHistoryState
-import com.example.data.VideoEditorPrimaryTab
-import com.example.data.VideoEditorSubTool
+import com.example.data.VideoEditorRootTab
+import com.example.data.VideoEditorSelection
 import com.example.data.VideoTimelineUtils
 import com.example.media.AudioPlaybackService
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Job
@@ -132,7 +144,6 @@ fun VideoEditorScreen(
 ) {
   val context = LocalContext.current
   val colors = MaterialTheme.colorScheme
-  val density = LocalDensity.current
   val coroutineScope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
 
@@ -144,20 +155,21 @@ fun VideoEditorScreen(
   var liveDoc by remember(itemKey) { mutableStateOf(VideoEditorDocumentState()) }
   var nextIdCounter by remember(itemKey) { mutableLongStateOf(2L) }
 
-  var primaryTab by remember { mutableStateOf(VideoEditorPrimaryTab.EDITOR) }
-  var editorSubTool by remember { mutableStateOf(VideoEditorSubTool.TRIM_CUT) }
+  // Contextual block selection & dock trays
+  var selection by remember(itemKey) { mutableStateOf<VideoEditorSelection>(VideoEditorSelection.None) }
+  var activeRootTray by remember(itemKey) { mutableStateOf<VideoEditorRootTab?>(null) }
+  var activeClipTool by remember(itemKey) { mutableStateOf<VideoClipContextTool?>(null) }
+  var showAudioVolumeTray by remember(itemKey) { mutableStateOf(false) }
+  var showCaptionStyleTray by remember(itemKey) { mutableStateOf(false) }
   var adjustSubTool by remember { mutableStateOf(AdjustSubTool.EXPOSURE) }
-
-  var selectedClipId by remember(itemKey) { mutableStateOf<Long?>(null) }
-  var selectedAudioId by remember(itemKey) { mutableStateOf<Long?>(null) }
-  var selectedCaptionId by remember(itemKey) { mutableStateOf<Long?>(null) }
 
   var playheadMs by remember(itemKey) { mutableLongStateOf(0L) }
   var isPlaying by remember(itemKey) { mutableStateOf(false) }
 
-  // Drag undo snapshots
+  // Drag undo snapshots & dialogs/sheets
   var sliderDragSnapshot by remember { mutableStateOf<VideoEditorDocumentState?>(null) }
   var captionDialogTarget by remember { mutableStateOf<VideoCaptionDialogState?>(null) }
+  var showAssetsSheet by remember { mutableStateOf(false) }
   var showSaveSheet by remember { mutableStateOf(false) }
   var showDiscardDialog by remember { mutableStateOf(false) }
 
@@ -166,20 +178,36 @@ fun VideoEditorScreen(
   var exportProgress by remember { mutableIntStateOf(0) }
   var activeExportJob by remember { mutableStateOf<Job?>(null) }
 
-  // Pending video picker purpose (append vs replace target clip id)
+  // Pending picker targets
   var pendingReplaceClipId by remember { mutableStateOf<Long?>(null) }
+  var pendingReplaceAudioId by remember { mutableStateOf<Long?>(null) }
 
   val isRobolectric = remember { VideoEditorEngine.isRobolectricEnvironment() }
+
+  fun selectBlock(next: VideoEditorSelection) {
+    selection = next
+    activeRootTray = null
+    if (next !is VideoEditorSelection.Clip) {
+      activeClipTool = null
+    }
+    if (next !is VideoEditorSelection.Audio) {
+      showAudioVolumeTray = false
+    }
+    if (next !is VideoEditorSelection.Caption) {
+      showCaptionStyleTray = false
+    }
+  }
 
   LaunchedEffect(itemKey) {
     AudioPlaybackService.stopPlayback(context)
     isProbing = true
     loadError = false
-    val meta = VideoEditorEngine.probeVideoMetadata(context, item.path)
+    val sourcePath = item.effectiveLocalPath
+    val meta = VideoEditorEngine.probeVideoMetadata(context, sourcePath)
     val initialClip =
       VideoClipSegment(
         id = 1L,
-        uriString = item.path,
+        uriString = sourcePath,
         displayName = item.displayName,
         sourceDurationMs = meta.durationMs,
         sourceWidthPx = meta.widthPx,
@@ -189,15 +217,17 @@ fun VideoEditorScreen(
     baselineDoc = initialDoc
     history = VideoEditorHistoryState(current = initialDoc)
     liveDoc = initialDoc
-    selectedClipId = initialClip.id
+    selection = VideoEditorSelection.None
+    activeRootTray = null
+    activeClipTool = null
+    showAudioVolumeTray = false
+    showCaptionStyleTray = false
     nextIdCounter = 2L
     playheadMs = 0L
     isProbing = false
   }
 
-  // Real playback engine: TextureView ExoPlayer for direct playback/trim/speed/volume,
-  // fresh CompositionPlayer per composition edit when GL/audio-mix transforms are active,
-  // with automatic ExoPlayer fallback on device/emulator GL errors.
+  // Real playback engine
   val playerRef = remember(itemKey) { arrayOfNulls<Player>(1) }
   var activePlayer by remember(itemKey) { mutableStateOf<Player?>(null) }
   var compositionFailed by remember(itemKey) { mutableStateOf(false) }
@@ -237,7 +267,6 @@ fun VideoEditorScreen(
     }
   }
 
-  // Structural edits affecting CompositionPlayer / ExoPlayer playlist (excludes captions rendered in Compose)
   val structuralDocKey =
     Triple(liveDoc.clips, liveDoc.audioClips, liveDoc.aspectRatio) to
       (liveDoc.adjustments to liveDoc.isMasterMuted)
@@ -255,7 +284,6 @@ fun VideoEditorScreen(
     val wasPlaying = isPlaying
 
     if (needsComposition) {
-      // Debounce rapid slider drags before recreating CompositionPlayer & GL graph
       delay(200L)
       val currentExisting = playerRef[0]
       if (currentExisting != null) {
@@ -346,11 +374,9 @@ fun VideoEditorScreen(
     }
   }
 
-  // Track playback clock position
   LaunchedEffect(activePlayer, isPlaying, isProbing) {
     val player = activePlayer
     if (player == null) {
-      // Robolectric lightweight playback timer fallback
       while (isPlaying && !isProbing) {
         delay(100L)
         val total = liveDoc.totalDurationMs.coerceAtLeast(1L)
@@ -401,14 +427,26 @@ fun VideoEditorScreen(
   }
 
   fun ensureSelectionConsistent(doc: VideoEditorDocumentState) {
-    if (selectedClipId == null || doc.clips.none { it.id == selectedClipId }) {
-      selectedClipId = doc.clips.firstOrNull()?.id
-    }
-    if (selectedAudioId != null && doc.audioClips.none { it.id == selectedAudioId }) {
-      selectedAudioId = doc.audioClips.firstOrNull()?.id
-    }
-    if (selectedCaptionId != null && doc.captions.none { it.id == selectedCaptionId }) {
-      selectedCaptionId = doc.captions.firstOrNull()?.id
+    when (val sel = selection) {
+      VideoEditorSelection.None -> Unit
+      is VideoEditorSelection.Clip -> {
+        if (doc.clips.none { it.id == sel.clipId }) {
+          val fallback = doc.clips.firstOrNull()?.id
+          selection = if (fallback != null) VideoEditorSelection.Clip(fallback) else VideoEditorSelection.None
+        }
+      }
+      is VideoEditorSelection.Audio -> {
+        if (doc.audioClips.none { it.id == sel.audioId }) {
+          selection = VideoEditorSelection.None
+          showAudioVolumeTray = false
+        }
+      }
+      is VideoEditorSelection.Caption -> {
+        if (doc.captions.none { it.id == sel.captionId }) {
+          selection = VideoEditorSelection.None
+          showCaptionStyleTray = false
+        }
+      }
     }
   }
 
@@ -430,8 +468,8 @@ fun VideoEditorScreen(
     val clamped = targetMs.coerceIn(0L, liveDoc.totalDurationMs.coerceAtLeast(0L))
     playheadMs = clamped
     val range = VideoTimelineUtils.findRangeAtTime(liveDoc.clips, clamped)
-    if (range != null) {
-      selectedClipId = range.clip.id
+    if (range != null && selection is VideoEditorSelection.Clip) {
+      selection = VideoEditorSelection.Clip(range.clip.id)
     }
     activePlayer?.let { player ->
       if (player is CompositionPlayer) {
@@ -487,7 +525,7 @@ fun VideoEditorScreen(
               newHeightPx = meta.heightPx,
             )
           commitDoc(updated)
-          selectedClipId = replaceTargetId
+          selectBlock(VideoEditorSelection.Clip(replaceTargetId))
         } else {
           val newId = allocateId()
           val updated =
@@ -501,16 +539,18 @@ fun VideoEditorScreen(
               heightPx = meta.heightPx,
             )
           commitDoc(updated)
-          selectedClipId = newId
+          selectBlock(VideoEditorSelection.Clip(newId))
         }
       }
     }
 
-  // Audio picker for Add Audio
+  // Audio picker for Add & Replace Audio
   val pickAudioLauncher =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.GetContent(),
     ) { uri ->
+      val replaceTargetAudioId = pendingReplaceAudioId
+      pendingReplaceAudioId = null
       if (uri == null) return@rememberLauncherForActivityResult
       coroutineScope.launch {
         val uriStr = uri.toString()
@@ -520,18 +560,31 @@ fun VideoEditorScreen(
           measuredDur
             ?: (liveDoc.totalDurationMs - playheadMs)
               .coerceIn(VideoTimelineUtils.MIN_CLIP_DURATION_MS, 10_000L)
-        val newId = allocateId()
-        val updated =
-          VideoTimelineUtils.addAudioClip(
-            doc = liveDoc,
-            newAudioId = newId,
-            uriString = uriStr,
-            displayName = displayName,
-            sourceDurationMs = dur,
-            timelineStartMs = playheadMs,
-          )
-        commitDoc(updated)
-        selectedAudioId = newId
+        if (replaceTargetAudioId != null) {
+          val updated =
+            VideoTimelineUtils.replaceAudioClip(
+              doc = liveDoc,
+              audioId = replaceTargetAudioId,
+              newUriString = uriStr,
+              newDisplayName = displayName,
+              newSourceDurationMs = dur,
+            )
+          commitDoc(updated)
+          selectBlock(VideoEditorSelection.Audio(replaceTargetAudioId))
+        } else {
+          val newId = allocateId()
+          val updated =
+            VideoTimelineUtils.addAudioClip(
+              doc = liveDoc,
+              newAudioId = newId,
+              uriString = uriStr,
+              displayName = displayName,
+              sourceDurationMs = dur,
+              timelineStartMs = playheadMs,
+            )
+          commitDoc(updated)
+          selectBlock(VideoEditorSelection.Audio(newId))
+        }
         if (measuredDur == null && !VideoEditorEngine.isRobolectricEnvironment()) {
           snackbarHostState.showSnackbar(
             context.getString(R.string.video_editor_audio_duration_fallback),
@@ -603,38 +656,49 @@ fun VideoEditorScreen(
     handleAttemptClose()
   }
 
+  val selectedClipId = (selection as? VideoEditorSelection.Clip)?.clipId
+  val selectedAudioId = (selection as? VideoEditorSelection.Audio)?.audioId
+  val selectedCaptionId = (selection as? VideoEditorSelection.Caption)?.captionId
+
   val activeClip =
-    remember(liveDoc.clips, selectedClipId) {
-      liveDoc.clips.firstOrNull { it.id == selectedClipId } ?: liveDoc.clips.firstOrNull()
+    remember(liveDoc.clips, selectedClipId, playheadMs) {
+      (selectedClipId?.let { id -> liveDoc.clips.firstOrNull { it.id == id } })
+        ?: VideoTimelineUtils.findRangeAtTime(liveDoc.clips, playheadMs)?.clip
+        ?: liveDoc.clips.firstOrNull()
     }
   val selectedAudio =
     remember(liveDoc.audioClips, selectedAudioId) {
-      liveDoc.audioClips.firstOrNull { it.id == selectedAudioId }
+      selectedAudioId?.let { id -> liveDoc.audioClips.firstOrNull { it.id == id } }
     }
   val selectedCaption =
     remember(liveDoc.captions, selectedCaptionId) {
-      liveDoc.captions.firstOrNull { it.id == selectedCaptionId }
+      selectedCaptionId?.let { id -> liveDoc.captions.firstOrNull { it.id == id } }
     }
+
+  val showCropOverlay =
+    selection is VideoEditorSelection.Clip && activeClipTool == VideoClipContextTool.CROP
 
   val hasChanges = liveDoc.hasChangesAgainst(baselineDoc)
 
   Scaffold(
-    containerColor = colors.surfaceContainerLowest,
+    containerColor = colors.surfaceContainerLow,
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     topBar = {
       VideoEditorTopBar(
+        canUndo = history.canUndo,
+        canRedo = history.canRedo,
         canSave = !isProbing && !loadError && liveDoc.clips.isNotEmpty(),
         isExporting = isExporting,
         hasChanges = hasChanges,
         onClose = { handleAttemptClose() },
+        onUndo = { performUndo() },
+        onRedo = { performRedo() },
         onOpenSaveOptions = { showSaveSheet = true },
         onSaveAsCopyDirect = { executeExportAndSave(overwrite = false) },
         onSaveOverwriteDirect = { executeExportAndSave(overwrite = true) },
         onResetAll = {
           baselineDoc?.let { base ->
-            selectedAudioId = null
-            selectedCaptionId = null
-            selectedClipId = base.clips.firstOrNull()?.id
+            selectBlock(VideoEditorSelection.None)
             playheadMs = 0L
             commitDoc(base)
           }
@@ -645,15 +709,18 @@ fun VideoEditorScreen(
     BoxWithConstraints(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
     ) {
-      val fixedStageHeight = (maxHeight - 312.dp).coerceIn(96.dp, maxHeight * 0.42f)
+      val fixedStageHeight = (maxHeight - 318.dp).coerceIn(92.dp, maxHeight * 0.43f)
+      val lowerMaxHeight = (maxHeight - fixedStageHeight).coerceAtLeast(220.dp)
+      val adaptiveTrayMaxHeight = (lowerMaxHeight - 196.dp).coerceIn(96.dp, 176.dp)
       val controlsScrollState = rememberScrollState()
 
       Column(modifier = Modifier.fillMaxSize()) {
+        // Preview Canvas Stage (always fixed height across dock transitions)
         Box(
           modifier =
             Modifier.height(fixedStageHeight)
               .fillMaxWidth()
-              .background(Color.Black)
+              .background(colors.surfaceContainerLow)
               .testTag("video_editor_canvas_area"),
           contentAlignment = Alignment.Center,
         ) {
@@ -670,11 +737,11 @@ fun VideoEditorScreen(
                 Text(
                   text = stringResource(R.string.video_editor_load_failed),
                   style = MaterialTheme.typography.bodyMedium,
-                  color = Color.White,
+                  color = colors.onSurface,
                   textAlign = TextAlign.Center,
                 )
                 OutlinedButton(onClick = onClose) {
-                  Text(stringResource(R.string.editor_close_cd), color = Color.White)
+                  Text(stringResource(R.string.editor_close_cd))
                 }
               }
             }
@@ -685,9 +752,7 @@ fun VideoEditorScreen(
                 playheadMs = playheadMs,
                 player = activePlayer,
                 isRobolectric = isRobolectric,
-                showCropOverlay =
-                  primaryTab == VideoEditorPrimaryTab.EDITOR &&
-                    editorSubTool == VideoEditorSubTool.CROP,
+                showCropOverlay = showCropOverlay,
                 selectedCaptionId = selectedCaptionId,
                 onTogglePlay = { togglePlayPause() },
                 onCropDragStart = {
@@ -709,16 +774,19 @@ fun VideoEditorScreen(
                   }
                 },
                 onSelectCaption = { capId ->
-                  selectedCaptionId = capId
-                  primaryTab = VideoEditorPrimaryTab.CAPTION
+                  selectBlock(VideoEditorSelection.Caption(capId))
                 },
                 onDoubleTapCaption = { cap ->
-                  selectedCaptionId = cap.id
-                  primaryTab = VideoEditorPrimaryTab.CAPTION
+                  selectBlock(VideoEditorSelection.Caption(cap.id))
                   captionDialogTarget = VideoCaptionDialogState.EditExisting(cap)
                 },
-                onCaptionMoveStart = { capId ->
-                  selectedCaptionId = capId
+                onQuickDeleteCaption = { capId ->
+                  val nextDoc = VideoTimelineUtils.deleteCaption(liveDoc, capId)
+                  selectBlock(VideoEditorSelection.None)
+                  commitDoc(nextDoc)
+                },
+                onCaptionMoveStart = { _ ->
+                  // Keep current selection/dock stable while dragging (avoid interrupting gesture)
                   if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
                 },
                 onCaptionMoveUpdate = { capId, nextCenter ->
@@ -738,319 +806,456 @@ fun VideoEditorScreen(
           }
         }
 
+        // Lower Interactive Editor Section: Centered Transport -> Ruler/Timeline -> Expandable Tray -> Bottom Bar
         Surface(
           color = colors.surface,
           tonalElevation = 1.dp,
           modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
           Column(modifier = Modifier.fillMaxSize()) {
-            // Middle transport bar: Play/Pause | Time | Undo/Redo
             VideoEditorTransportBar(
               isPlaying = isPlaying,
               playheadMs = playheadMs,
               totalDurationMs = liveDoc.totalDurationMs,
-              canUndo = history.canUndo,
-              canRedo = history.canRedo,
               isBusy = isExporting || isProbing,
               onTogglePlayPause = { togglePlayPause() },
-              onUndo = { performUndo() },
-              onRedo = { performRedo() },
             )
 
-          // Multi-track timeline with master mute & + append clip card
-          if (!isProbing && liveDoc.clips.isNotEmpty()) {
-            VideoEditorTimeline(
-              doc = liveDoc,
-              playheadMs = playheadMs,
-              isPlaying = isPlaying,
-              selectedClipId = activeClip?.id,
-              selectedAudioId = selectedAudioId,
-              selectedCaptionId = selectedCaptionId,
-              isTrimHandlesVisible = primaryTab == VideoEditorPrimaryTab.EDITOR,
-              onScrubTimeline = { nextMs ->
-                if (isPlaying) {
-                  isPlaying = false
-                  activePlayer?.pause()
-                }
-                seekToTimelineMs(nextMs)
-              },
-              onSelectClip = { id -> selectedClipId = id },
-              onSelectAudio = { id ->
-                selectedAudioId = id
-                primaryTab = VideoEditorPrimaryTab.AUDIO
-              },
-              onSelectCaption = { id ->
-                selectedCaptionId = id
-                primaryTab = VideoEditorPrimaryTab.CAPTION
-              },
-              onToggleMasterMute = {
-                commitDoc(liveDoc.copy(isMasterMuted = !liveDoc.isMasterMuted))
-              },
-              onAppendClipClick = {
-                pendingReplaceClipId = null
-                pickVideoLauncher.launch(
-                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.6f))
+
+            // Multi-track scrollable timeline
+            Box(
+              modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            ) {
+              if (!isProbing && liveDoc.clips.isNotEmpty()) {
+                VideoEditorTimeline(
+                  doc = liveDoc,
+                  playheadMs = playheadMs,
+                  isPlaying = isPlaying,
+                  selectedClipId = selectedClipId,
+                  selectedAudioId = selectedAudioId,
+                  selectedCaptionId = selectedCaptionId,
+                  isTrimHandlesVisible = selection is VideoEditorSelection.Clip,
+                  onScrubTimeline = { nextMs ->
+                    if (isPlaying) {
+                      isPlaying = false
+                      activePlayer?.pause()
+                    }
+                    seekToTimelineMs(nextMs)
+                  },
+                  onSelectClip = { id ->
+                    selectBlock(VideoEditorSelection.Clip(id))
+                  },
+                  onSelectAudio = { id ->
+                    selectBlock(VideoEditorSelection.Audio(id))
+                  },
+                  onSelectCaption = { id ->
+                    selectBlock(VideoEditorSelection.Caption(id))
+                  },
+                  onClearSelection = {
+                    selectBlock(VideoEditorSelection.None)
+                  },
+                  onToggleMasterMute = {
+                    commitDoc(liveDoc.copy(isMasterMuted = !liveDoc.isMasterMuted))
+                  },
+                  onAppendClipClick = {
+                    pendingReplaceClipId = null
+                    pickVideoLauncher.launch(
+                      PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                    )
+                  },
+                  onTrimDragStart = {
+                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                  },
+                  onTrimDragUpdate = { clipId, newStart, newEnd ->
+                    liveDoc = VideoTimelineUtils.trimClip(liveDoc, clipId, newStart, newEnd)
+                  },
+                  onTrimDragEnd = {
+                    sliderDragSnapshot?.let { prev ->
+                      history = history.pushPreviousSnapshot(prev, liveDoc)
+                      sliderDragSnapshot = null
+                    }
+                  },
+                  onClipReorderStart = {
+                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                  },
+                  onClipReorderTo = { clipId, targetIndex ->
+                    selectBlock(VideoEditorSelection.Clip(clipId))
+                    liveDoc = VideoTimelineUtils.reorderClip(liveDoc, clipId, targetIndex)
+                  },
+                  onClipReorderEnd = {
+                    sliderDragSnapshot?.let { prev ->
+                      history = history.pushPreviousSnapshot(prev, liveDoc)
+                      sliderDragSnapshot = null
+                    }
+                  },
+                  onAudioDragStart = { audioId ->
+                    selectBlock(VideoEditorSelection.Audio(audioId))
+                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                  },
+                  onAudioMoveUpdate = { audioId, nextTimelineStartMs ->
+                    liveDoc = VideoTimelineUtils.moveAudioClip(liveDoc, audioId, nextTimelineStartMs)
+                  },
+                  onAudioTrimUpdate = { audioId, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
+                    liveDoc =
+                      VideoTimelineUtils.trimAudioClipEdges(
+                        doc = liveDoc,
+                        audioId = audioId,
+                        newTimelineStartMs = nextTimelineStartMs,
+                        newTrimStartMs = nextTrimStartMs,
+                        newTrimEndMs = nextTrimEndMs,
+                      )
+                  },
+                  onAudioDragEnd = {
+                    sliderDragSnapshot?.let { prev ->
+                      history = history.pushPreviousSnapshot(prev, liveDoc)
+                      sliderDragSnapshot = null
+                    }
+                  },
+                  onCaptionDragStart = { captionId ->
+                    selectBlock(VideoEditorSelection.Caption(captionId))
+                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                  },
+                  onCaptionMoveUpdate = { captionId, nextStartMs ->
+                    liveDoc = VideoTimelineUtils.moveCaptionRange(liveDoc, captionId, nextStartMs)
+                  },
+                  onCaptionTrimUpdate = { captionId, nextStartMs, nextEndMs ->
+                    liveDoc =
+                      VideoTimelineUtils.trimCaptionRange(liveDoc, captionId, nextStartMs, nextEndMs)
+                  },
+                  onCaptionDragEnd = {
+                    sliderDragSnapshot?.let { prev ->
+                      history = history.pushPreviousSnapshot(prev, liveDoc)
+                      sliderDragSnapshot = null
+                    }
+                  },
                 )
-              },
-              onTrimDragStart = {
-                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-              },
-              onTrimDragUpdate = { clipId, newStart, newEnd ->
-                liveDoc = VideoTimelineUtils.trimClip(liveDoc, clipId, newStart, newEnd)
-              },
-              onTrimDragEnd = {
-                sliderDragSnapshot?.let { prev ->
-                  history = history.pushPreviousSnapshot(prev, liveDoc)
-                  sliderDragSnapshot = null
-                }
-              },
-              onClipReorderStart = {
-                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-              },
-              onClipReorderTo = { clipId, targetIndex ->
-                selectedClipId = clipId
-                liveDoc = VideoTimelineUtils.reorderClip(liveDoc, clipId, targetIndex)
-              },
-              onClipReorderEnd = {
-                sliderDragSnapshot?.let { prev ->
-                  history = history.pushPreviousSnapshot(prev, liveDoc)
-                  sliderDragSnapshot = null
-                }
-              },
-              onAudioDragStart = { audioId ->
-                selectedAudioId = audioId
-                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-              },
-              onAudioMoveUpdate = { audioId, nextTimelineStartMs ->
-                liveDoc = VideoTimelineUtils.moveAudioClip(liveDoc, audioId, nextTimelineStartMs)
-              },
-              onAudioTrimUpdate = { audioId, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
-                liveDoc =
-                  VideoTimelineUtils.trimAudioClipEdges(
-                    doc = liveDoc,
-                    audioId = audioId,
-                    newTimelineStartMs = nextTimelineStartMs,
-                    newTrimStartMs = nextTrimStartMs,
-                    newTrimEndMs = nextTrimEndMs,
-                  )
-              },
-              onAudioDragEnd = {
-                sliderDragSnapshot?.let { prev ->
-                  history = history.pushPreviousSnapshot(prev, liveDoc)
-                  sliderDragSnapshot = null
-                }
-              },
-              onCaptionDragStart = { captionId ->
-                selectedCaptionId = captionId
-                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-              },
-              onCaptionMoveUpdate = { captionId, nextStartMs ->
-                liveDoc = VideoTimelineUtils.moveCaptionRange(liveDoc, captionId, nextStartMs)
-              },
-              onCaptionTrimUpdate = { captionId, nextStartMs, nextEndMs ->
-                liveDoc =
-                  VideoTimelineUtils.trimCaptionRange(liveDoc, captionId, nextStartMs, nextEndMs)
-              },
-              onCaptionDragEnd = {
-                sliderDragSnapshot?.let { prev ->
-                  history = history.pushPreviousSnapshot(prev, liveDoc)
-                  sliderDragSnapshot = null
-                }
-              },
-            )
-          }
+              }
+            }
 
-          AnimatedContent(
-            targetState = primaryTab,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-            label = "VideoEditorTabPanel",
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-          ) { tab ->
-            when (tab) {
-              VideoEditorPrimaryTab.EDITOR -> {
-                val canDelete = liveDoc.clips.size > 1
-                val canSplit =
-                  VideoTimelineUtils.canSplitClipAtPlayhead(liveDoc, playheadMs, activeClip?.id)
-                Column(modifier = Modifier.fillMaxWidth()) {
-                  Column(
-                    modifier =
-                      Modifier.weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .verticalScroll(controlsScrollState),
-                  ) {
-                  VideoEditorSubToolPanel(
-                    subTool = editorSubTool,
-                    selectedClip = activeClip,
-                    playheadMs = playheadMs,
-                    canSplitAtPlayhead = canSplit,
-                    canDeleteClip = canDelete,
-                    onTrimStartDrag = {
-                      if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                    },
-                    onTrimChange = { newStart, newEnd ->
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      liveDoc = VideoTimelineUtils.trimClip(liveDoc, target.id, newStart, newEnd)
-                    },
-                    onTrimEndDrag = {
-                      sliderDragSnapshot?.let { prev ->
-                        history = history.pushPreviousSnapshot(prev, liveDoc)
-                        sliderDragSnapshot = null
+            // Expandable tool tray above bottom dock (Speed, Volume, Crop, Adjust, Aspect, Audio Volume, Caption Style)
+            val hasExpandedTray =
+              when (selection) {
+                VideoEditorSelection.None ->
+                  activeRootTray == VideoEditorRootTab.ADJUST ||
+                    activeRootTray == VideoEditorRootTab.ASPECT_RATIO
+                is VideoEditorSelection.Clip ->
+                  activeClipTool == VideoClipContextTool.SPEED ||
+                    activeClipTool == VideoClipContextTool.VOLUME ||
+                    activeClipTool == VideoClipContextTool.CROP ||
+                    activeClipTool == VideoClipContextTool.ADJUST
+                is VideoEditorSelection.Audio -> showAudioVolumeTray && selectedAudio != null
+                is VideoEditorSelection.Caption -> showCaptionStyleTray && selectedCaption != null
+              }
+
+            AnimatedVisibility(
+              visible = hasExpandedTray,
+              enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+              exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+            ) {
+              Surface(
+                color = colors.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().heightIn(max = adaptiveTrayMaxHeight),
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState),
+                ) {
+                  HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+                  when (selection) {
+                    VideoEditorSelection.None -> {
+                      when (activeRootTray) {
+                        VideoEditorRootTab.ADJUST -> {
+                          VideoAdjustmentsPanel(
+                            selectedSubTool = adjustSubTool,
+                            adjustments = liveDoc.adjustments,
+                            onSelectSubTool = { adjustSubTool = it },
+                            onResetAllAdjustments = {
+                              commitDoc(liveDoc.copy(adjustments = AdjustmentsState()))
+                            },
+                            onDragStart = {
+                              if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                            },
+                            onValueChange = { tool, value ->
+                              liveDoc =
+                                liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, value))
+                            },
+                            onDragEnd = {
+                              sliderDragSnapshot?.let { prev ->
+                                history = history.pushPreviousSnapshot(prev, liveDoc)
+                                sliderDragSnapshot = null
+                              }
+                            },
+                            onResetSingle = { tool ->
+                              commitDoc(
+                                liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, 0f)),
+                              )
+                            },
+                          )
+                        }
+                        VideoEditorRootTab.ASPECT_RATIO -> {
+                          VideoAspectRatioPanel(
+                            selectedAspectRatio = liveDoc.aspectRatio,
+                            onSelectAspectRatio = { ratio ->
+                              commitDoc(liveDoc.copy(aspectRatio = ratio))
+                            },
+                          )
+                        }
+                        else -> Unit
                       }
-                    },
-                    onSetTrimStartToPlayhead = {
-                      val range =
-                        VideoTimelineUtils.findRangeAtTime(liveDoc.clips, playheadMs)
-                          ?: return@VideoEditorSubToolPanel
-                      val srcMs = VideoTimelineUtils.resolveSourcePositionMs(range, playheadMs)
-                      commitDoc(
-                        VideoTimelineUtils.trimClip(
-                          liveDoc,
-                          range.clip.id,
-                          srcMs,
-                          range.clip.trimEndMs,
-                        ),
-                      )
-                      selectedClipId = range.clip.id
-                    },
-                    onSetTrimEndToPlayhead = {
-                      val range =
-                        VideoTimelineUtils.findRangeAtTime(liveDoc.clips, playheadMs)
-                          ?: return@VideoEditorSubToolPanel
-                      val srcMs = VideoTimelineUtils.resolveSourcePositionMs(range, playheadMs)
-                      commitDoc(
-                        VideoTimelineUtils.trimClip(
-                          liveDoc,
-                          range.clip.id,
-                          range.clip.trimStartMs,
-                          srcMs,
-                        ),
-                      )
-                      selectedClipId = range.clip.id
-                    },
-                    onSpeedStartDrag = {
-                      if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                    },
-                    onSpeedChange = { spd ->
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      liveDoc = VideoTimelineUtils.updateClipSpeed(liveDoc, target.id, spd)
-                    },
-                    onSpeedEndDrag = {
-                      sliderDragSnapshot?.let { prev ->
-                        history = history.pushPreviousSnapshot(prev, liveDoc)
-                        sliderDragSnapshot = null
+                    }
+
+                    is VideoEditorSelection.Clip -> {
+                      val clip = activeClip
+                      if (clip != null) {
+                        when (activeClipTool) {
+                          VideoClipContextTool.SPEED -> {
+                            VideoClipSpeedTray(
+                              clip = clip,
+                              onSpeedStartDrag = {
+                                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                              },
+                              onSpeedChange = { spd ->
+                                liveDoc = VideoTimelineUtils.updateClipSpeed(liveDoc, clip.id, spd)
+                              },
+                              onSpeedEndDrag = {
+                                sliderDragSnapshot?.let { prev ->
+                                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                                  sliderDragSnapshot = null
+                                }
+                              },
+                              onSpeedPresetClick = { spd ->
+                                commitDoc(VideoTimelineUtils.updateClipSpeed(liveDoc, clip.id, spd))
+                              },
+                            )
+                          }
+                          VideoClipContextTool.VOLUME -> {
+                            VideoClipVolumeTray(
+                              clip = clip,
+                              onVolumeStartDrag = {
+                                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                              },
+                              onVolumeChange = { vol ->
+                                liveDoc =
+                                  VideoTimelineUtils.updateClipVolume(
+                                    doc = liveDoc,
+                                    clipId = clip.id,
+                                    volume = vol,
+                                    isMuted = vol <= 0.005f,
+                                  )
+                              },
+                              onVolumeEndDrag = {
+                                sliderDragSnapshot?.let { prev ->
+                                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                                  sliderDragSnapshot = null
+                                }
+                              },
+                              onToggleClipMute = {
+                                commitDoc(
+                                  VideoTimelineUtils.updateClipVolume(
+                                    doc = liveDoc,
+                                    clipId = clip.id,
+                                    volume = clip.volume,
+                                    isMuted = !clip.isMuted,
+                                  ),
+                                )
+                              },
+                            )
+                          }
+                          VideoClipContextTool.CROP -> {
+                            VideoClipCropTray(
+                              clip = clip,
+                              onFlipHorizontal = {
+                                commitDoc(
+                                  VideoTimelineUtils.updateClipTransform(
+                                    doc = liveDoc,
+                                    clipId = clip.id,
+                                    flipHorizontal = !clip.flipHorizontal,
+                                  ),
+                                )
+                              },
+                              onRotate90 = {
+                                commitDoc(
+                                  VideoTimelineUtils.updateClipTransform(
+                                    doc = liveDoc,
+                                    clipId = clip.id,
+                                    rotationQuarterTurns = clip.rotationQuarterTurns + 1,
+                                  ),
+                                )
+                              },
+                              onResetCrop = {
+                                commitDoc(
+                                  VideoTimelineUtils.updateClipTransform(
+                                    doc = liveDoc,
+                                    clipId = clip.id,
+                                    cropRect = NormalizedRect.FULL,
+                                    rotationQuarterTurns = 0,
+                                    flipHorizontal = false,
+                                  ),
+                                )
+                              },
+                            )
+                          }
+                          VideoClipContextTool.ADJUST -> {
+                            VideoAdjustmentsPanel(
+                              selectedSubTool = adjustSubTool,
+                              adjustments = liveDoc.adjustments,
+                              onSelectSubTool = { adjustSubTool = it },
+                              onResetAllAdjustments = {
+                                commitDoc(liveDoc.copy(adjustments = AdjustmentsState()))
+                              },
+                              onDragStart = {
+                                if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                              },
+                              onValueChange = { tool, value ->
+                                liveDoc =
+                                  liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, value))
+                              },
+                              onDragEnd = {
+                                sliderDragSnapshot?.let { prev ->
+                                  history = history.pushPreviousSnapshot(prev, liveDoc)
+                                  sliderDragSnapshot = null
+                                }
+                              },
+                              onResetSingle = { tool ->
+                                commitDoc(
+                                  liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, 0f)),
+                                )
+                              },
+                            )
+                          }
+                          else -> Unit
+                        }
                       }
-                    },
-                    onSpeedPresetClick = { spd ->
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      commitDoc(VideoTimelineUtils.updateClipSpeed(liveDoc, target.id, spd))
-                    },
-                    onVolumeStartDrag = {
-                      if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                    },
-                    onVolumeChange = { vol ->
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      liveDoc =
-                        VideoTimelineUtils.updateClipVolume(
-                          doc = liveDoc,
-                          clipId = target.id,
-                          volume = vol,
-                          isMuted = vol <= 0.005f,
+                    }
+
+                    is VideoEditorSelection.Audio -> {
+                      selectedAudio?.let { audio ->
+                        VideoAudioVolumeTray(
+                          audio = audio,
+                          onVolumeStartDrag = {
+                            if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                          },
+                          onVolumeChange = { vol ->
+                            liveDoc =
+                              VideoTimelineUtils.updateAudioClip(liveDoc, audio.id) { clip ->
+                                clip.copy(
+                                  volume =
+                                    vol.coerceIn(
+                                      VideoTimelineUtils.MIN_VOLUME,
+                                      VideoTimelineUtils.MAX_VOLUME,
+                                    ),
+                                  isMuted = vol <= 0.005f,
+                                )
+                              }
+                          },
+                          onVolumeEndDrag = {
+                            sliderDragSnapshot?.let { prev ->
+                              history = history.pushPreviousSnapshot(prev, liveDoc)
+                              sliderDragSnapshot = null
+                            }
+                          },
                         )
-                    },
-                    onVolumeEndDrag = {
-                      sliderDragSnapshot?.let { prev ->
-                        history = history.pushPreviousSnapshot(prev, liveDoc)
-                        sliderDragSnapshot = null
                       }
-                    },
-                    onToggleClipMute = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      commitDoc(
-                        VideoTimelineUtils.updateClipVolume(
-                          doc = liveDoc,
-                          clipId = target.id,
-                          volume = target.volume,
-                          isMuted = !target.isMuted,
-                        ),
-                      )
-                    },
-                    onFlipHorizontal = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      commitDoc(
-                        VideoTimelineUtils.updateClipTransform(
-                          doc = liveDoc,
-                          clipId = target.id,
-                          flipHorizontal = !target.flipHorizontal,
-                        ),
-                      )
-                    },
-                    onRotate90 = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      commitDoc(
-                        VideoTimelineUtils.updateClipTransform(
-                          doc = liveDoc,
-                          clipId = target.id,
-                          rotationQuarterTurns = target.rotationQuarterTurns + 1,
-                        ),
-                      )
-                    },
-                    onResetCrop = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      commitDoc(
-                        VideoTimelineUtils.updateClipTransform(
-                          doc = liveDoc,
-                          clipId = target.id,
-                          cropRect = NormalizedRect.FULL,
-                          rotationQuarterTurns = 0,
-                          flipHorizontal = false,
-                        ),
-                      )
-                    },
-                    onSplitNow = {
-                      val splitResult =
-                        VideoTimelineUtils.splitClipAtPlayhead(liveDoc, playheadMs, allocateId())
-                      if (splitResult != null) {
-                        val (nextDoc, rightId) = splitResult
-                        selectedClipId = rightId
-                        commitDoc(nextDoc)
-                      }
-                    },
-                    onCopyClipNow = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      val dup = VideoTimelineUtils.duplicateClip(liveDoc, target.id, allocateId())
-                      if (dup != null) {
-                        val (nextDoc, copyId) = dup
-                        selectedClipId = copyId
-                        commitDoc(nextDoc)
-                      }
-                    },
-                    onDeleteClipNow = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      val deleted = VideoTimelineUtils.deleteClip(liveDoc, target.id)
-                      if (deleted != null) {
-                        val (nextDoc, nextId) = deleted
-                        selectedClipId = nextId
-                        commitDoc(nextDoc)
-                      }
-                    },
-                    onReplaceClipNow = {
-                      val target = activeClip ?: return@VideoEditorSubToolPanel
-                      pendingReplaceClipId = target.id
-                      pickVideoLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                      )
-                    },
-                  )
-                  }
+                    }
 
-                  VideoEditorSubToolsRow(
-                    selectedTool = editorSubTool,
+                    is VideoEditorSelection.Caption -> {
+                      selectedCaption?.let { cap ->
+                        VideoCaptionStyleTray(
+                          caption = cap,
+                          onToggleBackground = {
+                            commitDoc(
+                              VideoTimelineUtils.updateCaption(liveDoc, cap.id) {
+                                it.copy(hasBackground = !it.hasBackground)
+                              },
+                            )
+                          },
+                          onSelectColor = { argb ->
+                            commitDoc(
+                              VideoTimelineUtils.updateCaption(liveDoc, cap.id) {
+                                it.copy(colorArgb = argb)
+                              },
+                            )
+                          },
+                          onFontScaleStart = {
+                            if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
+                          },
+                          onFontScaleChange = { scale ->
+                            liveDoc =
+                              VideoTimelineUtils.updateCaption(liveDoc, cap.id) {
+                                it.copy(fontScale = scale.coerceIn(0.6f, 2.4f))
+                              }
+                          },
+                          onFontScaleEnd = {
+                            sliderDragSnapshot?.let { prev ->
+                              history = history.pushPreviousSnapshot(prev, liveDoc)
+                              sliderDragSnapshot = null
+                            }
+                          },
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // Contextual Bottom Dock Bar (slides/switches seamlessly based on tapped block!)
+            AnimatedContent(
+              targetState = selection,
+              transitionSpec = {
+                (fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 4 }) togetherWith
+                  (fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 4 })
+              },
+              label = "VideoEditorContextualBottomBar",
+            ) { activeSel ->
+              when (activeSel) {
+                VideoEditorSelection.None -> {
+                  VideoEditorRootBottomBar(
+                    activeTrayTab = activeRootTray,
+                    onSelectTab = { tab ->
+                      when (tab) {
+                        VideoEditorRootTab.ASSETS -> {
+                          activeRootTray = null
+                          showAssetsSheet = true
+                        }
+                        VideoEditorRootTab.TEXT -> {
+                          activeRootTray = null
+                          captionDialogTarget = VideoCaptionDialogState.NewCaption
+                        }
+                        VideoEditorRootTab.ADJUST,
+                        VideoEditorRootTab.ASPECT_RATIO -> {
+                          activeRootTray = if (activeRootTray == tab) null else tab
+                        }
+                      }
+                    },
+                    onCloseTray = { activeRootTray = null },
+                  )
+                }
+
+                is VideoEditorSelection.Clip -> {
+                  val canDelete = liveDoc.clips.size > 1
+                  val canSplit =
+                    VideoTimelineUtils.canSplitClipAtPlayhead(liveDoc, playheadMs, activeSel.clipId)
+                  VideoClipContextualBottomBar(
+                    activeTool = activeClipTool,
                     canDeleteClip = canDelete,
                     canSplitAtPlayhead = canSplit,
                     onSelectTool = { tool ->
-                      editorSubTool = tool
                       when (tool) {
-                        VideoEditorSubTool.SPLIT -> {
+                        VideoClipContextTool.REPLACE -> {
+                          pendingReplaceClipId = activeSel.clipId
+                          pickVideoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                          )
+                        }
+                        VideoClipContextTool.DELETE -> {
+                          val del = VideoTimelineUtils.deleteClip(liveDoc, activeSel.clipId)
+                          if (del != null) {
+                            commitDoc(del.first)
+                            selectBlock(VideoEditorSelection.Clip(del.second))
+                          }
+                        }
+                        VideoClipContextTool.SPLIT -> {
                           val splitRes =
                             VideoTimelineUtils.splitClipAtPlayhead(
                               liveDoc,
@@ -1058,222 +1263,135 @@ fun VideoEditorScreen(
                               allocateId(),
                             )
                           if (splitRes != null) {
-                            selectedClipId = splitRes.second
                             commitDoc(splitRes.first)
-                          }
-                        }
-                        VideoEditorSubTool.COPY -> {
-                          val target = activeClip
-                          if (target != null) {
-                            val dup =
-                              VideoTimelineUtils.duplicateClip(liveDoc, target.id, allocateId())
-                            if (dup != null) {
-                              selectedClipId = dup.second
-                              commitDoc(dup.first)
+                            selectBlock(VideoEditorSelection.Clip(splitRes.second))
+                          } else {
+                            coroutineScope.launch {
+                              snackbarHostState.showSnackbar(
+                                context.getString(R.string.video_editor_split_too_short_hint),
+                              )
                             }
                           }
                         }
-                        VideoEditorSubTool.DELETE -> {
-                          val target = activeClip
-                          if (target != null && canDelete) {
-                            val del = VideoTimelineUtils.deleteClip(liveDoc, target.id)
-                            if (del != null) {
-                              selectedClipId = del.second
-                              commitDoc(del.first)
-                            }
+                        VideoClipContextTool.COPY -> {
+                          val dup =
+                            VideoTimelineUtils.duplicateClip(liveDoc, activeSel.clipId, allocateId())
+                          if (dup != null) {
+                            commitDoc(dup.first)
+                            selectBlock(VideoEditorSelection.Clip(dup.second))
                           }
                         }
-                        VideoEditorSubTool.REPLACE -> {
-                          val target = activeClip
-                          if (target != null) {
-                            pendingReplaceClipId = target.id
-                            pickVideoLauncher.launch(
-                              PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.VideoOnly,
-                              ),
+                        VideoClipContextTool.SPEED,
+                        VideoClipContextTool.VOLUME,
+                        VideoClipContextTool.CROP,
+                        VideoClipContextTool.ADJUST -> {
+                          activeClipTool = if (activeClipTool == tool) null else tool
+                        }
+                      }
+                    },
+                    onDone = {
+                      selectBlock(VideoEditorSelection.None)
+                    },
+                  )
+                }
+
+                is VideoEditorSelection.Audio -> {
+                  val audio =
+                    liveDoc.audioClips.firstOrNull { it.id == activeSel.audioId }
+                  if (audio != null) {
+                    VideoAudioContextualBottomBar(
+                      audio = audio,
+                      showVolumeTray = showAudioVolumeTray,
+                      onSelectTool = { tool ->
+                        when (tool) {
+                          VideoAudioContextTool.VOLUME -> {
+                            showAudioVolumeTray = !showAudioVolumeTray
+                          }
+                          VideoAudioContextTool.MUTE -> {
+                            commitDoc(
+                              VideoTimelineUtils.updateAudioClip(liveDoc, audio.id) { clip ->
+                                clip.copy(isMuted = !clip.isMuted)
+                              },
                             )
                           }
+                          VideoAudioContextTool.REPLACE -> {
+                            pendingReplaceAudioId = audio.id
+                            pickAudioLauncher.launch("audio/*")
+                          }
+                          VideoAudioContextTool.DELETE -> {
+                            val nextDoc = VideoTimelineUtils.deleteAudioClip(liveDoc, audio.id)
+                            selectBlock(VideoEditorSelection.None)
+                            commitDoc(nextDoc)
+                          }
                         }
-                        else -> Unit
-                      }
-                    },
-                  )
+                      },
+                      onDone = {
+                        selectBlock(VideoEditorSelection.None)
+                      },
+                    )
+                  } else {
+                    VideoEditorRootBottomBar(
+                      activeTrayTab = activeRootTray,
+                      onSelectTab = {},
+                    )
+                  }
                 }
-              }
 
-              VideoEditorPrimaryTab.AUDIO -> {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState)) {
-                VideoAudioPanel(
-                  selectedAudio = selectedAudio,
-                  hasAnyAudio = liveDoc.audioClips.isNotEmpty(),
-                  onAddAudioClick = { pickAudioLauncher.launch("audio/*") },
-                  onMoveAudioToPlayhead = { audioId ->
-                    val maxStart = (liveDoc.totalDurationMs - 200L).coerceAtLeast(0L)
-                    commitDoc(
-                      VideoTimelineUtils.updateAudioClip(liveDoc, audioId) { clip ->
-                        clip.copy(timelineStartMs = playheadMs.coerceIn(0L, maxStart))
+                is VideoEditorSelection.Caption -> {
+                  val cap = liveDoc.captions.firstOrNull { it.id == activeSel.captionId }
+                  if (cap != null) {
+                    VideoCaptionContextualBottomBar(
+                      showStyleTray = showCaptionStyleTray,
+                      onSelectTool = { tool ->
+                        when (tool) {
+                          VideoCaptionContextTool.EDIT -> {
+                            captionDialogTarget = VideoCaptionDialogState.EditExisting(cap)
+                          }
+                          VideoCaptionContextTool.STYLE -> {
+                            showCaptionStyleTray = !showCaptionStyleTray
+                          }
+                          VideoCaptionContextTool.DELETE -> {
+                            val nextDoc = VideoTimelineUtils.deleteCaption(liveDoc, cap.id)
+                            selectBlock(VideoEditorSelection.None)
+                            commitDoc(nextDoc)
+                          }
+                        }
+                      },
+                      onDone = {
+                        selectBlock(VideoEditorSelection.None)
                       },
                     )
-                  },
-                  onToggleAudioMute = { audioId ->
-                    commitDoc(
-                      VideoTimelineUtils.updateAudioClip(liveDoc, audioId) { clip ->
-                        clip.copy(isMuted = !clip.isMuted)
-                      },
+                  } else {
+                    VideoEditorRootBottomBar(
+                      activeTrayTab = activeRootTray,
+                      onSelectTab = {},
                     )
-                  },
-                  onAudioVolumeStart = {
-                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                  },
-                  onAudioVolumeChange = { audioId, vol ->
-                    liveDoc =
-                      VideoTimelineUtils.updateAudioClip(liveDoc, audioId) { clip ->
-                        clip.copy(
-                          volume = vol.coerceIn(VideoTimelineUtils.MIN_VOLUME, VideoTimelineUtils.MAX_VOLUME),
-                          isMuted = vol <= 0.005f,
-                        )
-                      }
-                  },
-                  onAudioVolumeEnd = {
-                    sliderDragSnapshot?.let { prev ->
-                      history = history.pushPreviousSnapshot(prev, liveDoc)
-                      sliderDragSnapshot = null
-                    }
-                  },
-                  onAudioTrimEndStart = {
-                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                  },
-                  onAudioTrimEndChange = { audioId, newEnd ->
-                    liveDoc =
-                      VideoTimelineUtils.updateAudioClip(liveDoc, audioId) { clip ->
-                        clip.copy(trimEndMs = newEnd)
-                      }
-                  },
-                  onAudioTrimEndFinish = {
-                    sliderDragSnapshot?.let { prev ->
-                      history = history.pushPreviousSnapshot(prev, liveDoc)
-                      sliderDragSnapshot = null
-                    }
-                  },
-                  onDeleteAudio = { audioId ->
-                    val nextDoc = VideoTimelineUtils.deleteAudioClip(liveDoc, audioId)
-                    selectedAudioId = nextDoc.audioClips.firstOrNull()?.id
-                    commitDoc(nextDoc)
-                  },
-                )
-                }
-              }
-
-              VideoEditorPrimaryTab.CAPTION -> {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState)) {
-                VideoCaptionPanel(
-                  selectedCaption = selectedCaption,
-                  hasAnyCaptions = liveDoc.captions.isNotEmpty(),
-                  onAddCaptionClick = { captionDialogTarget = VideoCaptionDialogState.NewCaption },
-                  onEditCaption = { cap ->
-                    captionDialogTarget = VideoCaptionDialogState.EditExisting(cap)
-                  },
-                  onToggleCaptionBg = { captionId ->
-                    commitDoc(
-                      VideoTimelineUtils.updateCaption(liveDoc, captionId) { cap ->
-                        cap.copy(hasBackground = !cap.hasBackground)
-                      },
-                    )
-                  },
-                  onSetCaptionStartToPlayhead = { captionId ->
-                    commitDoc(
-                      VideoTimelineUtils.updateCaption(liveDoc, captionId) { cap ->
-                        val maxStart =
-                          (cap.endTimeMs - VideoTimelineUtils.MIN_CAPTION_DURATION_MS)
-                            .coerceAtLeast(0L)
-                        cap.copy(startTimeMs = playheadMs.coerceIn(0L, maxStart))
-                      },
-                    )
-                  },
-                  onSetCaptionEndToPlayhead = { captionId ->
-                    commitDoc(
-                      VideoTimelineUtils.updateCaption(liveDoc, captionId) { cap ->
-                        val minEnd =
-                          (cap.startTimeMs + VideoTimelineUtils.MIN_CAPTION_DURATION_MS)
-                            .coerceAtMost(liveDoc.totalDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CAPTION_DURATION_MS))
-                        cap.copy(endTimeMs = playheadMs.coerceIn(minEnd, liveDoc.totalDurationMs.coerceAtLeast(minEnd)))
-                      },
-                    )
-                  },
-                  onFontScaleStart = {
-                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                  },
-                  onFontScaleChange = { captionId, scale ->
-                    liveDoc =
-                      VideoTimelineUtils.updateCaption(liveDoc, captionId) { cap ->
-                        cap.copy(fontScale = scale.coerceIn(0.6f, 2.4f))
-                      }
-                  },
-                  onFontScaleEnd = {
-                    sliderDragSnapshot?.let { prev ->
-                      history = history.pushPreviousSnapshot(prev, liveDoc)
-                      sliderDragSnapshot = null
-                    }
-                  },
-                  onDeleteCaption = { captionId ->
-                    val nextDoc = VideoTimelineUtils.deleteCaption(liveDoc, captionId)
-                    selectedCaptionId = nextDoc.captions.firstOrNull()?.id
-                    commitDoc(nextDoc)
-                  },
-                )
-                }
-              }
-
-              VideoEditorPrimaryTab.ASPECT_RATIO -> {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState)) {
-                  VideoAspectRatioPanel(
-                    selectedAspectRatio = liveDoc.aspectRatio,
-                    onSelectAspectRatio = { ratio ->
-                      commitDoc(liveDoc.copy(aspectRatio = ratio))
-                    },
-                  )
-                }
-              }
-
-              VideoEditorPrimaryTab.ADJUST -> {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(controlsScrollState)) {
-                VideoAdjustmentsPanel(
-                  selectedSubTool = adjustSubTool,
-                  adjustments = liveDoc.adjustments,
-                  onSelectSubTool = { adjustSubTool = it },
-                  onResetAllAdjustments = {
-                    commitDoc(liveDoc.copy(adjustments = AdjustmentsState()))
-                  },
-                  onDragStart = {
-                    if (sliderDragSnapshot == null) sliderDragSnapshot = liveDoc
-                  },
-                  onValueChange = { tool, value ->
-                    liveDoc = liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, value))
-                  },
-                  onDragEnd = {
-                    sliderDragSnapshot?.let { prev ->
-                      history = history.pushPreviousSnapshot(prev, liveDoc)
-                      sliderDragSnapshot = null
-                    }
-                  },
-                  onResetSingle = { tool ->
-                    commitDoc(liveDoc.copy(adjustments = liveDoc.adjustments.withValue(tool, 0f)))
-                  },
-                )
+                  }
                 }
               }
             }
           }
-
-          HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-          VideoEditorBottomTabBar(
-            selectedTab = primaryTab,
-            onSelectTab = { primaryTab = it },
-          )
         }
       }
     }
-    }
+  }
+
+  if (showAssetsSheet) {
+    VideoAssetsSheet(
+      onDismiss = { showAssetsSheet = false },
+      onAddVideoClick = {
+        showAssetsSheet = false
+        pendingReplaceClipId = null
+        pickVideoLauncher.launch(
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+        )
+      },
+      onAddAudioClick = {
+        showAssetsSheet = false
+        pendingReplaceAudioId = null
+        pickAudioLauncher.launch("audio/*")
+      },
+    )
   }
 
   val dialogState = captionDialogTarget
@@ -1292,7 +1410,7 @@ fun VideoEditorScreen(
               cap.copy(text = text, colorArgb = colorArgb, hasBackground = hasBg)
             },
           )
-          selectedCaptionId = existing.id
+          selectBlock(VideoEditorSelection.Caption(existing.id))
         } else {
           val newId = allocateId()
           val updated =
@@ -1304,8 +1422,8 @@ fun VideoEditorScreen(
               colorArgb = colorArgb,
               hasBackground = hasBg,
             )
-          selectedCaptionId = newId
           commitDoc(updated)
+          selectBlock(VideoEditorSelection.Caption(newId))
         }
       },
       onDismiss = { captionDialogTarget = null },
@@ -1358,6 +1476,7 @@ private fun VideoStageViewport(
   onCropDragEnd: () -> Unit,
   onSelectCaption: (Long) -> Unit,
   onDoubleTapCaption: (VideoCaptionOverlay) -> Unit,
+  onQuickDeleteCaption: (Long) -> Unit,
   onCaptionMoveStart: (Long) -> Unit,
   onCaptionMoveUpdate: (Long, NormalizedPoint) -> Unit,
   onCaptionMoveEnd: () -> Unit,
@@ -1382,7 +1501,7 @@ private fun VideoStageViewport(
   val targetRatio = doc.aspectRatio.ratio ?: effectiveNaturalRatio
 
   BoxWithConstraints(
-    modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
+    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
     contentAlignment = Alignment.Center,
   ) {
     val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -1404,6 +1523,7 @@ private fun VideoStageViewport(
     Box(
       modifier =
         Modifier.size(width = stageWidthDp, height = stageHeightDp)
+          .clip(RoundedCornerShape(6.dp))
           .background(Color(0xFF101216))
           .pointerInput(Unit) {
             detectTapGestures(onTap = { onTogglePlay() })
@@ -1453,7 +1573,6 @@ private fun VideoStageViewport(
           )
         }
       } else {
-        // Lightweight fallback box for Robolectric unit tests
         Box(
           modifier = Modifier.fillMaxSize(),
           contentAlignment = Alignment.Center,
@@ -1607,16 +1726,82 @@ private fun VideoStageViewport(
                     ),
                 )
               }
+
+              // Corner indicator dots on selected caption frame (Canva-style)
+              if (isSelected) {
+                listOf(
+                  Alignment.TopStart,
+                  Alignment.TopEnd,
+                  Alignment.BottomStart,
+                  Alignment.BottomEnd,
+                ).forEach { corner ->
+                  Box(
+                    modifier =
+                      Modifier.align(corner)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(1.5.dp, colors.primary, CircleShape),
+                  )
+                }
+              }
+            }
+
+            if (isSelected) {
+              Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface.copy(alpha = 0.94f),
+                shadowElevation = 4.dp,
+                modifier = Modifier.testTag("video_stage_caption_quick_pill"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                  modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                  IconButton(
+                    onClick = { onDoubleTapCaption(caption) },
+                    modifier = Modifier.size(34.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Edit,
+                      contentDescription = stringResource(R.string.video_editor_caption_edit),
+                      tint = colors.onSurface,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                  IconButton(
+                    onClick = { onQuickDeleteCaption(caption.id) },
+                    modifier = Modifier.size(34.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.DeleteOutline,
+                      contentDescription = stringResource(R.string.video_editor_tool_delete),
+                      tint = colors.error,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                }
+              }
             }
           },
         ) { measurables, constraints ->
           val loose = constraints.copy(minWidth = 0, minHeight = 0)
           val placeable = measurables[0].measure(loose)
+          val pillPlaceable = measurables.getOrNull(1)?.measure(loose)
+          val capLeft = posX - placeable.width / 2
+          val capTop = posY - placeable.height / 2
           layout(constraints.maxWidth, constraints.maxHeight) {
-            placeable.placeRelative(
-              x = posX - placeable.width / 2,
-              y = posY - placeable.height / 2,
-            )
+            placeable.placeRelative(x = capLeft, y = capTop)
+            pillPlaceable?.let { pill ->
+              val pillX =
+                (posX - pill.width / 2).coerceIn(0, (constraints.maxWidth - pill.width).coerceAtLeast(0))
+              val aboveY = capTop - pill.height - 6
+              val pillY =
+                if (aboveY >= 0) aboveY
+                else (capTop + placeable.height + 6).coerceAtMost((constraints.maxHeight - pill.height).coerceAtLeast(0))
+              pill.placeRelative(x = pillX, y = pillY)
+            }
           }
         }
       }
@@ -1644,7 +1829,6 @@ private fun VideoCropOverlay(
   val currentEnd by rememberUpdatedState(onDragEnd)
 
   var dragRect by remember { mutableStateOf(cropRect) }
-  var activeHandle by remember { mutableStateOf(CropDragHandle.NONE) }
 
   Canvas(
     modifier =
@@ -1675,7 +1859,6 @@ private fun VideoCropOverlay(
               }
             if (hitHandle == CropDragHandle.NONE) return@awaitEachGesture
 
-            activeHandle = hitHandle
             var dragStarted = false
             var accumDrag = Offset.Zero
             while (true) {
@@ -1720,7 +1903,6 @@ private fun VideoCropOverlay(
             if (dragStarted) {
               currentEnd()
             }
-            activeHandle = CropDragHandle.NONE
           }
         }
         .testTag("video_crop_overlay"),
@@ -1732,7 +1914,6 @@ private fun VideoCropOverlay(
     val w = (r - l).coerceAtLeast(1f)
     val h = (b - t).coerceAtLeast(1f)
 
-    // Dim outside crop rectangle
     val dim = Color.Black.copy(alpha = 0.52f)
     if (t > 0f) drawRect(dim, Offset.Zero, Size(size.width, t))
     if (b < size.height) drawRect(dim, Offset(0f, b), Size(size.width, size.height - b))
@@ -1746,7 +1927,6 @@ private fun VideoCropOverlay(
       style = Stroke(width = 2.dp.toPx()),
     )
 
-    // Rule-of-thirds grid lines
     val gridColor = Color.White.copy(alpha = 0.35f)
     for (i in 1..2) {
       val gx = l + w * (i / 3f)
@@ -1755,7 +1935,6 @@ private fun VideoCropOverlay(
       drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = 1.dp.toPx())
     }
 
-    // Corner handles
     val handleLen = 14.dp.toPx()
     val strokeW = 3.5.dp.toPx()
     val corners = listOf(Offset(l, t) to Pair(1f, 1f), Offset(r, t) to Pair(-1f, 1f), Offset(l, b) to Pair(1f, -1f), Offset(r, b) to Pair(-1f, -1f))

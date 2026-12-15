@@ -157,6 +157,23 @@ internal class TrashStorageHelper(
       readTrashIndexLocked().count { File(it.trashedPath).exists() }
     }
 
+  suspend fun getTrashStats(): Pair<Int, Long> =
+    mutex.withLock {
+      val valid = readTrashIndexLocked().filter { File(it.trashedPath).exists() }
+      val totalBytes = valid.sumOf { entry -> computeLocalSizeRecursively(File(entry.trashedPath)) }
+      valid.size to totalBytes
+    }
+
+  private fun computeLocalSizeRecursively(file: File): Long {
+    if (!file.exists()) return 0L
+    if (!file.isDirectory) return file.length().coerceAtLeast(0L)
+    var sum = 0L
+    file.listFiles()?.forEach { child ->
+      sum += computeLocalSizeRecursively(child)
+    }
+    return sum
+  }
+
   suspend fun restoreTrashItems(entries: List<TrashedEntry>): BatchOperationResult =
     mutex.withLock {
       val currentEntries = readTrashIndexLocked().toMutableList()

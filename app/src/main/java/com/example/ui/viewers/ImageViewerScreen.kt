@@ -139,6 +139,8 @@ fun ImageViewerScreen(
   onEdit: (StorageItem) -> Unit = {},
   onDelete: (StorageItem) -> Unit = {},
   onAddToCollection: (StorageItem) -> Unit = {},
+  onGoogleLens: (StorageItem) -> Unit = {},
+  onStageCloudItem: (suspend (StorageItem) -> StorageItem?)? = null,
 ) {
   val currentOnBack by rememberUpdatedState(onBack)
   if (items.isEmpty()) {
@@ -175,7 +177,9 @@ fun ImageViewerScreen(
     onDispose { imageLoader.shutdown() }
   }
 
-  val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
+  val stagedItems = remember { mutableStateMapOf<String, StorageItem>() }
+  val rawCurrentItem = items.getOrElse(pagerState.currentPage) { items.first() }
+  val currentItem = stagedItems[rawCurrentItem.path] ?: rawCurrentItem
   var currentZoomScale by remember(pagerState.currentPage) { mutableFloatStateOf(1f) }
   var resetTrigger by remember(pagerState.currentPage) { mutableIntStateOf(0) }
   val rotationCounts = remember { mutableStateMapOf<String, Int>() }
@@ -252,14 +256,7 @@ fun ImageViewerScreen(
         },
         onGoogleLens = {
           moreMenuExpanded = false
-          coroutineScope.launch {
-            snackbarHostState.showSnackbar(
-              context.getString(
-                R.string.feature_in_development_format,
-                context.getString(R.string.image_action_lens),
-              ),
-            )
-          }
+          onGoogleLens(currentItem)
         },
         onLocation = {
           moreMenuExpanded = false
@@ -285,19 +282,32 @@ fun ImageViewerScreen(
       userScrollEnabled = currentZoomScale <= 1.02f,
       modifier = modifier.background(colors.background).testTag("image_viewer_pager"),
     ) { page ->
-      val pageItem = items[page]
-      ZoomableImagePage(
-        item = pageItem,
-        imageLoader = imageLoader,
-        rotationQuarterTurns = rotationCounts[pageItem.path] ?: 0,
-        resetSignal = if (page == pagerState.currentPage) resetTrigger else 0,
-        onScaleChanged = { newScale ->
-          if (page == pagerState.currentPage) {
-            currentZoomScale = newScale
+      val rawPageItem = items[page]
+      val pageItem = stagedItems[rawPageItem.path] ?: rawPageItem
+      if (rawPageItem.isCloud && pageItem.localCachePath == null && onStageCloudItem != null) {
+        LaunchedEffect(rawPageItem.path) {
+          val staged = onStageCloudItem(rawPageItem)
+          if (staged != null) {
+            stagedItems[rawPageItem.path] = staged
           }
-        },
-        onOpenExternal = { onOpenExternal(pageItem) },
-      )
+        }
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      } else {
+        ZoomableImagePage(
+          item = pageItem,
+          imageLoader = imageLoader,
+          rotationQuarterTurns = rotationCounts[pageItem.path] ?: 0,
+          resetSignal = if (page == pagerState.currentPage) resetTrigger else 0,
+          onScaleChanged = { newScale ->
+            if (page == pagerState.currentPage) {
+              currentZoomScale = newScale
+            }
+          },
+          onOpenExternal = { onOpenExternal(pageItem) },
+        )
+      }
     }
   }
 
@@ -529,7 +539,6 @@ private fun ImageMoreActionsPopup(
         labelRes = R.string.image_action_lens,
         icon = Icons.Outlined.ImageSearch,
         testTag = "image_more_lens",
-        isInDevelopment = true,
         onClick = onGoogleLens,
       ),
       ImageMoreMenuItemMeta(
@@ -818,7 +827,7 @@ private fun ZoomableImagePage(
       }
     }
 
-  val uri = remember(item.path) { FileOpener.resolveInternalPlaybackUri(item) }
+  val uri = remember(item.path, item.localCachePath) { FileOpener.resolveInternalPlaybackUri(item) }
 
   Box(
     modifier =

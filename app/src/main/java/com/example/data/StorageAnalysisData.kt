@@ -85,6 +85,9 @@ data class StorageAnalysisReport(
   val fileTypeSummaries: Map<AnalysisFileType, FileTypeSummary>,
   val installedAppCount: Int = 0,
   val installedAppsTotalBytes: Long = 0L,
+  val hasUsageStatsPermission: Boolean = false,
+  val trashBytes: Long = 0L,
+  val trashCount: Int = 0,
 ) {
   val totalReclaimableDuplicateBytes: Long
     get() = duplicateGroups.sumOf { it.wastedBytes }
@@ -103,6 +106,9 @@ data class StorageAnalysisReport(
         fileTypeSummaries = emptyMap(),
         installedAppCount = 0,
         installedAppsTotalBytes = 0L,
+        hasUsageStatsPermission = false,
+        trashBytes = 0L,
+        trashCount = 0,
       )
   }
 }
@@ -117,6 +123,9 @@ object StorageAnalyzer {
     availableBytes: Long,
     files: List<StorageItem>,
     installedApps: List<InstalledAppInfo> = emptyList(),
+    trashBytes: Long = 0L,
+    trashCount: Int = 0,
+    hasUsageStatsPermission: Boolean = false,
     computeSha256: (StorageItem) -> String? = ::defaultSha256,
   ): StorageAnalysisReport {
     val nonDirFiles = files.filter { !it.isDirectory }
@@ -154,18 +163,64 @@ object StorageAnalyzer {
       filesByType[analysisType]?.add(item)
     }
 
-    // Count apps residing on user data storage (/data or non-system apps) separately from OS System
-    val userDataApps =
-      installedApps.filter { app ->
-        !app.isSystemApp || (app.sourceApkPath?.startsWith("/data/") == true)
+    // Account for locus_trash under OTHER so trashed user files do not inflate SYSTEM
+    val safeTrashBytes = trashBytes.coerceAtLeast(0L)
+    val safeTrashCount = trashCount.coerceAtLeast(0)
+    if (safeTrashBytes > 0L || safeTrashCount > 0) {
+      bytesBySlice[StorageSliceCategory.OTHER] =
+        (bytesBySlice[StorageSliceCategory.OTHER] ?: 0L) + safeTrashBytes
+      countsBySlice[StorageSliceCategory.OTHER] =
+        (countsBySlice[StorageSliceCategory.OTHER] ?: 0) + safeTrashCount
+    }
+
+    // Group installed apps by UID (when valid) to avoid double-counting shared-UID packages.
+    // Code APKs on /system are OS partition files and are excluded from APPS, while any
+    // user-data APK (/data) plus app data and cache bytes are included under APPS.
+    val uidGroups = LinkedHashMap<String, MutableList<InstalledAppInfo>>()
+    for (app in installedApps) {
+      val key = if (app.uid >= 0) "uid:${app.uid}" else "pkg:${app.packageName}"
+      uidGroups.getOrPut(key) { mutableListOf() }.add(app)
+    }
+
+    var appsBytes = 0L
+    var appsCount = 0
+    for (group in uidGroups.values) {
+      val hasUserDataApk =
+        group.any { app -> !app.isSystemApp || (app.sourceApkPath?.startsWith("/data/") == true) }
+      val withUsageBreakdown = group.firstOrNull { it.appDataBytes != null || it.appCacheBytes != null }
+      val uidBytes =
+        if (withUsageBreakdown != null) {
+          val dataPart = (withUsageBreakdown.appDataBytes ?: 0L).coerceAtLeast(0L)
+          val cachePart = (withUsageBreakdown.appCacheBytes ?: 0L).coerceAtLeast(0L)
+          val codePart =
+            if (hasUserDataApk) {
+              (withUsageBreakdown.appCodeBytes ?: withUsageBreakdown.apkSizeBytes ?: 0L).coerceAtLeast(0L)
+            } else {
+              0L
+            }
+          codePart + dataPart + cachePart
+        } else if (hasUserDataApk) {
+          group
+            .filter { !it.isSystemApp || (it.sourceApkPath?.startsWith("/data/") == true) }
+            .maxOfOrNull { (it.apkSizeBytes ?: 0L).coerceAtLeast(0L) } ?: 0L
+        } else {
+          0L
+        }
+      if (hasUserDataApk || uidBytes > 0L) {
+        appsBytes += uidBytes
+        appsCount +=
+          group.count { app ->
+            !app.isSystemApp ||
+              (app.sourceApkPath?.startsWith("/data/") == true) ||
+              ((app.appDataBytes ?: 0L) + (app.appCacheBytes ?: 0L) > 0L)
+          }
       }
-    val appsBytes = userDataApps.sumOf { (it.apkSizeBytes ?: 0L).coerceAtLeast(0L) }
-    val appsCount = userDataApps.size
+    }
     bytesBySlice[StorageSliceCategory.APPS] = appsBytes
     countsBySlice[StorageSliceCategory.APPS] = appsCount
 
     val safeAvail = availableBytes.coerceAtLeast(0L)
-    val accountedUsed = scannedTotal + appsBytes
+    val accountedUsed = scannedTotal + safeTrashBytes + appsBytes
     val effectiveTotal =
       if (totalBytes > 0L) maxOf(totalBytes, accountedUsed + safeAvail)
       else accountedUsed + safeAvail
@@ -234,6 +289,9 @@ object StorageAnalyzer {
       fileTypeSummaries = fileTypeSummaries,
       installedAppCount = appsCount,
       installedAppsTotalBytes = appsBytes,
+      hasUsageStatsPermission = hasUsageStatsPermission,
+      trashBytes = safeTrashBytes,
+      trashCount = safeTrashCount,
     )
   }
 

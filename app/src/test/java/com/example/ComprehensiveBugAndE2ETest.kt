@@ -1230,9 +1230,9 @@ class ComprehensiveBugAndE2ETest {
   }
 
   @Test
-  fun appVersionIsUpgradedTo1_2AndDisplayedInSettings() {
-    assertEquals(3, BuildConfig.VERSION_CODE)
-    assertEquals("1.2", BuildConfig.VERSION_NAME)
+  fun appVersionIsUpgradedTo1_3AndDisplayedInSettings() {
+    assertEquals(4, BuildConfig.VERSION_CODE)
+    assertEquals("1.3", BuildConfig.VERSION_NAME)
 
     composeRule.setContent {
       LocusTheme(darkTheme = false) {
@@ -1248,7 +1248,7 @@ class ComprehensiveBugAndE2ETest {
       }
     }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("1.2").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("1.3").performScrollTo().assertIsDisplayed()
   }
 
   @Test

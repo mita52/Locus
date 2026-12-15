@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -64,6 +67,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
@@ -88,6 +92,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
@@ -124,10 +129,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppThemeMode
+import com.example.data.ArchiveFormat
 import com.example.data.BreadcrumbNode
+import com.example.data.ConversionCapabilityAnalyzer
+import com.example.data.ConversionOptions
+import com.example.data.ConversionTargetFormat
 import com.example.data.FileCollectionSummary
 import com.example.data.FileFormatUtils
 import com.example.data.FileViewMode
@@ -139,12 +149,14 @@ import com.example.data.SortOrder
 import com.example.data.StorageAnalysisChartMode
 import com.example.data.StorageAnalysisDestination
 import com.example.data.StorageItem
+import com.example.data.StorageKind
 import com.example.data.StorageRoot
 import com.example.data.TrashedEntry
 import com.example.data.UiScalePreset
 import com.example.data.VideoOrientationMode
 import com.example.data.VideoQualityPreset
 import com.example.data.ViewerType
+import com.example.data.ZipArchiveEntryItem
 import com.example.media.AudioPlaybackService
 import com.example.media.AudioPlaybackState
 import com.example.media.AudioPlaybackStateHolder
@@ -152,9 +164,12 @@ import com.example.ui.ActiveViewerState
 import com.example.ui.LocusUiState
 import com.example.ui.MainTab
 import com.example.ui.components.AddToCollectionSheet
+import com.example.ui.components.CompressArchiveDialog
+import com.example.ui.components.ConvertFilesDialog
 import com.example.ui.components.CreateEntryDialog
 import com.example.ui.components.CreateOrEditCollectionDialog
 import com.example.ui.components.DeleteCollectionConfirmDialog
+import com.example.ui.components.ExtractZipDialog
 import com.example.ui.components.FileDetailsBottomSheet
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
@@ -307,7 +322,41 @@ fun LocusBrowserScreen(
   onClearActivityLogs: () -> Unit = {},
   onOpenAboutApp: () -> Unit = {},
   onCloseAboutApp: () -> Unit = {},
+  onGlobalSearchQueryChange: (String) -> Unit = {},
+  onOpenGlobalSearch: () -> Unit = {},
+  onCloseGlobalSearch: () -> Unit = {},
+  onOpenItemLocation: (StorageItem) -> Unit = {},
   onCompleteOnboarding: () -> Unit = {},
+  onSearchWithGoogleLens: (StorageItem) -> Unit = {},
+  onOpenCompressSelected: () -> Unit = {},
+  onDismissCompressDialog: () -> Unit = {},
+  onConfirmCompressArchive: (String, ArchiveFormat) -> Unit = { _, _ -> },
+  onOpenExtractArchive: (StorageItem, ZipArchiveEntryItem?) -> Unit = { _, _ -> },
+  onDismissExtractDialog: () -> Unit = {},
+  onConfirmExtractZip: (Boolean, String) -> Unit = { _, _ -> },
+  onAddFilesToZip: (List<Uri>, String, String) -> Unit = { _, _, _ -> },
+  onCreateFolderInZip: (String, String, String) -> Unit = { _, _, _ -> },
+  onRenameZipEntry: (ZipArchiveEntryItem, String, String) -> Unit = { _, _, _ -> },
+  onDeleteZipEntry: (ZipArchiveEntryItem, String) -> Unit = { _, _ -> },
+  onOpenConvertDialog: (List<StorageItem>) -> Unit = {},
+  onDismissConvertDialog: () -> Unit = {},
+  onSelectConvertWorkspaceItems: (List<StorageItem>, Boolean) -> Unit = { _, _ -> },
+  onLoadPickerDirectory: suspend (String) -> Result<List<StorageItem>> = { Result.success(emptyList()) },
+  onLoadPickerCategoryFiles: suspend (ManagementCategory) -> Result<List<StorageItem>> = {
+    Result.success(emptyList())
+  },
+  onConnectGoogleDrive: () -> Unit = {},
+  onDisconnectCloudDrive: (StorageRoot) -> Unit = {},
+  onStageCloudItem: (suspend (StorageItem) -> StorageItem?)? = null,
+  onRemoveConvertWorkspaceItem: (StorageItem) -> Unit = {},
+  onClearConvertWorkspaceItems: () -> Unit = {},
+  onStartConversion: (List<StorageItem>, ConversionTargetFormat, ConversionOptions, Boolean) -> Unit = { _, _, _, _ -> },
+  onCancelConversion: () -> Unit = {},
+  onRequestUsageAccess: () -> Unit = {},
+  onOpenCloudLocation: () -> Unit = {},
+  onCloseCloudLocation: () -> Unit = {},
+  onRefreshCloudAccount: () -> Unit = {},
+  onOpenCloudDriveBrowser: () -> Unit = {},
 ) {
   val activeViewer = uiState.activeViewer
   val viewerSlotCache = remember { mutableStateMapOf<String, ActiveViewerState>() }
@@ -323,7 +372,9 @@ fun LocusBrowserScreen(
       uiState.isStorageAnalysisOpen -> "storage_analysis"
       uiState.isActivityOpen -> "activity"
       uiState.isAboutAppOpen -> "about"
+      uiState.isCloudScreenOpen -> "cloud"
       uiState.isCollectionsOpen -> "collections"
+      uiState.isGlobalSearchOpen -> "global_search"
       else -> "browser"
     }
 
@@ -338,6 +389,7 @@ fun LocusBrowserScreen(
     staleKeys.forEach { viewerSlotCache.remove(it) }
   }
 
+  Box(modifier = Modifier.fillMaxSize()) {
   AnimatedContent(
     targetState = screenKey,
     transitionSpec = {
@@ -412,6 +464,7 @@ fun LocusBrowserScreen(
         onBack = onCloseStorageAnalysis,
         onRefresh = onRefreshStorageAnalysis,
         onRequestPermission = onRequestAllFilesPermission,
+        onRequestUsageAccess = onRequestUsageAccess,
         onNavigate = onNavigateStorageAnalysis,
         onSelectChartMode = onSelectStorageAnalysisChartMode,
         onOpenFile = onFileClick,
@@ -447,6 +500,26 @@ fun LocusBrowserScreen(
       return@AnimatedContent
     }
 
+    if (currentKey == "cloud") {
+      CloudLocationScreen(
+        cloudDriveAccount = uiState.cloudDriveAccount,
+        driveRoot = uiState.storageRoots.firstOrNull { it.isCloud },
+        isConnecting = uiState.isConnectingCloudDrive,
+        backHandlerEnabled = isCurrentScreen,
+        onBack = onCloseCloudLocation,
+        onConnectGoogleDrive = onConnectGoogleDrive,
+        onOpenDriveBrowser = onOpenCloudDriveBrowser,
+        onRefreshAccount = onRefreshCloudAccount,
+        onDisconnectGoogleDrive = {
+          val driveRoot =
+            uiState.storageRoots.firstOrNull { it.isCloud }
+              ?: com.example.data.GoogleDrivePathUtils.buildStorageRoot(uiState.cloudDriveAccount)
+          onDisconnectCloudDrive(driveRoot)
+        },
+      )
+      return@AnimatedContent
+    }
+
     if (currentKey.startsWith("viewer:")) {
       val slotViewer =
         if (isCurrentScreen && activeViewer != null) activeViewer else viewerSlotCache[currentKey]
@@ -464,6 +537,8 @@ fun LocusBrowserScreen(
               onEdit = onOpenImageEditor,
               onDelete = onDeleteImageFromViewer,
               onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
+              onGoogleLens = onSearchWithGoogleLens,
+              onStageCloudItem = onStageCloudItem,
             )
           }
           is ActiveViewerState.ImageEditor -> {
@@ -534,11 +609,20 @@ fun LocusBrowserScreen(
             ZipViewerScreen(
               item = slotViewer.primaryItem,
               isActive = isCurrentScreen,
+              canEdit = slotViewer.canEdit,
+              reloadKey = uiState.zipReloadCounter,
+              isMutating = uiState.isMutatingZip,
               onBack = onCloseViewer,
               onOpenExternal = onOpenWithExternal,
               onViewDetails = onFileDetailsClick,
               onShare = onShareItem,
               onShowCopiedNotice = onShowCopiedNotice,
+              onExtractArchive = { archive -> onOpenExtractArchive(archive, null) },
+              onExtractEntry = { entry -> onOpenExtractArchive(slotViewer.primaryItem, entry) },
+              onAddFiles = onAddFilesToZip,
+              onCreateFolder = onCreateFolderInZip,
+              onRenameEntry = onRenameZipEntry,
+              onDeleteEntry = onDeleteZipEntry,
             )
           }
         }
@@ -611,6 +695,39 @@ fun LocusBrowserScreen(
       return@AnimatedContent
     }
 
+    if (currentKey == "global_search") {
+      GlobalSearchScreen(
+        uiState = uiState,
+        backHandlerEnabled = isCurrentScreen,
+        onBack = onCloseGlobalSearch,
+        onQueryChange = onGlobalSearchQueryChange,
+        onSelectSort = onSelectSort,
+        onRequestAllFilesPermission = onRequestAllFilesPermission,
+        onFileClick = onFileClick,
+        onOpenLocation = onOpenItemLocation,
+        onFileDetailsClick = onFileDetailsClick,
+        onOpenWithExternal = onOpenWithExternal,
+        onShareItem = onShareItem,
+        onShowContextMenu = onShowContextMenu,
+        onDismissContextMenu = onDismissContextMenu,
+        onStartCopy = onStartCopy,
+        onOpenRename = onOpenRename,
+        onStartMove = onStartMove,
+        onMoveToTrash = onMoveToTrash,
+        onAddToCollection = { item -> onOpenAddToCollection(listOf(item)) },
+        onEditItem = { item ->
+          when (FileFormatUtils.detectViewerType(item)) {
+            ViewerType.VIDEO -> onOpenVideoEditor(item)
+            ViewerType.IMAGE -> onOpenImageEditor(item)
+            else -> Unit
+          }
+        },
+        onExtractItem = { item -> onOpenExtractArchive(item, null) },
+        onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
+      )
+      return@AnimatedContent
+    }
+
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
 
@@ -677,6 +794,32 @@ fun LocusBrowserScreen(
             drawerScope.launch { drawerState.close() }
             onOpenAboutApp()
           },
+          globalSearchQuery = uiState.globalSearchQuery,
+          globalSearchResults = uiState.globalSearchResults,
+          isSearchingGlobal = uiState.isSearchingGlobal,
+          globalSearchError = uiState.globalSearchError,
+          storageRoots = uiState.storageRoots,
+          showExtensions = uiState.appSettings.showExtensions,
+          hasSearchableStorage = uiState.hasPermission || uiState.storageRoots.isNotEmpty(),
+          onGlobalSearchQueryChange = onGlobalSearchQueryChange,
+          onOpenGlobalSearchScreen = {
+            drawerScope.launch { drawerState.close() }
+            onOpenGlobalSearch()
+          },
+          onOpenGlobalSearchResult = { item ->
+            drawerScope.launch { drawerState.close() }
+            if (item.isDirectory) {
+              onOpenItemLocation(item)
+            } else {
+              onFileClick(item)
+            }
+          },
+          isCloudSelected = uiState.isCloudScreenOpen,
+          cloudDriveAccount = uiState.cloudDriveAccount,
+          onOpenCloudLocation = {
+            drawerScope.launch { drawerState.close() }
+            onOpenCloudLocation()
+          },
         )
       },
     ) {
@@ -720,6 +863,7 @@ fun LocusBrowserScreen(
           when (mode) {
             "selection" -> {
               SelectionBatchBar(
+                onCompressSelected = onOpenCompressSelected,
                 onCopySelected = onCopySelectedItems,
                 onMoveSelected = onMoveSelectedItems,
                 onTrashSelected = onTrashSelectedItems,
@@ -765,12 +909,47 @@ fun LocusBrowserScreen(
       Column(modifier = Modifier.fillMaxSize().widthIn(max = 760.dp)) {
         when {
           uiState.isSelectionMode -> {
+            val selectedItemsForConvert =
+              remember(
+                uiState.selectedItemPaths,
+                uiState.allItems,
+                uiState.filteredItems,
+                uiState.categoryItems,
+                uiState.globalSearchResults,
+                uiState.selectedTab,
+                uiState.selectedCategory,
+                uiState.isGlobalSearchOpen,
+                uiState.searchQuery,
+              ) {
+                val pool =
+                  when {
+                    uiState.isGlobalSearchOpen -> uiState.globalSearchResults
+                    uiState.selectedTab == MainTab.FILE_MANAGEMENT && uiState.selectedCategory != null ->
+                      uiState.categoryItems
+                    uiState.searchQuery.isNotBlank() ->
+                      (uiState.filteredItems + uiState.allItems).distinctBy { it.path }
+                    else -> uiState.allItems
+                  }
+                pool.filter { it.path in uiState.selectedItemPaths }
+              }
+            val convertibleSelected =
+              remember(selectedItemsForConvert) {
+                selectedItemsForConvert.filter {
+                  !it.isDirectory && ConversionCapabilityAnalyzer.isConvertible(it)
+                }
+              }
             SelectionTopBar(
               selectedCount = uiState.selectedItemPaths.size,
               singleSelectedItem = uiState.singleSelectedItem,
               onExitSelection = onClearSelection,
               onToggleSelectAll = onToggleSelectAllItems,
               onAddSelectedToCollection = onAddSelectedToCollection,
+              onConvertSelected =
+                if (convertibleSelected.isNotEmpty()) {
+                  { onOpenConvertDialog(convertibleSelected) }
+                } else {
+                  null
+                },
               onSingleRename = { item ->
                 onClearSelection()
                 onOpenRename(item)
@@ -849,6 +1028,9 @@ fun LocusBrowserScreen(
                     else -> Unit
                   }
                 },
+                onExtractItem = { item -> onOpenExtractArchive(item, null) },
+                onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
+                onOpenItemLocation = onOpenItemLocation,
                 onRetry = onRetry,
               )
             }
@@ -895,11 +1077,26 @@ fun LocusBrowserScreen(
                     else -> Unit
                   }
                 },
+                onExtractItem = { item -> onOpenExtractArchive(item, null) },
+                onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
                 isActive = isCurrentScreen && uiState.selectedTab == MainTab.FILE_MANAGEMENT && !drawerState.isOpen,
               )
             }
             MainTab.CONVERT -> {
-              ConvertPlaceholderScreen()
+              ConvertScreen(
+                uiState = uiState,
+                onRemoveWorkspaceItem = onRemoveConvertWorkspaceItem,
+                onClearWorkspaceItems = onClearConvertWorkspaceItems,
+                onStartConversion = { items, format, options ->
+                  onStartConversion(items, format, options, false)
+                },
+                onCancelConversion = onCancelConversion,
+                onOpenOutputFile = onFileClick,
+                onOpenOutputLocation = onOpenItemLocation,
+                onSelectWorkspaceItems = onSelectConvertWorkspaceItems,
+                onLoadPickerDirectory = onLoadPickerDirectory,
+                onLoadPickerCategoryFiles = onLoadPickerCategoryFiles,
+              )
             }
           }
         }
@@ -908,7 +1105,7 @@ fun LocusBrowserScreen(
     }
     }
 
-  if (screenKey == "browser") {
+  if (screenKey == "browser" || screenKey == "global_search") {
     if (uiState.isStorageSelectorOpen) {
       StorageSelectorSheet(
         storageRoots = uiState.storageRoots,
@@ -918,15 +1115,23 @@ fun LocusBrowserScreen(
         onAddExternalSaf = onLaunchSafTreePicker,
         onReleaseSafRoot = onReleaseSafRoot,
         onDismiss = onCloseStorageSelector,
+        isConnectingGoogleDrive = uiState.isConnectingCloudDrive,
+        onConnectGoogleDrive = onConnectGoogleDrive,
+        onDisconnectCloudDrive = onDisconnectCloudDrive,
       )
     }
 
     val renameTarget = uiState.renameTarget
     if (renameTarget != null) {
       val existingNames =
-        remember(uiState.allItems, uiState.categoryItems, uiState.selectedTab) {
+        remember(uiState.allItems, uiState.filteredItems, uiState.categoryItems, uiState.globalSearchResults, uiState.selectedTab, uiState.isGlobalSearchOpen) {
           val pool =
-            if (uiState.selectedTab == MainTab.FILE_MANAGEMENT) uiState.categoryItems else uiState.allItems
+            when {
+              uiState.isGlobalSearchOpen -> uiState.globalSearchResults
+              uiState.selectedTab == MainTab.FILE_MANAGEMENT -> uiState.categoryItems
+              uiState.searchQuery.isNotBlank() -> (uiState.filteredItems + uiState.allItems).distinctBy { it.path }
+              else -> uiState.allItems
+            }
           pool.filter { it.parentPath == renameTarget.parentPath }.map { it.displayName }.toSet()
         }
       RenameItemDialog(
@@ -953,6 +1158,7 @@ fun LocusBrowserScreen(
     !uiState.isSettingsOpen &&
     !uiState.isActivityOpen &&
     !uiState.isAboutAppOpen &&
+    !uiState.isCloudScreenOpen &&
     activeViewer == null
   ) {
     val moveState = uiState.movePickerState
@@ -978,6 +1184,7 @@ fun LocusBrowserScreen(
     !uiState.isStorageAnalysisOpen &&
     !uiState.isActivityOpen &&
     !uiState.isAboutAppOpen &&
+    !uiState.isCloudScreenOpen &&
     activeViewer == null
   ) {
     val details = uiState.selectedFileDetails
@@ -1029,6 +1236,123 @@ fun LocusBrowserScreen(
         onDismiss = onDismissDeleteCollection,
       )
     }
+  }
+
+  if (!uiState.isBootstrappingSettings &&
+    !uiState.showOnboarding &&
+    !uiState.isSettingsOpen &&
+    !uiState.isActivityOpen &&
+    !uiState.isAboutAppOpen &&
+    !uiState.isCloudScreenOpen
+  ) {
+    val compressTargets = uiState.compressTargets
+    if (compressTargets != null && compressTargets.isNotEmpty()) {
+      val defaultBaseName =
+        remember(compressTargets, uiState.currentFolderNode) {
+          if (compressTargets.size == 1) {
+            val single = compressTargets.first()
+            if (single.isDirectory) {
+              single.displayName
+            } else {
+              FileFormatUtils.splitStemAndExtension(single.displayName, false)
+                .first
+                .ifBlank { "archive" }
+            }
+          } else {
+            uiState.currentFolderNode?.displayName
+              ?.takeIf { it.isNotBlank() && it != "内部ストレージ" }
+              ?: "archive"
+          }
+        }
+      val existingNames =
+        remember(uiState.allItems, uiState.selectedTab, uiState.isGlobalSearchOpen) {
+          if (uiState.selectedTab == MainTab.MAIN_STORAGE && !uiState.isGlobalSearchOpen) {
+            uiState.allItems.map { it.displayName }.toSet()
+          } else {
+            emptySet()
+          }
+        }
+      CompressArchiveDialog(
+        selectedCount = compressTargets.size,
+        defaultBaseName = defaultBaseName,
+        existingNamesInFolder = existingNames,
+        isCompressing = uiState.isCompressing,
+        onConfirm = onConfirmCompressArchive,
+        onDismiss = onDismissCompressDialog,
+      )
+    }
+
+    val extractTarget = uiState.extractTarget
+    if (extractTarget != null) {
+      val (archiveItem, targetEntry) = extractTarget
+      val defaultFolderName =
+        remember(archiveItem.path, targetEntry?.fullPath) {
+          when {
+            targetEntry != null && targetEntry.isDirectory -> targetEntry.name
+            targetEntry != null ->
+              targetEntry.name.substringBeforeLast('.').ifBlank { targetEntry.name }
+            else -> archiveItem.displayName.substringBeforeLast('.').ifBlank { "archive" }
+          }
+        }
+      ExtractZipDialog(
+        archiveItem = archiveItem,
+        targetEntry = targetEntry,
+        defaultFolderName = defaultFolderName,
+        isExtracting = uiState.isExtracting,
+        onConfirm = onConfirmExtractZip,
+        onDismiss = onDismissExtractDialog,
+      )
+    }
+
+    val convertTargets = uiState.convertDialogTargets
+    if (convertTargets != null && convertTargets.isNotEmpty()) {
+      ConvertFilesDialog(
+        targets = convertTargets,
+        isConverting = uiState.isConverting,
+        conversionProgress = uiState.conversionProgress,
+        onStartConversion = { format, options ->
+          onStartConversion(convertTargets, format, options, true)
+        },
+        onCancelConversion = onCancelConversion,
+        onDismiss = onDismissConvertDialog,
+      )
+    }
+  }
+
+  AnimatedVisibility(
+    visible = uiState.isStagingCloudFiles,
+    enter = fadeIn(tween(150)),
+    exit = fadeOut(tween(150)),
+    modifier =
+      Modifier.align(Alignment.TopCenter)
+        .statusBarsPadding()
+        .padding(top = 12.dp, start = 16.dp, end = 16.dp),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(24.dp),
+      color = MaterialTheme.colorScheme.secondaryContainer,
+      contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+      tonalElevation = 6.dp,
+      shadowElevation = 4.dp,
+      modifier = Modifier.testTag("cloud_staging_banner"),
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(16.dp),
+          strokeWidth = 2.dp,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Text(
+          text = stringResource(R.string.cloud_google_drive_staging_message),
+          style = MaterialTheme.typography.labelLarge,
+        )
+      }
+    }
+  }
   }
 }
 
@@ -1100,7 +1424,12 @@ private fun LocusTopHeader(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Icon(
-            imageVector = if (activeRoot.isSaf) Icons.Rounded.SdStorage else Icons.Rounded.Storage,
+            imageVector =
+              when (activeRoot.kind) {
+                StorageKind.GOOGLE_DRIVE -> Icons.Rounded.Cloud
+                StorageKind.SAF_TREE, StorageKind.EXTERNAL_VOLUME -> Icons.Rounded.SdStorage
+                StorageKind.INTERNAL -> Icons.Rounded.Storage
+              },
             contentDescription = stringResource(R.string.cd_switch_storage),
             tint = colors.primary,
             modifier = Modifier.size(14.dp),
@@ -1184,6 +1513,7 @@ private fun SelectionTopBar(
   onExitSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
   onAddSelectedToCollection: (() -> Unit)? = null,
+  onConvertSelected: (() -> Unit)? = null,
   onSingleRename: (StorageItem) -> Unit,
   onSingleOpenWith: (StorageItem) -> Unit,
   onSingleDetails: (StorageItem) -> Unit,
@@ -1218,6 +1548,19 @@ private fun SelectionTopBar(
         color = colors.onSurface,
         modifier = Modifier.weight(1f).testTag("selection_count_text"),
       )
+      if (onConvertSelected != null) {
+        IconButton(
+          onClick = onConvertSelected,
+          modifier =
+            Modifier.minimumInteractiveComponentSize().testTag("selection_convert_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Transform,
+            contentDescription = stringResource(R.string.action_convert),
+            tint = colors.primary,
+          )
+        }
+      }
       if (onAddSelectedToCollection != null) {
         IconButton(
           onClick = onAddSelectedToCollection,
@@ -1302,7 +1645,8 @@ private fun SelectionTopBar(
 }
 
 @Composable
-private fun SelectionBatchBar(
+fun SelectionBatchBar(
+  onCompressSelected: () -> Unit = {},
   onCopySelected: () -> Unit,
   onMoveSelected: () -> Unit,
   onTrashSelected: () -> Unit,
@@ -1318,57 +1662,112 @@ private fun SelectionBatchBar(
       modifier =
         Modifier.fillMaxWidth()
           .navigationBarsPadding()
-          .padding(horizontal = 12.dp, vertical = 12.dp),
+          .padding(horizontal = 10.dp, vertical = 10.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       OutlinedButton(
-        onClick = onCopySelected,
-        modifier = Modifier.weight(1f).height(48.dp).testTag("batch_copy_button"),
+        onClick = onCompressSelected,
+        modifier = Modifier.weight(1f).height(56.dp).testTag("batch_compress_button"),
         shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
       ) {
-        Icon(
-          imageVector = Icons.Outlined.ContentCopy,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(stringResource(R.string.action_copy_selected), maxLines = 1)
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Archive,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = stringResource(R.string.action_compress),
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      }
+
+      OutlinedButton(
+        onClick = onCopySelected,
+        modifier = Modifier.weight(1f).height(56.dp).testTag("batch_copy_button"),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = stringResource(R.string.action_copy_selected),
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
 
       OutlinedButton(
         onClick = onMoveSelected,
-        modifier = Modifier.weight(1f).height(48.dp).testTag("batch_move_button"),
+        modifier = Modifier.weight(1f).height(56.dp).testTag("batch_move_button"),
         shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
       ) {
-        Icon(
-          imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(stringResource(R.string.action_move_selected), maxLines = 1)
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = stringResource(R.string.action_move_selected),
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
 
       Button(
         onClick = onTrashSelected,
-        modifier = Modifier.weight(1f).height(48.dp).testTag("batch_trash_button"),
+        modifier = Modifier.weight(1f).height(56.dp).testTag("batch_trash_button"),
         shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
         colors =
           ButtonDefaults.buttonColors(
             containerColor = colors.error,
             contentColor = colors.onError,
           ),
       ) {
-        Icon(
-          imageVector = Icons.Outlined.DeleteOutline,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(stringResource(R.string.action_trash_selected), maxLines = 1)
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.DeleteOutline,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = stringResource(R.string.action_trash_selected),
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
     }
   }
@@ -1603,6 +2002,9 @@ private fun MainStorageContent(
   onMoveToTrash: (StorageItem) -> Unit,
   onAddToCollection: (StorageItem) -> Unit = {},
   onEditItem: (StorageItem) -> Unit = {},
+  onExtractItem: (StorageItem) -> Unit = {},
+  onConvertItem: (StorageItem) -> Unit = {},
+  onOpenItemLocation: (StorageItem) -> Unit = {},
   onRetry: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1623,6 +2025,12 @@ private fun MainStorageContent(
       onQueryChange = onSearchQueryChange,
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     )
+
+    if (uiState.isSearchingFolder) {
+      LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
+      )
+    }
 
     BreadcrumbStrip(
       breadcrumbs = uiState.breadcrumbs,
@@ -1650,6 +2058,7 @@ private fun MainStorageContent(
           when {
             uiState.isLoading -> "loading"
             uiState.errorMessage != null -> "error"
+            uiState.filteredItems.isEmpty() && uiState.isSearchingFolder -> "loading"
             uiState.filteredItems.isEmpty() -> "empty"
             uiState.appSettings.viewMode == FileViewMode.GRID -> "grid"
             else -> "list"
@@ -1687,6 +2096,25 @@ private fun MainStorageContent(
               ) {
                 items(uiState.filteredItems, key = { it.path }) { item ->
                   val isSelected = item.path in uiState.selectedItemPaths
+                  val currentBasePath = uiState.currentFolderNode?.path
+                  val isCurrentFolderSelf = currentBasePath != null && item.path == currentBasePath
+                  val currentFolderBadge = stringResource(R.string.search_current_folder_badge)
+                  val locationHint =
+                    if (uiState.searchQuery.isNotBlank()) {
+                      if (isCurrentFolderSelf) {
+                        currentFolderBadge
+                      } else {
+                        remember(item.parentPath, currentBasePath, uiState.storageRoots) {
+                          FileFormatUtils.formatLocationHint(
+                            parentPath = item.parentPath,
+                            basePath = currentBasePath,
+                            roots = uiState.storageRoots,
+                          )
+                        }
+                      }
+                    } else {
+                      null
+                    }
                   FileGridCard(
                     item = item,
                     showExtension = uiState.appSettings.showExtensions,
@@ -1718,6 +2146,21 @@ private fun MainStorageContent(
                     onActionShare = { onShareItem(item) },
                     onActionAddToCollection = { onAddToCollection(item) },
                     onActionEdit = { onEditItem(item) },
+                    onActionExtract =
+                      if (!item.isDirectory && FileFormatUtils.detectViewerType(item) == ViewerType.ZIP) {
+                        { onExtractItem(item) }
+                      } else {
+                        null
+                      },
+                    onActionConvert =
+                      if (!item.isDirectory && ConversionCapabilityAnalyzer.isConvertible(item)) {
+                        { onConvertItem(item) }
+                      } else {
+                        null
+                      },
+                    onActionOpenLocation =
+                      if (locationHint != null && !isCurrentFolderSelf) ({ onOpenItemLocation(item) }) else null,
+                    locationHint = locationHint,
                     modifier = Modifier.animateItem(),
                   )
                 }
@@ -1733,6 +2176,25 @@ private fun MainStorageContent(
                   key = { _, item -> item.path },
                 ) { index, item ->
                   val isSelected = item.path in uiState.selectedItemPaths
+                  val currentBasePath = uiState.currentFolderNode?.path
+                  val isCurrentFolderSelf = currentBasePath != null && item.path == currentBasePath
+                  val currentFolderBadge = stringResource(R.string.search_current_folder_badge)
+                  val locationHint =
+                    if (uiState.searchQuery.isNotBlank()) {
+                      if (isCurrentFolderSelf) {
+                        currentFolderBadge
+                      } else {
+                        remember(item.parentPath, currentBasePath, uiState.storageRoots) {
+                          FileFormatUtils.formatLocationHint(
+                            parentPath = item.parentPath,
+                            basePath = currentBasePath,
+                            roots = uiState.storageRoots,
+                          )
+                        }
+                      }
+                    } else {
+                      null
+                    }
                   FileListRow(
                     item = item,
                     showExtension = uiState.appSettings.showExtensions,
@@ -1764,6 +2226,21 @@ private fun MainStorageContent(
                     onActionShare = { onShareItem(item) },
                     onActionAddToCollection = { onAddToCollection(item) },
                     onActionEdit = { onEditItem(item) },
+                    onActionExtract =
+                      if (!item.isDirectory && FileFormatUtils.detectViewerType(item) == ViewerType.ZIP) {
+                        { onExtractItem(item) }
+                      } else {
+                        null
+                      },
+                    onActionConvert =
+                      if (!item.isDirectory && ConversionCapabilityAnalyzer.isConvertible(item)) {
+                        { onConvertItem(item) }
+                      } else {
+                        null
+                      },
+                    onActionOpenLocation =
+                      if (locationHint != null && !isCurrentFolderSelf) ({ onOpenItemLocation(item) }) else null,
+                    locationHint = locationHint,
                     showDivider = index < uiState.filteredItems.lastIndex,
                     modifier = Modifier.animateItem(),
                   )
