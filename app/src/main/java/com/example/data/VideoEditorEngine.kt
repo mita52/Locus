@@ -3,7 +3,10 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaExtractor
@@ -11,8 +14,11 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.os.Build
 import android.os.Looper
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import androidx.annotation.OptIn
 import androidx.core.graphics.ColorUtils
 import androidx.media3.common.C
@@ -69,12 +75,37 @@ data class VideoMediaMetadata(
   val hasAudio: Boolean = true,
 )
 
+data class VideoTransitionWindow(
+  val index: Int,
+  val boundaryMs: Long,
+  val durationMs: Long,
+  val type: VideoTransitionType,
+) {
+  val startMs: Long
+    get() =
+      when (type) {
+        VideoTransitionType.FADE_BLACK,
+        VideoTransitionType.FADE_WHITE -> (boundaryMs - durationMs / 2L).coerceAtLeast(0L)
+        else -> boundaryMs
+      }
+
+  val endMs: Long
+    get() =
+      when (type) {
+        VideoTransitionType.FADE_BLACK,
+        VideoTransitionType.FADE_WHITE -> boundaryMs + (durationMs - durationMs / 2L)
+        else -> boundaryMs + durationMs
+      }
+}
+
 @OptIn(UnstableApi::class)
 object VideoEditorEngine {
 
   private val thumbnailCacheLock = Any()
   private val thumbnailStripCache = LinkedHashMap<String, List<Bitmap>>(16, 0.75f, true)
+  private val transitionBitmapCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
   private const val MAX_CACHED_STRIPS = 12
+  private const val MAX_CACHED_TAIL_BITMAPS = 16
 
   suspend fun probeVideoMetadata(
     context: Context,
@@ -315,24 +346,257 @@ object VideoEditorEngine {
 
   fun requiresCompositionPlayer(doc: VideoEditorDocumentState): Boolean {
     if (doc.clips.size > 1) return true
+    if (doc.hasActiveTransitions) return true
     if (doc.audioClips.isNotEmpty()) return true
     if (doc.aspectRatio != VideoAspectRatio.ORIGINAL) return true
     if (doc.adjustments.hasChanges) return true
     return doc.clips.any { clip ->
       !clip.cropRect.isFull ||
         (clip.rotationQuarterTurns % 4) != 0 ||
-        clip.flipHorizontal
+        clip.flipHorizontal ||
+        clip.flipVertical
     }
   }
+
+  fun computeTransitionWindows(doc: VideoEditorDocumentState): List<VideoTransitionWindow> {
+    if (doc.clips.size <= 1) return emptyList()
+    val ranges = VideoTimelineUtils.clipTimeRanges(doc.clips)
+    val windows = mutableListOf<VideoTransitionWindow>()
+    for (i in 0 until ranges.lastIndex) {
+      val outRange = ranges[i]
+      val inRange = ranges[i + 1]
+      val effDur = VideoTimelineUtils.effectiveTransitionDurationMs(outRange.clip, inRange.clip)
+      if (effDur > 0L && outRange.clip.transitionAfter.type != VideoTransitionType.NONE) {
+        windows.add(
+          VideoTransitionWindow(
+            index = i,
+            boundaryMs = outRange.endMs,
+            durationMs = effDur,
+            type = outRange.clip.transitionAfter.type,
+          ),
+        )
+      }
+    }
+    return windows
+  }
+
+  private fun computeEffectiveClipAspectRatio(clip: VideoClipSegment): Float {
+    val rawW = clip.sourceWidthPx.coerceAtLeast(1).toFloat()
+    val rawH = clip.sourceHeightPx.coerceAtLeast(1).toFloat()
+    val swapped = ((clip.rotationQuarterTurns % 2) + 2) % 2 != 0
+    val rotatedRatio = if (swapped) rawH / rawW else rawW / rawH
+    return if (!clip.cropRect.isFull) {
+      val cropW = clip.cropRect.width.coerceAtLeast(0.04f)
+      val cropH = clip.cropRect.height.coerceAtLeast(0.04f)
+      (rotatedRatio * (cropW / cropH)).coerceIn(0.1f, 10f)
+    } else {
+      rotatedRatio.coerceIn(0.1f, 10f)
+    }
+  }
+
+  fun computeNormalizedCompositionSize(
+    doc: VideoEditorDocumentState,
+    forPreview: Boolean,
+  ): Pair<Int, Int> {
+    val first = doc.clips.firstOrNull()
+    val rawMax =
+      if (first != null) max(first.sourceWidthPx, first.sourceHeightPx).coerceIn(480, 1920)
+      else 1280
+    val targetRatio =
+      (doc.aspectRatio.ratio ?: first?.let { computeEffectiveClipAspectRatio(it) } ?: (16f / 9f))
+        .coerceIn(0.25f, 4f)
+    val maxEdge = if (forPreview) min(rawMax, 720) else rawMax.coerceAtLeast(720)
+    val rawW: Int
+    val rawH: Int
+    if (targetRatio >= 1f) {
+      rawW = maxEdge
+      rawH = (maxEdge / targetRatio).roundToInt().coerceAtLeast(64)
+    } else {
+      rawH = maxEdge
+      rawW = (maxEdge * targetRatio).roundToInt().coerceAtLeast(64)
+    }
+    val evenW = (rawW / 2) * 2
+    val evenH = (rawH / 2) * 2
+    return evenW.coerceAtLeast(64) to evenH.coerceAtLeast(64)
+  }
+
+  private fun extractTransformedFrameBitmap(
+    context: Context,
+    clip: VideoClipSegment,
+    sourceTimeMs: Long,
+    targetWidth: Int,
+    targetHeight: Int,
+    flipForGl: Boolean,
+  ): Bitmap? {
+    if (isRobolectricEnvironment()) return null
+    val crop = clip.cropRect
+    val cacheKey =
+      "${clip.uriString}|$sourceTimeMs|${clip.rotationQuarterTurns % 4}|${clip.flipHorizontal}|${clip.flipVertical}|" +
+        "${crop.left},${crop.top},${crop.right},${crop.bottom}|${targetWidth}x$targetHeight|gl=$flipForGl"
+    synchronized(thumbnailCacheLock) {
+      transitionBitmapCache[cacheKey]?.takeIf { !it.isRecycled }?.let { return it }
+    }
+
+    val retriever = MediaMetadataRetriever()
+    var rawFrame: Bitmap? = null
+    try {
+      setRetrieverDataSource(context, retriever, clip.uriString)
+      val timeUs = sourceTimeMs.coerceAtLeast(0L) * 1000L
+      val scaleTarget = max(targetWidth, targetHeight).coerceIn(256, 1280)
+      rawFrame =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+          runCatching {
+            retriever.getScaledFrameAtTime(
+              timeUs,
+              MediaMetadataRetriever.OPTION_CLOSEST,
+              scaleTarget,
+              scaleTarget,
+            )
+          }.getOrNull() ?: runCatching {
+            retriever.getScaledFrameAtTime(
+              timeUs,
+              MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+              scaleTarget,
+              scaleTarget,
+            )
+          }.getOrNull()
+        } else {
+          null
+        } ?: runCatching {
+          retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+        }.getOrNull() ?: runCatching {
+          retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }.getOrNull()
+    } catch (_: Throwable) {
+      rawFrame = null
+    } finally {
+      runCatching { retriever.release() }
+    }
+
+    val src = rawFrame ?: return null
+    val outBmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(outBmp)
+    canvas.drawColor(Color.BLACK)
+
+    val srcW = src.width.coerceAtLeast(1)
+    val srcH = src.height.coerceAtLeast(1)
+    val cL = (crop.left * srcW).roundToInt().coerceIn(0, srcW - 1)
+    val cT = (crop.top * srcH).roundToInt().coerceIn(0, srcH - 1)
+    val cR = (crop.right * srcW).roundToInt().coerceIn(cL + 1, srcW)
+    val cB = (crop.bottom * srcH).roundToInt().coerceIn(cT + 1, srcH)
+
+    val croppedW = (cR - cL).toFloat()
+    val croppedH = (cB - cT).toFloat()
+    val rotDeg = ((clip.rotationQuarterTurns % 4) + 4) % 4 * 90f
+    val swapped = ((clip.rotationQuarterTurns % 2) + 2) % 2 != 0
+    val orientedW = if (swapped) croppedH else croppedW
+    val orientedH = if (swapped) croppedW else croppedH
+    val fitScale = min(targetWidth / orientedW, targetHeight / orientedH)
+
+    val drawMatrix = Matrix()
+    drawMatrix.postTranslate(-(cL + croppedW / 2f), -(cT + croppedH / 2f))
+    drawMatrix.postScale(
+      if (clip.flipHorizontal) -1f else 1f,
+      if (clip.flipVertical) -1f else 1f,
+    )
+    if (rotDeg != 0f) {
+      drawMatrix.postRotate(rotDeg)
+    }
+    drawMatrix.postScale(fitScale, fitScale)
+    drawMatrix.postTranslate(targetWidth / 2f, targetHeight / 2f)
+    if (flipForGl) {
+      drawMatrix.postScale(1f, -1f, targetWidth / 2f, targetHeight / 2f)
+    }
+
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    canvas.save()
+    canvas.concat(drawMatrix)
+    val fullSrcRect = Rect(cL, cT, cR, cB)
+    val dstRect = RectF(cL.toFloat(), cT.toFloat(), cR.toFloat(), cB.toFloat())
+    canvas.drawBitmap(src, fullSrcRect, dstRect, paint)
+    canvas.restore()
+    if (src !== outBmp) {
+      src.recycle()
+    }
+
+    synchronized(thumbnailCacheLock) {
+      transitionBitmapCache[cacheKey] = outBmp
+      if (transitionBitmapCache.size > MAX_CACHED_TAIL_BITMAPS) {
+        val oldestKey = transitionBitmapCache.keys.firstOrNull()
+        if (oldestKey != null && oldestKey != cacheKey) {
+          transitionBitmapCache.remove(oldestKey)
+        }
+      }
+    }
+    return outBmp
+  }
+
+  suspend fun prepareTransitionBitmaps(
+    context: Context,
+    doc: VideoEditorDocumentState,
+    forPreview: Boolean,
+  ): Map<Int, Bitmap> =
+    withContext(Dispatchers.IO) {
+      val windows = computeTransitionWindows(doc)
+      if (windows.isEmpty() || isRobolectricEnvironment()) return@withContext emptyMap()
+      val (normW, normH) = computeNormalizedCompositionSize(doc, forPreview)
+      val map = LinkedHashMap<Int, Bitmap>(windows.size)
+      for (win in windows) {
+        if (win.type == VideoTransitionType.FADE_BLACK || win.type == VideoTransitionType.FADE_WHITE) {
+          continue
+        }
+        val outClip = doc.clips.getOrNull(win.index) ?: continue
+        val sampleSourceMs =
+          (outClip.trimEndMs - 40L).coerceIn(outClip.trimStartMs, outClip.sourceDurationMs)
+        extractTransformedFrameBitmap(
+          context = context,
+          clip = outClip,
+          sourceTimeMs = sampleSourceMs,
+          targetWidth = normW,
+          targetHeight = normH,
+          flipForGl = true,
+        )?.let { bmp ->
+          map[win.index] = bmp
+        }
+      }
+      map
+    }
+
+  suspend fun extractClipFrameForPreview(
+    context: Context,
+    doc: VideoEditorDocumentState,
+    playheadMs: Long,
+  ): Bitmap? =
+    withContext(Dispatchers.IO) {
+      if (isRobolectricEnvironment() || doc.clips.isEmpty()) return@withContext null
+      val range = VideoTimelineUtils.findRangeAtTime(doc.clips, playheadMs) ?: return@withContext null
+      val clip = range.clip
+      val localTimelineMs = (playheadMs - range.startMs).coerceAtLeast(0L)
+      val sourceMs =
+        (clip.trimStartMs + (localTimelineMs * clip.speed).toLong())
+          .coerceIn(clip.trimStartMs, clip.trimEndMs)
+      val (normW, normH) = computeNormalizedCompositionSize(doc, forPreview = true)
+      extractTransformedFrameBitmap(
+        context = context,
+        clip = clip,
+        sourceTimeMs = sourceMs,
+        targetWidth = normW,
+        targetHeight = normH,
+        flipForGl = false,
+      )
+    }
 
   fun buildComposition(
     doc: VideoEditorDocumentState,
     includeOverlays: Boolean = true,
     forPreview: Boolean = false,
     context: Context? = null,
+    transitionBitmaps: Map<Int, Bitmap> = emptyMap(),
+    previewTimelineClockMs: AtomicLong? = null,
   ): Composition {
+    val transitionWindows = computeTransitionWindows(doc)
     val videoItems =
-      doc.clips.map { clip ->
+      doc.clips.mapIndexed { index, clip ->
         val safeSourceDuration = clip.sourceDurationMs.coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
         val clampedStart =
           clip.trimStartMs.coerceIn(0L, (safeSourceDuration - 50L).coerceAtLeast(0L))
@@ -355,10 +619,13 @@ object VideoEditorEngine {
         val videoEffects = mutableListOf<Effect>()
         val audioProcessors = mutableListOf<AudioProcessor>()
 
-        if (clip.flipHorizontal) {
+        if (clip.flipHorizontal || clip.flipVertical) {
           videoEffects.add(
             ScaleAndRotateTransformation.Builder()
-              .setScale(-1f, 1f)
+              .setScale(
+                if (clip.flipHorizontal) -1f else 1f,
+                if (clip.flipVertical) -1f else 1f,
+              )
               .build(),
           )
         }
@@ -383,7 +650,44 @@ object VideoEditorEngine {
         }
 
         val effectiveVolume = if (doc.isMasterMuted || clip.isMuted) 0f else clip.volume
-        if (abs(effectiveVolume - 1.0f) >= 0.005f) {
+        val prevTransition =
+          if (index > 0) {
+            val prevClip = doc.clips[index - 1]
+            VideoTimelineUtils.effectiveTransitionDurationMs(prevClip, clip)
+          } else {
+            0L
+          }
+        val nextTransition =
+          if (index < doc.clips.lastIndex) {
+            VideoTimelineUtils.effectiveTransitionDurationMs(clip, doc.clips[index + 1])
+          } else {
+            0L
+          }
+        val fadeInMs =
+          if (prevTransition > 0L) {
+            min(300L, prevTransition / 2L)
+              .let { (it * clip.speed).toLong().coerceIn(0L, clip.trimmedSourceDurationMs / 2L) }
+          } else {
+            0L
+          }
+        val fadeOutMs =
+          if (nextTransition > 0L) {
+            min(300L, nextTransition / 2L)
+              .let { (it * clip.speed).toLong().coerceIn(0L, clip.trimmedSourceDurationMs / 2L) }
+          } else {
+            0L
+          }
+
+        if (fadeInMs > 0L || fadeOutMs > 0L) {
+          audioProcessors.add(
+            GainEnvelopeAudioProcessor(
+              baseGain = effectiveVolume,
+              durationMs = clip.trimmedSourceDurationMs,
+              fadeInMs = fadeInMs,
+              fadeOutMs = fadeOutMs,
+            ),
+          )
+        } else if (abs(effectiveVolume - 1.0f) >= 0.005f) {
           audioProcessors.add(GainAudioProcessor(effectiveVolume))
         }
 
@@ -415,9 +719,19 @@ object VideoEditorEngine {
     }
 
     val compositionVideoEffects = mutableListOf<Effect>()
-    doc.aspectRatio.ratio?.let { targetRatio ->
+    val shouldNormalizePresentation =
+      doc.aspectRatio != VideoAspectRatio.ORIGINAL ||
+        doc.clips.size > 1 ||
+        transitionWindows.isNotEmpty()
+    if (shouldNormalizePresentation && doc.clips.isNotEmpty()) {
+      val (normW, normH) = computeNormalizedCompositionSize(doc, forPreview = forPreview)
       compositionVideoEffects.add(
-        Presentation.createForAspectRatio(targetRatio, Presentation.LAYOUT_SCALE_TO_FIT),
+        Presentation.createForWidthAndHeight(normW, normH, Presentation.LAYOUT_SCALE_TO_FIT),
+      )
+    }
+    if (transitionWindows.isNotEmpty()) {
+      compositionVideoEffects.add(
+        VideoTransitionGlEffect(transitionWindows, transitionBitmaps, previewTimelineClockMs),
       )
     }
     if (includeOverlays && doc.captions.isNotEmpty()) {
@@ -429,7 +743,7 @@ object VideoEditorEngine {
     val builder =
       Composition.Builder(sequences)
         .setEffects(Effects(emptyList(), compositionVideoEffects))
-    if (doc.audioClips.isNotEmpty()) {
+    if (doc.audioClips.isNotEmpty() || doc.clips.size > 1) {
       builder.experimentalSetForceAudioTrack(true)
     }
     return builder.build()
@@ -514,8 +828,22 @@ object VideoEditorEngine {
             .build()
 
         val gain = if (doc.isMasterMuted || audio.isMuted) 0f else audio.volume
+        val segDurMs = (seg.trimEndMs - seg.trimStartMs).coerceAtLeast(100L)
+        val fadeInMs =
+          if (audio.fadeInEnabled) min(1_000L, (segDurMs * 0.4f).toLong().coerceAtLeast(100L)) else 0L
+        val fadeOutMs =
+          if (audio.fadeOutEnabled) min(1_000L, (segDurMs * 0.4f).toLong().coerceAtLeast(100L)) else 0L
         val processors =
-          if (abs(gain - 1.0f) >= 0.005f) {
+          if (fadeInMs > 0L || fadeOutMs > 0L) {
+            listOf<AudioProcessor>(
+              GainEnvelopeAudioProcessor(
+                baseGain = gain,
+                durationMs = segDurMs,
+                fadeInMs = fadeInMs,
+                fadeOutMs = fadeOutMs,
+              ),
+            )
+          } else if (abs(gain - 1.0f) >= 0.005f) {
             listOf<AudioProcessor>(GainAudioProcessor(gain))
           } else {
             emptyList()
@@ -631,7 +959,15 @@ object VideoEditorEngine {
         }
         outputFile.parentFile?.mkdirs()
 
-        val composition = buildComposition(doc, includeOverlays = true, forPreview = false, context = context)
+        val tailBitmaps = prepareTransitionBitmaps(context, doc, forPreview = false)
+        val composition =
+          buildComposition(
+            doc = doc,
+            includeOverlays = true,
+            forPreview = false,
+            context = context,
+            transitionBitmaps = tailBitmaps,
+          )
         suspendCancellableCoroutine { continuation ->
           var progressJob: Job? = null
           val progressHolder = ProgressHolder()
@@ -744,6 +1080,92 @@ private class GainAudioProcessor(private val gain: Float) : BaseAudioProcessor()
 }
 
 @OptIn(UnstableApi::class)
+private class GainEnvelopeAudioProcessor(
+  private val baseGain: Float,
+  private val durationMs: Long,
+  private val fadeInMs: Long,
+  private val fadeOutMs: Long,
+) : BaseAudioProcessor() {
+
+  private var sampleRateHz = 44_100
+  private var channelCount = 2
+  private var totalFrames = 1L
+  private var fadeInFrames = 0L
+  private var fadeOutFrames = 0L
+  private var processedFrames = 0L
+
+  override fun onConfigure(
+    inputAudioFormat: AudioProcessor.AudioFormat,
+  ): AudioProcessor.AudioFormat {
+    if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+      throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+    }
+    sampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(1)
+    channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+    totalFrames = ((durationMs.coerceAtLeast(1L) * sampleRateHz) / 1000L).coerceAtLeast(1L)
+    fadeInFrames = ((fadeInMs.coerceAtLeast(0L) * sampleRateHz) / 1000L)
+    fadeOutFrames = ((fadeOutMs.coerceAtLeast(0L) * sampleRateHz) / 1000L)
+    return inputAudioFormat
+  }
+
+  override fun isActive(): Boolean {
+    return super.isActive() && (fadeInMs > 0L || fadeOutMs > 0L || abs(baseGain - 1.0f) >= 0.005f)
+  }
+
+  override fun onFlush() {
+    processedFrames = 0L
+  }
+
+  override fun onReset() {
+    processedFrames = 0L
+  }
+
+  override fun queueInput(inputBuffer: ByteBuffer) {
+    val remaining = inputBuffer.remaining()
+    if (remaining <= 0) return
+
+    val outBuffer = replaceOutputBuffer(remaining)
+    if (baseGain <= 0.0005f) {
+      inputBuffer.position(inputBuffer.limit())
+      while (outBuffer.hasRemaining()) {
+        outBuffer.put(0)
+      }
+      outBuffer.flip()
+      return
+    }
+
+    val bytesPerFrame = channelCount * 2
+    while (inputBuffer.remaining() >= bytesPerFrame) {
+      val frameIdx = processedFrames
+      val inMult =
+        if (fadeInFrames > 0L && frameIdx < fadeInFrames) {
+          (frameIdx.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+        } else {
+          1f
+        }
+      val framesLeft = (totalFrames - frameIdx).coerceAtLeast(0L)
+      val outMult =
+        if (fadeOutFrames > 0L && framesLeft < fadeOutFrames) {
+          (framesLeft.toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+        } else {
+          1f
+        }
+      val effGain = baseGain * inMult * outMult
+      for (ch in 0 until channelCount) {
+        val sample = inputBuffer.short.toFloat() * effGain
+        val clamped = sample.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        outBuffer.putShort(clamped.toShort())
+      }
+      processedFrames += 1L
+    }
+    while (inputBuffer.hasRemaining()) {
+      outBuffer.put(inputBuffer.get())
+    }
+    outBuffer.flip()
+  }
+}
+
+@OptIn(UnstableApi::class)
 private class TimedCaptionsBitmapOverlay(
   private val captions: List<VideoCaptionOverlay>,
 ) : BitmapOverlay() {
@@ -753,7 +1175,7 @@ private class TimedCaptionsBitmapOverlay(
   private val emptyBitmap: Bitmap by lazy {
     Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
   }
-  private var cachedIds: List<Long> = emptyList()
+  private var cachedCaptions: List<VideoCaptionOverlay> = emptyList()
   private var cachedBitmap: Bitmap? = null
 
   override fun configure(videoSize: Size) {
@@ -767,7 +1189,7 @@ private class TimedCaptionsBitmapOverlay(
     if (nextW != videoWidth || nextH != videoHeight) {
       videoWidth = nextW
       videoHeight = nextH
-      cachedIds = emptyList()
+      cachedCaptions = emptyList()
       cachedBitmap = null
     }
   }
@@ -778,9 +1200,8 @@ private class TimedCaptionsBitmapOverlay(
     if (active.isEmpty()) {
       return emptyBitmap
     }
-    val activeIds = active.map { it.id }
     val existing = cachedBitmap
-    if (existing != null && activeIds == cachedIds && !existing.isRecycled) {
+    if (existing != null && active == cachedCaptions && !existing.isRecycled) {
       return existing
     }
 
@@ -789,7 +1210,6 @@ private class TimedCaptionsBitmapOverlay(
     val textPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textAlign = Paint.Align.CENTER
       }
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
@@ -831,8 +1251,27 @@ private class TimedCaptionsBitmapOverlay(
           totalHeight / 2f + padY,
         )
 
+      val textDrawX: Float
+      when (caption.alignment) {
+        VideoCaptionAlignment.START -> {
+          textPaint.textAlign = Paint.Align.LEFT
+          textDrawX = -maxLineWidth / 2f
+        }
+        VideoCaptionAlignment.CENTER -> {
+          textPaint.textAlign = Paint.Align.CENTER
+          textDrawX = 0f
+        }
+        VideoCaptionAlignment.END -> {
+          textPaint.textAlign = Paint.Align.RIGHT
+          textDrawX = maxLineWidth / 2f
+        }
+      }
+
       canvas.save()
       canvas.translate(cx, cy)
+      if (abs(caption.rotationDegrees) > 0.01f) {
+        canvas.rotate(caption.rotationDegrees)
+      }
 
       if (caption.hasBackground) {
         val isDark = ColorUtils.calculateLuminance(caption.colorArgb) < 0.45
@@ -856,12 +1295,12 @@ private class TimedCaptionsBitmapOverlay(
         } else {
           textPaint.clearShadowLayer()
         }
-        canvas.drawText(line, 0f, baseline, textPaint)
+        canvas.drawText(line, textDrawX, baseline, textPaint)
       }
       canvas.restore()
     }
 
-    cachedIds = activeIds
+    cachedCaptions = active
     cachedBitmap = bmp
     return bmp
   }
@@ -1057,6 +1496,344 @@ private class AdjustmentsShaderProgram(
         }
 
         gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), centerSample.a);
+      }
+      """
+  }
+}
+
+@OptIn(UnstableApi::class)
+private class VideoTransitionGlEffect(
+  private val windows: List<VideoTransitionWindow>,
+  initialTailBitmaps: Map<Int, Bitmap> = emptyMap(),
+  private val previewTimelineClockMs: AtomicLong? = null,
+) : GlEffect {
+
+  private val sharedTailBitmaps = ConcurrentHashMap<Int, Bitmap>().apply {
+    putAll(initialTailBitmaps)
+  }
+
+  override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
+    return windows.isEmpty()
+  }
+
+  override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
+    return try {
+      VideoTransitionShaderProgram(windows, sharedTailBitmaps, previewTimelineClockMs, useHdr)
+    } catch (e: GlUtil.GlException) {
+      throw VideoFrameProcessingException(e)
+    }
+  }
+}
+
+@OptIn(UnstableApi::class)
+private class VideoTransitionShaderProgram(
+  private val windows: List<VideoTransitionWindow>,
+  private val sharedTailBitmaps: ConcurrentHashMap<Int, Bitmap>,
+  private val previewTimelineClockMs: AtomicLong?,
+  private val useHdr: Boolean,
+) : BaseGlShaderProgram(useHdr, 1) {
+
+  private val glProgram: GlProgram =
+    GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
+      setBufferAttribute(
+        "aFramePosition",
+        GlUtil.getNormalizedCoordinateBounds(),
+        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+      )
+    }
+
+  private var curWidth = 1280
+  private var curHeight = 720
+  private var tailTexId = 0
+  private var tailFboId = 0
+  private var tailTexWidth = 0
+  private var tailTexHeight = 0
+  private var capturedWindowIndex = -1
+
+  override fun configure(inputWidth: Int, inputHeight: Int): Size {
+    curWidth = inputWidth.coerceAtLeast(1)
+    curHeight = inputHeight.coerceAtLeast(1)
+    return Size(curWidth, curHeight)
+  }
+
+  private fun ensureTailFramebuffer() {
+    if (tailTexId != 0 && tailFboId != 0 && tailTexWidth == curWidth && tailTexHeight == curHeight) {
+      return
+    }
+    releaseTailFramebuffer()
+    tailTexId = GlUtil.createTexture(curWidth, curHeight, useHdr)
+    tailFboId = GlUtil.createFboForTexture(tailTexId)
+    tailTexWidth = curWidth
+    tailTexHeight = curHeight
+    capturedWindowIndex = -1
+  }
+
+  private fun uploadTailBitmap(bmp: Bitmap) {
+    releaseTailFramebuffer()
+    val texIds = IntArray(1)
+    GLES20.glGenTextures(1, texIds, 0)
+    tailTexId = texIds[0]
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tailTexId)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+    tailTexWidth = bmp.width
+    tailTexHeight = bmp.height
+    GlUtil.checkGlError()
+  }
+
+  private fun releaseTailFramebuffer() {
+    if (tailFboId != 0) {
+      runCatching { GlUtil.deleteFbo(tailFboId) }
+      tailFboId = 0
+    }
+    if (tailTexId != 0) {
+      runCatching { GlUtil.deleteTexture(tailTexId) }
+      tailTexId = 0
+    }
+    tailTexWidth = 0
+    tailTexHeight = 0
+  }
+
+  override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+    val clockMs = previewTimelineClockMs?.get()
+    val timeMs =
+      if (clockMs != null && clockMs >= 0L) {
+        clockMs
+      } else {
+        presentationTimeUs / 1000L
+      }
+
+    try {
+      // Capture outgoing frame into offscreen FBO when playing continuously right before a seam
+      val captureWin =
+        windows.firstOrNull { win ->
+          win.type != VideoTransitionType.FADE_BLACK &&
+            win.type != VideoTransitionType.FADE_WHITE &&
+            timeMs >= (win.boundaryMs - 450L).coerceAtLeast(0L) &&
+            timeMs < win.boundaryMs
+        }
+
+      if (captureWin != null) {
+        val prevFbo = IntArray(1)
+        val prevVp = IntArray(4)
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevVp, 0)
+        ensureTailFramebuffer()
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, tailFboId)
+        GLES20.glViewport(0, 0, curWidth, curHeight)
+        glProgram.use()
+        glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+        glProgram.setSamplerTexIdUniform("uTailSampler", inputTexId, 1)
+        glProgram.setFloatUniform("uMode", 0f)
+        glProgram.setFloatUniform("uProgress", 0f)
+        glProgram.setFloatUniform("uHasTail", 0f)
+        glProgram.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+        GLES20.glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3])
+        capturedWindowIndex = captureWin.index
+      }
+
+      val activeWin = windows.firstOrNull { win -> timeMs in win.startMs..win.endMs }
+      if (capturedWindowIndex >= 0 && activeWin == null && captureWin == null) {
+        val capWinObj = windows.getOrNull(capturedWindowIndex)
+        if (capWinObj == null || timeMs < capWinObj.boundaryMs - 500L || timeMs > capWinObj.endMs) {
+          capturedWindowIndex = -1
+        }
+      }
+
+      // If shader program was recreated at clip boundary or playback started inside transition,
+      // upload pre-extracted outgoing frame bitmap into tailTexId so we never flash black.
+      if (activeWin != null &&
+        activeWin.type != VideoTransitionType.FADE_BLACK &&
+        activeWin.type != VideoTransitionType.FADE_WHITE &&
+        (capturedWindowIndex != activeWin.index || tailTexId == 0)
+      ) {
+        val fallbackBmp = sharedTailBitmaps[activeWin.index]
+        if (fallbackBmp != null && !fallbackBmp.isRecycled) {
+          uploadTailBitmap(fallbackBmp)
+          capturedWindowIndex = activeWin.index
+        }
+      }
+
+      val modeFloat: Float
+      val rawProgress: Float
+      if (activeWin != null) {
+        val dur = activeWin.durationMs.coerceAtLeast(1L).toFloat()
+        when (activeWin.type) {
+          VideoTransitionType.NONE -> {
+            modeFloat = 0f
+            rawProgress = 0f
+          }
+          VideoTransitionType.CROSSFADE -> {
+            modeFloat = 1f
+            rawProgress = ((timeMs - activeWin.boundaryMs).toFloat() / dur).coerceIn(0f, 1f)
+          }
+          VideoTransitionType.SLIDE_LEFT -> {
+            modeFloat = 2f
+            rawProgress = ((timeMs - activeWin.boundaryMs).toFloat() / dur).coerceIn(0f, 1f)
+          }
+          VideoTransitionType.SLIDE_RIGHT -> {
+            modeFloat = 3f
+            rawProgress = ((timeMs - activeWin.boundaryMs).toFloat() / dur).coerceIn(0f, 1f)
+          }
+          VideoTransitionType.WIPE_LEFT -> {
+            modeFloat = 4f
+            rawProgress = ((timeMs - activeWin.boundaryMs).toFloat() / dur).coerceIn(0f, 1f)
+          }
+          VideoTransitionType.ZOOM_IN -> {
+            modeFloat = 5f
+            rawProgress = ((timeMs - activeWin.boundaryMs).toFloat() / dur).coerceIn(0f, 1f)
+          }
+          VideoTransitionType.FADE_BLACK -> {
+            modeFloat = 6f
+            val half = (dur * 0.5f).coerceAtLeast(1f)
+            rawProgress =
+              if (timeMs < activeWin.boundaryMs) {
+                ((timeMs - activeWin.startMs).toFloat() / half).coerceIn(0f, 1f)
+              } else {
+                (1f - (timeMs - activeWin.boundaryMs).toFloat() / half).coerceIn(0f, 1f)
+              }
+          }
+          VideoTransitionType.FADE_WHITE -> {
+            modeFloat = 7f
+            val half = (dur * 0.5f).coerceAtLeast(1f)
+            rawProgress =
+              if (timeMs < activeWin.boundaryMs) {
+                ((timeMs - activeWin.startMs).toFloat() / half).coerceIn(0f, 1f)
+              } else {
+                (1f - (timeMs - activeWin.boundaryMs).toFloat() / half).coerceIn(0f, 1f)
+              }
+          }
+        }
+      } else {
+        modeFloat = 0f
+        rawProgress = 0f
+      }
+
+      val hasTail =
+        if (activeWin != null && capturedWindowIndex == activeWin.index && tailTexId != 0) {
+          1f
+        } else {
+          0f
+        }
+      val tailBindTex = if (hasTail > 0.5f) tailTexId else inputTexId
+
+      glProgram.use()
+      glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+      glProgram.setSamplerTexIdUniform("uTailSampler", tailBindTex, 1)
+      glProgram.setFloatUniform("uMode", modeFloat)
+      glProgram.setFloatUniform("uProgress", rawProgress)
+      glProgram.setFloatUniform("uHasTail", hasTail)
+      glProgram.bindAttributesAndUniforms()
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+      GlUtil.checkGlError()
+    } catch (e: GlUtil.GlException) {
+      throw VideoFrameProcessingException(e)
+    }
+  }
+
+  override fun release() {
+    super.release()
+    releaseTailFramebuffer()
+    try {
+      glProgram.delete()
+    } catch (e: GlUtil.GlException) {
+      throw VideoFrameProcessingException(e)
+    }
+  }
+
+  companion object {
+    private const val VERTEX_SHADER =
+      """
+      attribute vec4 aFramePosition;
+      varying vec2 vTexSamplingCoord;
+      void main() {
+        gl_Position = aFramePosition;
+        vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5);
+      }
+      """
+
+    private const val FRAGMENT_SHADER =
+      """
+      precision mediump float;
+      uniform sampler2D uTexSampler;
+      uniform sampler2D uTailSampler;
+      uniform float uMode;
+      uniform float uProgress;
+      uniform float uHasTail;
+      varying vec2 vTexSamplingCoord;
+
+      float easeInOut(float t) {
+        return t * t * (3.0 - 2.0 * t);
+      }
+
+      vec4 sampleTailOrDark(vec2 uv) {
+        if (uHasTail > 0.5) {
+          return texture2D(uTailSampler, clamp(uv, 0.0, 1.0));
+        }
+        return vec4(0.04, 0.05, 0.07, 1.0);
+      }
+
+      void main() {
+        vec2 uv = vTexSamplingCoord;
+        vec4 cur = texture2D(uTexSampler, uv);
+        float e = easeInOut(clamp(uProgress, 0.0, 1.0));
+
+        if (uMode < 0.5) {
+          gl_FragColor = cur;
+          return;
+        }
+        if (uMode < 1.5) {
+          vec4 tail = sampleTailOrDark(uv);
+          gl_FragColor = mix(tail, cur, e);
+          return;
+        }
+        if (uMode < 2.5) {
+          if (uv.x < 1.0 - e) {
+            gl_FragColor = sampleTailOrDark(vec2(uv.x + e, uv.y));
+          } else {
+            gl_FragColor = texture2D(uTexSampler, clamp(vec2(uv.x - (1.0 - e), uv.y), 0.0, 1.0));
+          }
+          return;
+        }
+        if (uMode < 3.5) {
+          if (uv.x > e) {
+            gl_FragColor = sampleTailOrDark(vec2(uv.x - e, uv.y));
+          } else {
+            gl_FragColor = texture2D(uTexSampler, clamp(vec2(uv.x + (1.0 - e), uv.y), 0.0, 1.0));
+          }
+          return;
+        }
+        if (uMode < 4.5) {
+          vec4 tail = sampleTailOrDark(uv);
+          float mask = smoothstep(e - 0.04, e + 0.04, uv.x);
+          gl_FragColor = mix(cur, tail, mask);
+          return;
+        }
+        if (uMode < 5.5) {
+          vec2 tailUv = (uv - 0.5) / (1.0 + 0.22 * e) + 0.5;
+          vec2 curUv = (uv - 0.5) / (0.90 + 0.10 * e) + 0.5;
+          vec4 tail = sampleTailOrDark(tailUv);
+          vec4 zCur = texture2D(uTexSampler, clamp(curUv, 0.0, 1.0));
+          gl_FragColor = mix(tail, zCur, e);
+          return;
+        }
+        if (uMode < 6.5) {
+          gl_FragColor = vec4(mix(cur.rgb, vec3(0.0), e), cur.a);
+          return;
+        }
+        if (uMode < 7.5) {
+          gl_FragColor = vec4(mix(cur.rgb, vec3(1.0), e), cur.a);
+          return;
+        }
+        gl_FragColor = cur;
       }
       """
   }

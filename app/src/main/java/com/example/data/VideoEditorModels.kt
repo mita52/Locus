@@ -10,6 +10,7 @@ import kotlin.math.roundToLong
 sealed interface VideoEditorSelection {
   data object None : VideoEditorSelection
   data class Clip(val clipId: Long) : VideoEditorSelection
+  data class Transition(val clipId: Long) : VideoEditorSelection
   data class Audio(val audioId: Long) : VideoEditorSelection
   data class Caption(val captionId: Long) : VideoEditorSelection
 }
@@ -25,6 +26,7 @@ enum class VideoClipContextTool(@StringRes val labelRes: Int) {
   REPLACE(R.string.video_editor_tool_replace),
   DELETE(R.string.video_editor_tool_delete),
   SPLIT(R.string.video_editor_tool_split),
+  TRANSITION(R.string.video_editor_tool_transition),
   SPEED(R.string.video_editor_tool_speed),
   VOLUME(R.string.video_editor_tool_volume),
   CROP(R.string.video_editor_tool_crop),
@@ -57,6 +59,32 @@ enum class VideoAspectRatio(
   RATIO_16_9(16f / 9f, R.string.editor_aspect_16_9),
 }
 
+enum class VideoTransitionType(@StringRes val labelRes: Int) {
+  NONE(R.string.video_transition_none),
+  CROSSFADE(R.string.video_transition_crossfade),
+  FADE_BLACK(R.string.video_transition_fade_black),
+  FADE_WHITE(R.string.video_transition_fade_white),
+  SLIDE_LEFT(R.string.video_transition_slide_left),
+  SLIDE_RIGHT(R.string.video_transition_slide_right),
+  WIPE_LEFT(R.string.video_transition_wipe),
+  ZOOM_IN(R.string.video_transition_zoom),
+}
+
+data class VideoClipTransition(
+  val type: VideoTransitionType = VideoTransitionType.NONE,
+  val durationMs: Long = DEFAULT_DURATION_MS,
+) {
+  val isActive: Boolean
+    get() = type != VideoTransitionType.NONE && durationMs >= MIN_DURATION_MS
+
+  companion object {
+    const val MIN_DURATION_MS = 300L
+    const val MAX_DURATION_MS = 2_000L
+    const val DEFAULT_DURATION_MS = 700L
+    val NONE = VideoClipTransition(VideoTransitionType.NONE, DEFAULT_DURATION_MS)
+  }
+}
+
 data class VideoClipSegment(
   val id: Long,
   val uriString: String,
@@ -72,6 +100,8 @@ data class VideoClipSegment(
   val cropRect: NormalizedRect = NormalizedRect.FULL,
   val rotationQuarterTurns: Int = 0,
   val flipHorizontal: Boolean = false,
+  val flipVertical: Boolean = false,
+  val transitionAfter: VideoClipTransition = VideoClipTransition.NONE,
 ) {
   val trimmedSourceDurationMs: Long
     get() = (trimEndMs - trimStartMs).coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
@@ -91,7 +121,8 @@ data class VideoClipSegment(
         isMuted ||
         !cropRect.isFull ||
         (rotationQuarterTurns % 4) != 0 ||
-        flipHorizontal
+        flipHorizontal ||
+        flipVertical
 }
 
 data class AudioTrackClip(
@@ -104,12 +135,20 @@ data class AudioTrackClip(
   val trimEndMs: Long = sourceDurationMs,
   val volume: Float = 1.0f,
   val isMuted: Boolean = false,
+  val fadeInEnabled: Boolean = false,
+  val fadeOutEnabled: Boolean = false,
 ) {
   val effectiveDurationMs: Long
     get() = (trimEndMs - trimStartMs).coerceAtLeast(VideoTimelineUtils.MIN_CLIP_DURATION_MS)
 
   val timelineEndMs: Long
     get() = timelineStartMs + effectiveDurationMs
+}
+
+enum class VideoCaptionAlignment {
+  START,
+  CENTER,
+  END,
 }
 
 data class VideoCaptionOverlay(
@@ -121,6 +160,8 @@ data class VideoCaptionOverlay(
   val colorArgb: Int = 0xFFFFFFFF.toInt(),
   val hasBackground: Boolean = true,
   val fontScale: Float = 1.0f,
+  val rotationDegrees: Float = 0f,
+  val alignment: VideoCaptionAlignment = VideoCaptionAlignment.CENTER,
 ) {
   val durationMs: Long
     get() = (endTimeMs - startTimeMs).coerceAtLeast(VideoTimelineUtils.MIN_CAPTION_DURATION_MS)
@@ -151,9 +192,13 @@ data class VideoEditorDocumentState(
   val totalDurationMs: Long
     get() = clips.sumOf { it.effectiveDurationMs }
 
+  val hasActiveTransitions: Boolean
+    get() = clips.size > 1 && clips.dropLast(1).any { it.transitionAfter.isActive }
+
   fun hasChangesAgainst(baseline: VideoEditorDocumentState?): Boolean {
     if (baseline == null) {
       return clips.size > 1 ||
+        hasActiveTransitions ||
         clips.any { it.hasTrimOrTransformEdits } ||
         audioClips.isNotEmpty() ||
         captions.isNotEmpty() ||
@@ -287,14 +332,83 @@ object VideoTimelineUtils {
     val rightLen = clip.trimEndMs - splitSourceMs
     if (leftLen < MIN_CLIP_DURATION_MS || rightLen < MIN_CLIP_DURATION_MS) return null
 
-    val leftClip = clip.copy(trimEndMs = splitSourceMs)
+    val leftClip = clip.copy(trimEndMs = splitSourceMs, transitionAfter = VideoClipTransition.NONE)
     val rightClip = clip.copy(id = newRightClipId, trimStartMs = splitSourceMs)
     val updated =
       doc.clips.toMutableList().apply {
         set(range.index, leftClip)
         add(range.index + 1, rightClip)
       }
-    return doc.copy(clips = updated) to rightClip.id
+    return doc.copy(clips = normalizeClipTransitions(updated)) to rightClip.id
+  }
+
+  fun normalizeClipTransitions(clips: List<VideoClipSegment>): List<VideoClipSegment> {
+    if (clips.isEmpty()) return clips
+    return clips.mapIndexed { index, clip ->
+      if (index == clips.lastIndex && clip.transitionAfter.isActive) {
+        clip.copy(transitionAfter = VideoClipTransition.NONE)
+      } else {
+        clip
+      }
+    }
+  }
+
+  fun effectiveTransitionDurationMs(
+    outgoing: VideoClipSegment,
+    incoming: VideoClipSegment,
+  ): Long {
+    val tr = outgoing.transitionAfter
+    if (!tr.isActive) return 0L
+    val minNeighborDur = min(outgoing.effectiveDurationMs, incoming.effectiveDurationMs)
+    val maxSafe = ((minNeighborDur * 0.8f).roundToLong()).coerceAtLeast(150L)
+    return tr.durationMs.coerceIn(VideoClipTransition.MIN_DURATION_MS.coerceAtMost(maxSafe), maxSafe)
+      .coerceAtMost(VideoClipTransition.MAX_DURATION_MS)
+  }
+
+  fun updateClipTransition(
+    doc: VideoEditorDocumentState,
+    outgoingClipId: Long,
+    transition: VideoClipTransition,
+  ): VideoEditorDocumentState {
+    val idx = doc.clips.indexOfFirst { it.id == outgoingClipId }
+    if (idx < 0 || idx >= doc.clips.lastIndex) return doc
+    val clamped =
+      transition.copy(
+        durationMs =
+          transition.durationMs.coerceIn(
+            VideoClipTransition.MIN_DURATION_MS,
+            VideoClipTransition.MAX_DURATION_MS,
+          ),
+      )
+    val updated =
+      doc.clips.mapIndexed { index, clip ->
+        if (index == idx) clip.copy(transitionAfter = clamped) else clip
+      }
+    return doc.copy(clips = normalizeClipTransitions(updated))
+  }
+
+  fun applyTransitionToAllJunctions(
+    doc: VideoEditorDocumentState,
+    transition: VideoClipTransition,
+  ): VideoEditorDocumentState {
+    if (doc.clips.size <= 1) return doc
+    val clamped =
+      transition.copy(
+        durationMs =
+          transition.durationMs.coerceIn(
+            VideoClipTransition.MIN_DURATION_MS,
+            VideoClipTransition.MAX_DURATION_MS,
+          ),
+      )
+    val updated =
+      doc.clips.mapIndexed { index, clip ->
+        if (index < doc.clips.lastIndex) {
+          clip.copy(transitionAfter = clamped)
+        } else {
+          clip.copy(transitionAfter = VideoClipTransition.NONE)
+        }
+      }
+    return doc.copy(clips = updated)
   }
 
   fun trimClip(
@@ -360,6 +474,7 @@ object VideoTimelineUtils {
     cropRect: NormalizedRect? = null,
     rotationQuarterTurns: Int? = null,
     flipHorizontal: Boolean? = null,
+    flipVertical: Boolean? = null,
   ): VideoEditorDocumentState {
     return doc.copy(
       clips =
@@ -369,6 +484,7 @@ object VideoTimelineUtils {
               cropRect = cropRect ?: clip.cropRect,
               rotationQuarterTurns = ((rotationQuarterTurns ?: clip.rotationQuarterTurns) % 4 + 4) % 4,
               flipHorizontal = flipHorizontal ?: clip.flipHorizontal,
+              flipVertical = flipVertical ?: clip.flipVertical,
             )
           } else {
             clip
@@ -384,9 +500,14 @@ object VideoTimelineUtils {
   ): Pair<VideoEditorDocumentState, Long>? {
     val index = doc.clips.indexOfFirst { it.id == clipId }
     if (index < 0) return null
-    val copyClip = doc.clips[index].copy(id = newClipId)
-    val updated = doc.clips.toMutableList().apply { add(index + 1, copyClip) }
-    return doc.copy(clips = updated) to copyClip.id
+    val original = doc.clips[index]
+    val copyClip = original.copy(id = newClipId)
+    val updated =
+      doc.clips.toMutableList().apply {
+        set(index, original.copy(transitionAfter = VideoClipTransition.NONE))
+        add(index + 1, copyClip)
+      }
+    return doc.copy(clips = normalizeClipTransitions(updated)) to copyClip.id
   }
 
   fun deleteClip(
@@ -396,7 +517,7 @@ object VideoTimelineUtils {
     if (doc.clips.size <= 1) return null
     val index = doc.clips.indexOfFirst { it.id == clipId }
     if (index < 0) return null
-    val remaining = doc.clips.filterNot { it.id == clipId }
+    val remaining = normalizeClipTransitions(doc.clips.filterNot { it.id == clipId })
     val nextSelected = remaining[index.coerceAtMost(remaining.lastIndex)].id
     return doc.copy(clips = remaining) to nextSelected
   }
@@ -413,7 +534,7 @@ object VideoTimelineUtils {
     val updated = doc.clips.toMutableList()
     val moved = updated.removeAt(fromIndex)
     updated.add(clampedTarget, moved)
-    return doc.copy(clips = updated)
+    return doc.copy(clips = normalizeClipTransitions(updated))
   }
 
   fun replaceClip(
@@ -441,6 +562,7 @@ object VideoTimelineUtils {
               cropRect = NormalizedRect.FULL,
               rotationQuarterTurns = 0,
               flipHorizontal = false,
+              flipVertical = false,
             )
           } else {
             clip
@@ -457,6 +579,7 @@ object VideoTimelineUtils {
     sourceDurationMs: Long,
     widthPx: Int = 1280,
     heightPx: Int = 720,
+    defaultTransitionBetweenJoinedClips: VideoClipTransition = VideoClipTransition.NONE,
   ): VideoEditorDocumentState {
     val safeDur = sourceDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
     val added =
@@ -468,7 +591,55 @@ object VideoTimelineUtils {
         sourceWidthPx = widthPx,
         sourceHeightPx = heightPx,
       )
-    return doc.copy(clips = doc.clips + added)
+    val baseClips =
+      if (doc.clips.isNotEmpty() && defaultTransitionBetweenJoinedClips.isActive) {
+        doc.clips.mapIndexed { idx, c ->
+          if (idx == doc.clips.lastIndex && !c.transitionAfter.isActive) {
+            c.copy(transitionAfter = defaultTransitionBetweenJoinedClips)
+          } else {
+            c
+          }
+        }
+      } else {
+        doc.clips
+      }
+    return doc.copy(clips = baseClips + added)
+  }
+
+  fun appendClips(
+    doc: VideoEditorDocumentState,
+    newSegments: List<VideoClipSegment>,
+    defaultTransition: VideoClipTransition = VideoClipTransition.NONE,
+  ): VideoEditorDocumentState {
+    if (newSegments.isEmpty()) return doc
+    val sanitizedNew =
+      newSegments.mapIndexed { idx, seg ->
+        val safeDur = seg.sourceDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
+        seg.copy(
+          sourceDurationMs = safeDur,
+          trimStartMs = seg.trimStartMs.coerceIn(0L, (safeDur - MIN_CLIP_DURATION_MS).coerceAtLeast(0L)),
+          trimEndMs = seg.trimEndMs.coerceIn(MIN_CLIP_DURATION_MS.coerceAtMost(safeDur), safeDur),
+          transitionAfter =
+            if (idx < newSegments.lastIndex && defaultTransition.isActive && !seg.transitionAfter.isActive) {
+              defaultTransition
+            } else {
+              seg.transitionAfter
+            },
+        )
+      }
+    val existingUpdated =
+      if (doc.clips.isNotEmpty() && defaultTransition.isActive) {
+        doc.clips.mapIndexed { idx, c ->
+          if (idx == doc.clips.lastIndex && !c.transitionAfter.isActive) {
+            c.copy(transitionAfter = defaultTransition)
+          } else {
+            c
+          }
+        }
+      } else {
+        doc.clips
+      }
+    return doc.copy(clips = normalizeClipTransitions(existingUpdated + sanitizedNew))
   }
 
   fun addAudioClip(
@@ -657,12 +828,31 @@ object VideoTimelineUtils {
 object VideoCaptionLayoutSpec {
   const val FONT_SIZE_RATIO = 0.055f
   const val MIN_TEXT_SIZE_PX = 14f
+  const val MIN_FONT_SCALE = 0.4f
   const val MAX_FONT_SCALE_MULT = 3.0f
   const val LINE_HEIGHT_MULTIPLIER = 1.24f
   const val PAD_X_RATIO = 0.50f
   const val PAD_Y_RATIO = 0.30f
   const val CORNER_RADIUS_RATIO = 0.40f
   const val MAX_WIDTH_FRACTION = 0.84f
+
+  fun normalizeRotationDegrees(degrees: Float): Float {
+    if (!degrees.isFinite()) return 0f
+    var norm = ((degrees % 360f) + 360f) % 360f
+    if (norm > 180f) norm -= 360f
+    return if (norm == -0f) 0f else norm
+  }
+
+  fun snapRotationDegrees(degrees: Float, thresholdDeg: Float = 3.5f): Float {
+    val norm = normalizeRotationDegrees(degrees)
+    val snapTargets = floatArrayOf(-180f, -90f, 0f, 90f, 180f)
+    for (target in snapTargets) {
+      if (kotlin.math.abs(norm - target) <= thresholdDeg) {
+        return if (target == -180f) 180f else target
+      }
+    }
+    return norm
+  }
 
   fun resolveTextSizePx(
     stageWidthPx: Float,

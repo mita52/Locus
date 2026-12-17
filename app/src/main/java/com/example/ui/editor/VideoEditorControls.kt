@@ -24,17 +24,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CopyAll
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.FormatAlignCenter
+import androidx.compose.material.icons.rounded.FormatAlignLeft
+import androidx.compose.material.icons.rounded.FormatAlignRight
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -44,11 +54,15 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerticalSplit
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +81,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -78,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -91,16 +107,21 @@ import com.example.data.AudioTrackClip
 import com.example.data.ImageEditorPalette
 import com.example.data.VideoAspectRatio
 import com.example.data.VideoAudioContextTool
+import com.example.data.VideoCaptionAlignment
 import com.example.data.VideoCaptionContextTool
+import com.example.data.VideoCaptionLayoutSpec
 import com.example.data.VideoCaptionOverlay
 import com.example.data.VideoClipContextTool
 import com.example.data.VideoClipSegment
+import com.example.data.VideoClipTransition
 import com.example.data.VideoEditorRootTab
 import com.example.data.VideoTimelineUtils
+import com.example.data.VideoTransitionType
 import com.example.ui.theme.LocusMonoFamily
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 @Composable
 fun VideoEditorTopBar(
@@ -247,55 +268,134 @@ fun VideoEditorTransportBar(
   playheadMs: Long,
   totalDurationMs: Long,
   isBusy: Boolean,
+  timelineZoomScale: Float = 1.0f,
   onTogglePlayPause: () -> Unit,
+  onJumpPrevBoundary: () -> Unit = {},
+  onJumpNextBoundary: () -> Unit = {},
+  onCycleTimelineZoom: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
-  Row(
+  Box(
     modifier =
       Modifier.fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 2.dp)
+        .padding(horizontal = 8.dp, vertical = 2.dp)
         .testTag("video_editor_time_indicator"),
-    horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-    verticalAlignment = Alignment.CenterVertically,
   ) {
-    Text(
-      text = VideoTimelineUtils.formatTimelineClock(playheadMs),
-      style = typography.labelLarge.copy(fontFamily = LocusMonoFamily),
-      fontWeight = FontWeight.SemiBold,
-      color = colors.onSurface,
-    )
-
-    Surface(
-      shape = CircleShape,
-      color = colors.surface,
-      border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
-      shadowElevation = 3.dp,
-      modifier =
-        Modifier.minimumInteractiveComponentSize()
-          .size(44.dp)
-          .clip(CircleShape)
-          .clickable(enabled = !isBusy, onClick = onTogglePlayPause)
-          .testTag("video_editor_play_pause_button"),
+    Row(
+      modifier = Modifier.align(Alignment.Center),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Box(contentAlignment = Alignment.Center) {
+      IconButton(
+        onClick = onJumpPrevBoundary,
+        enabled = !isBusy,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("video_transport_prev_button"),
+      ) {
         Icon(
-          imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-          contentDescription =
-            stringResource(if (isPlaying) R.string.viewer_pause else R.string.viewer_play),
-          tint = if (!isBusy) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
-          modifier = Modifier.size(24.dp),
+          imageVector = Icons.Rounded.SkipPrevious,
+          contentDescription = stringResource(R.string.video_editor_transport_prev_clip_cd),
+          tint = colors.onSurfaceVariant,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+
+      Text(
+        text = VideoTimelineUtils.formatTimelineClock(playheadMs),
+        style = typography.labelLarge.copy(fontFamily = LocusMonoFamily),
+        fontWeight = FontWeight.SemiBold,
+        color = colors.onSurface,
+      )
+
+      Box(
+        modifier =
+          Modifier.size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = !isBusy, onClick = onTogglePlayPause)
+            .testTag("video_editor_play_pause_button"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Surface(
+          shape = CircleShape,
+          color = colors.surface,
+          border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
+          shadowElevation = 3.dp,
+          modifier = Modifier.size(44.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+              contentDescription =
+                stringResource(if (isPlaying) R.string.viewer_pause else R.string.viewer_play),
+              tint = if (!isBusy) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
+              modifier = Modifier.size(24.dp),
+            )
+          }
+        }
+      }
+
+      Text(
+        text = VideoTimelineUtils.formatTimelineClock(totalDurationMs),
+        style = typography.labelLarge.copy(fontFamily = LocusMonoFamily),
+        color = colors.onSurfaceVariant,
+      )
+
+      IconButton(
+        onClick = onJumpNextBoundary,
+        enabled = !isBusy,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("video_transport_next_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.SkipNext,
+          contentDescription = stringResource(R.string.video_editor_transport_next_clip_cd),
+          tint = colors.onSurfaceVariant,
+          modifier = Modifier.size(20.dp),
         )
       }
     }
 
-    Text(
-      text = VideoTimelineUtils.formatTimelineClock(totalDurationMs),
-      style = typography.labelLarge.copy(fontFamily = LocusMonoFamily),
-      color = colors.onSurfaceVariant,
-    )
+    // Compact timeline zoom toggle on trailing edge with 48dp touch target
+    Box(
+      modifier =
+        Modifier.align(Alignment.CenterEnd)
+          .minimumInteractiveComponentSize()
+          .clip(RoundedCornerShape(16.dp))
+          .clickable(enabled = !isBusy, onClick = onCycleTimelineZoom)
+          .testTag("video_timeline_zoom_button"),
+      contentAlignment = Alignment.Center,
+    ) {
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainerHigh,
+        border = BorderStroke(0.5.dp, colors.outlineVariant),
+      ) {
+        val zoomText =
+          if (abs(timelineZoomScale - timelineZoomScale.roundToInt()) < 0.05f) {
+            "${timelineZoomScale.roundToInt()}x"
+          } else {
+            String.format(Locale.US, "%.1fx", timelineZoomScale)
+          }
+        Text(
+          text = zoomText,
+          style = typography.labelSmall.copy(fontFamily = LocusMonoFamily),
+          fontWeight = FontWeight.SemiBold,
+          color = colors.primary,
+          modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
+      }
+    }
   }
+}
+
+@Composable
+private fun DockVerticalDivider() {
+  val colors = MaterialTheme.colorScheme
+  VerticalDivider(
+    modifier = Modifier.height(30.dp).padding(horizontal = 3.dp),
+    thickness = 1.dp,
+    color = colors.outline.copy(alpha = 0.42f),
+  )
 }
 
 @Composable
@@ -324,10 +424,13 @@ fun VideoEditorRootBottomBar(
       ) {
         Row(
           modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           VideoEditorRootTab.entries.forEach { tab ->
+            if (tab == VideoEditorRootTab.ADJUST) {
+              DockVerticalDivider()
+            }
             val selected = tab == activeTrayTab
             val icon =
               when (tab) {
@@ -347,6 +450,7 @@ fun VideoEditorRootBottomBar(
           }
         }
         if (activeTrayTab != null) {
+          DockVerticalDivider()
           ContextualDoneButton(onClick = onCloseTray)
         }
       }
@@ -359,6 +463,8 @@ fun VideoClipContextualBottomBar(
   activeTool: VideoClipContextTool?,
   canDeleteClip: Boolean,
   canSplitAtPlayhead: Boolean,
+  canConfigureTransition: Boolean = false,
+  hasActiveTransition: Boolean = false,
   onSelectTool: (VideoClipContextTool) -> Unit,
   onDone: () -> Unit,
 ) {
@@ -386,11 +492,15 @@ fun VideoClipContextualBottomBar(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           VideoClipContextTool.entries.forEach { tool ->
+            if (tool == VideoClipContextTool.TRANSITION || tool == VideoClipContextTool.CROP) {
+              DockVerticalDivider()
+            }
             val icon =
               when (tool) {
                 VideoClipContextTool.REPLACE -> Icons.Rounded.SwapHoriz
                 VideoClipContextTool.DELETE -> Icons.Outlined.DeleteOutline
                 VideoClipContextTool.SPLIT -> Icons.Rounded.VerticalSplit
+                VideoClipContextTool.TRANSITION -> Icons.Rounded.AutoAwesome
                 VideoClipContextTool.SPEED -> Icons.Rounded.Speed
                 VideoClipContextTool.VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp
                 VideoClipContextTool.CROP -> Icons.Rounded.Crop
@@ -403,23 +513,103 @@ fun VideoClipContextualBottomBar(
                 else -> true
               }
             val selected =
-              tool == activeTool &&
+              (tool == activeTool &&
                 (tool == VideoClipContextTool.SPEED ||
                   tool == VideoClipContextTool.VOLUME ||
                   tool == VideoClipContextTool.CROP ||
-                  tool == VideoClipContextTool.ADJUST)
+                  tool == VideoClipContextTool.ADJUST)) ||
+                (tool == VideoClipContextTool.TRANSITION && canConfigureTransition && hasActiveTransition)
             DockActionItem(
               icon = icon,
               label = stringResource(tool.labelRes),
               selected = selected,
               enabled = enabled,
-              hasBadge = tool == VideoClipContextTool.SPLIT && canSplitAtPlayhead,
+              hasBadge =
+                (tool == VideoClipContextTool.SPLIT && canSplitAtPlayhead) ||
+                  (tool == VideoClipContextTool.TRANSITION && hasActiveTransition),
               onClick = { onSelectTool(tool) },
               testTag = "video_tool_${tool.name.lowercase()}",
             )
           }
         }
 
+        DockVerticalDivider()
+        ContextualDoneButton(onClick = onDone)
+      }
+    }
+  }
+}
+
+@Composable
+fun VideoTransitionContextualBottomBar(
+  outgoingClipIndex: Int,
+  currentTransition: VideoClipTransition,
+  onApplyToAll: () -> Unit,
+  onResetNone: () -> Unit,
+  onDone: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Surface(
+    color = colors.surface,
+    shadowElevation = 8.dp,
+    tonalElevation = 2.dp,
+    modifier = Modifier.fillMaxWidth().testTag("video_transition_context_bar"),
+  ) {
+    Column {
+      HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = colors.primaryContainer.copy(alpha = 0.55f),
+        ) {
+          Text(
+            text =
+              stringResource(
+                R.string.video_editor_transition_junction_format,
+                outgoingClipIndex + 1,
+                outgoingClipIndex + 2,
+              ),
+            style = typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          )
+        }
+
+        Row(
+          modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          DockVerticalDivider()
+          DockActionItem(
+            icon = Icons.Rounded.DoneAll,
+            label = stringResource(R.string.video_editor_transition_apply_all),
+            selected = false,
+            enabled = true,
+            onClick = onApplyToAll,
+            testTag = "video_transition_apply_all_button",
+          )
+          DockActionItem(
+            icon = Icons.Rounded.Close,
+            label = stringResource(R.string.video_transition_none),
+            selected = !currentTransition.isActive,
+            enabled = true,
+            onClick = onResetNone,
+            testTag = "video_transition_none_action",
+          )
+        }
+
+        DockVerticalDivider()
         ContextualDoneButton(onClick = onDone)
       }
     }
@@ -457,6 +647,9 @@ fun VideoAudioContextualBottomBar(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           VideoAudioContextTool.entries.forEach { tool ->
+            if (tool == VideoAudioContextTool.DELETE) {
+              DockVerticalDivider()
+            }
             val icon =
               when (tool) {
                 VideoAudioContextTool.VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp
@@ -483,6 +676,7 @@ fun VideoAudioContextualBottomBar(
           }
         }
 
+        DockVerticalDivider()
         ContextualDoneButton(onClick = onDone)
       }
     }
@@ -519,6 +713,9 @@ fun VideoCaptionContextualBottomBar(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           VideoCaptionContextTool.entries.forEach { tool ->
+            if (tool == VideoCaptionContextTool.DELETE) {
+              DockVerticalDivider()
+            }
             val icon =
               when (tool) {
                 VideoCaptionContextTool.EDIT -> Icons.Rounded.Edit
@@ -543,6 +740,7 @@ fun VideoCaptionContextualBottomBar(
           }
         }
 
+        DockVerticalDivider()
         ContextualDoneButton(onClick = onDone)
       }
     }
@@ -613,25 +811,29 @@ private fun DockActionItem(
 @Composable
 private fun ContextualDoneButton(onClick: () -> Unit) {
   val colors = MaterialTheme.colorScheme
-  Surface(
-    shape = CircleShape,
-    color = colors.surface,
-    border = BorderStroke(1.dp, colors.outlineVariant),
-    shadowElevation = 2.dp,
+  Box(
     modifier =
-      Modifier.minimumInteractiveComponentSize()
-        .size(42.dp)
+      Modifier.size(48.dp)
         .clip(CircleShape)
         .clickable(onClick = onClick)
         .testTag("video_contextual_done_button"),
+    contentAlignment = Alignment.Center,
   ) {
-    Box(contentAlignment = Alignment.Center) {
-      Icon(
-        imageVector = Icons.Rounded.Check,
-        contentDescription = stringResource(R.string.video_editor_contextual_done_cd),
-        tint = colors.onSurface,
-        modifier = Modifier.size(20.dp),
-      )
+    Surface(
+      shape = CircleShape,
+      color = colors.surface,
+      border = BorderStroke(1.dp, colors.outlineVariant),
+      shadowElevation = 2.dp,
+      modifier = Modifier.size(42.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = Icons.Rounded.Check,
+          contentDescription = stringResource(R.string.video_editor_contextual_done_cd),
+          tint = colors.onSurface,
+          modifier = Modifier.size(20.dp),
+        )
+      }
     }
   }
 }
@@ -772,20 +974,147 @@ fun VideoClipVolumeTray(
 fun VideoClipCropTray(
   clip: VideoClipSegment,
   onFlipHorizontal: () -> Unit,
+  onFlipVertical: () -> Unit = {},
   onRotate90: () -> Unit,
   onResetCrop: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
   Column(
     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     CropMiddleActionBar(
       flipHorizontal = clip.flipHorizontal,
       hasCropChanges =
-        !clip.cropRect.isFull || (clip.rotationQuarterTurns % 4) != 0 || clip.flipHorizontal,
+        !clip.cropRect.isFull ||
+          (clip.rotationQuarterTurns % 4) != 0 ||
+          clip.flipHorizontal ||
+          clip.flipVertical,
       onFlipHorizontal = onFlipHorizontal,
       onResetCrop = onResetCrop,
       onRotate90 = onRotate90,
     )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.End,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      FilterChip(
+        selected = clip.flipVertical,
+        onClick = onFlipVertical,
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Rounded.Flip,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 90f },
+          )
+        },
+        label = { Text(stringResource(R.string.video_editor_flip_vertical), style = typography.labelSmall) },
+        colors =
+          FilterChipDefaults.filterChipColors(
+            selectedContainerColor = colors.primaryContainer,
+            selectedLabelColor = colors.onPrimaryContainer,
+          ),
+        modifier = Modifier.testTag("editor_flip_vertical_button"),
+      )
+    }
+  }
+}
+
+@Composable
+fun VideoTransitionTray(
+  transition: VideoClipTransition,
+  onSelectType: (VideoTransitionType) -> Unit,
+  onDurationStartDrag: () -> Unit,
+  onDurationChange: (Long) -> Unit,
+  onDurationEndDrag: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 6.dp)
+        .testTag("video_transition_tray"),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = stringResource(R.string.video_editor_transition_title),
+        style = typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Text(
+        text = String.format(Locale.US, "%.1f秒", transition.durationMs / 1000f),
+        style = typography.labelLarge.copy(fontFamily = LocusMonoFamily),
+        color = if (transition.isActive) colors.primary else colors.onSurfaceVariant,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.testTag("video_transition_duration_value"),
+      )
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      VideoTransitionType.entries.forEach { trType ->
+        val icon =
+          when (trType) {
+            VideoTransitionType.NONE -> Icons.Rounded.Close
+            VideoTransitionType.CROSSFADE -> Icons.Rounded.BlurOn
+            VideoTransitionType.FADE_BLACK,
+            VideoTransitionType.FADE_WHITE -> Icons.Rounded.WbSunny
+            VideoTransitionType.SLIDE_LEFT,
+            VideoTransitionType.SLIDE_RIGHT -> Icons.Rounded.SwapHoriz
+            VideoTransitionType.WIPE_LEFT -> Icons.Rounded.ContentCut
+            VideoTransitionType.ZOOM_IN -> Icons.Rounded.ZoomIn
+          }
+        EditorToolCard(
+          label = stringResource(trType.labelRes),
+          selected = transition.type == trType,
+          valueText = null,
+          icon = icon,
+          onClick = { onSelectType(trType) },
+          testTag = "video_transition_type_${trType.name.lowercase()}",
+        )
+      }
+    }
+
+    if (transition.isActive) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.video_editor_transition_duration),
+          style = typography.labelSmall,
+          color = colors.onSurfaceVariant,
+        )
+        Slider(
+          value = transition.durationMs.toFloat(),
+          onValueChange = { raw ->
+            onDurationStartDrag()
+            val stepped = ((raw / 100f).roundToLong() * 100L).coerceIn(
+              VideoClipTransition.MIN_DURATION_MS,
+              VideoClipTransition.MAX_DURATION_MS,
+            )
+            onDurationChange(stepped)
+          },
+          onValueChangeFinished = onDurationEndDrag,
+          valueRange = VideoClipTransition.MIN_DURATION_MS.toFloat()..VideoClipTransition.MAX_DURATION_MS.toFloat(),
+          modifier = Modifier.weight(1f).testTag("video_transition_duration_slider"),
+        )
+      }
+    }
   }
 }
 
@@ -795,6 +1124,8 @@ fun VideoAudioVolumeTray(
   onVolumeStartDrag: () -> Unit,
   onVolumeChange: (Float) -> Unit,
   onVolumeEndDrag: () -> Unit,
+  onToggleFadeIn: () -> Unit = {},
+  onToggleFadeOut: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -834,6 +1165,24 @@ fun VideoAudioVolumeTray(
       valueRange = VideoTimelineUtils.MIN_VOLUME..VideoTimelineUtils.MAX_VOLUME,
       modifier = Modifier.fillMaxWidth().testTag("video_audio_volume_slider"),
     )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      FilterChip(
+        selected = audio.fadeInEnabled,
+        onClick = onToggleFadeIn,
+        label = { Text(stringResource(R.string.video_editor_audio_fade_in), style = typography.labelSmall) },
+        modifier = Modifier.testTag("video_audio_fade_in_chip"),
+      )
+      FilterChip(
+        selected = audio.fadeOutEnabled,
+        onClick = onToggleFadeOut,
+        label = { Text(stringResource(R.string.video_editor_audio_fade_out), style = typography.labelSmall) },
+        modifier = Modifier.testTag("video_audio_fade_out_chip"),
+      )
+    }
   }
 }
 
@@ -845,13 +1194,23 @@ fun VideoCaptionStyleTray(
   onFontScaleStart: () -> Unit,
   onFontScaleChange: (Float) -> Unit,
   onFontScaleEnd: () -> Unit,
+  onRotationStart: () -> Unit = {},
+  onRotationChange: (Float) -> Unit = {},
+  onRotationEnd: () -> Unit = {},
+  onSelectRotationPreset: (Float) -> Unit = {},
+  onSelectAlignment: (VideoCaptionAlignment) -> Unit = {},
+  onResetTransform: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val hasTransformEdits =
+    abs(caption.fontScale - 1.0f) > 0.02f ||
+      abs(caption.rotationDegrees) > 0.5f ||
+      caption.alignment != VideoCaptionAlignment.CENTER
 
   Column(
     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -868,35 +1227,68 @@ fun VideoCaptionStyleTray(
         style = typography.labelSmall.copy(fontFamily = LocusMonoFamily),
         color = colors.onSurfaceVariant,
       )
-      FilterChip(
-        selected = caption.hasBackground,
-        onClick = onToggleBackground,
-        label = { Text(stringResource(R.string.editor_text_bg_toggle), style = typography.labelSmall) },
-      )
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (hasTransformEdits) {
+          FilterChip(
+            selected = false,
+            onClick = onResetTransform,
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Rounded.RestartAlt,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            label = {
+              Text(
+                stringResource(R.string.video_editor_caption_reset_transform),
+                style = typography.labelSmall,
+              )
+            },
+            modifier = Modifier.testTag("video_caption_reset_transform_chip"),
+          )
+        }
+        FilterChip(
+          selected = caption.hasBackground,
+          onClick = onToggleBackground,
+          label = { Text(stringResource(R.string.editor_text_bg_toggle), style = typography.labelSmall) },
+        )
+      }
     }
 
     Row(
       modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(0.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       ImageEditorPalette.INK_COLORS.forEach { argb ->
         val selected = caption.colorArgb == argb
         Box(
           modifier =
-            Modifier.size(28.dp)
+            Modifier.size(48.dp)
               .clip(CircleShape)
-              .background(Color(argb))
-              .border(
-                width = if (selected) 2.5.dp else 1.dp,
-                color = if (selected) colors.primary else colors.outlineVariant,
-                shape = CircleShape,
-              )
               .clickable { onSelectColor(argb) },
-        )
+          contentAlignment = Alignment.Center,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(28.dp)
+                .clip(CircleShape)
+                .background(Color(argb))
+                .border(
+                  width = if (selected) 2.5.dp else 1.dp,
+                  color = if (selected) colors.primary else colors.outlineVariant,
+                  shape = CircleShape,
+                ),
+          )
+        }
       }
     }
 
+    // Font Size Slider
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -908,15 +1300,115 @@ fun VideoCaptionStyleTray(
         color = colors.onSurfaceVariant,
       )
       Slider(
-        value = caption.fontScale,
+        value =
+          caption.fontScale.coerceIn(
+            VideoCaptionLayoutSpec.MIN_FONT_SCALE,
+            VideoCaptionLayoutSpec.MAX_FONT_SCALE_MULT,
+          ),
         onValueChange = { scale ->
           onFontScaleStart()
           onFontScaleChange(scale)
         },
         onValueChangeFinished = onFontScaleEnd,
-        valueRange = 0.6f..2.4f,
+        valueRange = VideoCaptionLayoutSpec.MIN_FONT_SCALE..VideoCaptionLayoutSpec.MAX_FONT_SCALE_MULT,
         modifier = Modifier.weight(1f).testTag("video_caption_font_slider"),
       )
+      Text(
+        text = "${(caption.fontScale * 100f).roundToInt()}%",
+        style = typography.labelSmall.copy(fontFamily = LocusMonoFamily),
+        color = colors.primary,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.testTag("video_caption_font_scale_value"),
+      )
+    }
+
+    // Orientation / Rotation Angle Slider & Quick Presets
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+        contentDescription = null,
+        tint = colors.onSurfaceVariant,
+        modifier = Modifier.size(16.dp),
+      )
+      Text(
+        text = stringResource(R.string.video_editor_caption_angle_label),
+        style = typography.labelSmall,
+        color = colors.onSurfaceVariant,
+      )
+      Slider(
+        value = VideoCaptionLayoutSpec.normalizeRotationDegrees(caption.rotationDegrees),
+        onValueChange = { deg ->
+          onRotationStart()
+          onRotationChange(VideoCaptionLayoutSpec.snapRotationDegrees(deg, thresholdDeg = 2.5f))
+        },
+        onValueChangeFinished = onRotationEnd,
+        valueRange = -180f..180f,
+        modifier = Modifier.weight(1f).testTag("video_caption_rotation_slider"),
+      )
+      val roundedDeg = VideoCaptionLayoutSpec.normalizeRotationDegrees(caption.rotationDegrees).roundToInt()
+      Text(
+        text = if (roundedDeg > 0) "+${roundedDeg}°" else "${roundedDeg}°",
+        style = typography.labelSmall.copy(fontFamily = LocusMonoFamily),
+        color = if (roundedDeg != 0) colors.primary else colors.onSurfaceVariant,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.testTag("video_caption_rotation_value"),
+      )
+    }
+
+    // Quick Angle Presets & Text Alignment Row
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      listOf(-90f to "-90°", 0f to "0°", 90f to "+90°").forEach { (presetDeg, presetLabel) ->
+        val isPresetSelected =
+          abs(VideoCaptionLayoutSpec.normalizeRotationDegrees(caption.rotationDegrees) - presetDeg) < 0.5f
+        FilterChip(
+          selected = isPresetSelected,
+          onClick = { onSelectRotationPreset(presetDeg) },
+          label = { Text(presetLabel, style = typography.labelSmall.copy(fontFamily = LocusMonoFamily)) },
+          modifier = Modifier.testTag("video_caption_angle_preset_${presetDeg.roundToInt()}"),
+        )
+      }
+
+      DockVerticalDivider()
+
+      listOf(
+        Triple(
+          VideoCaptionAlignment.START,
+          Icons.Rounded.FormatAlignLeft,
+          R.string.video_editor_caption_align_start,
+        ),
+        Triple(
+          VideoCaptionAlignment.CENTER,
+          Icons.Rounded.FormatAlignCenter,
+          R.string.video_editor_caption_align_center,
+        ),
+        Triple(
+          VideoCaptionAlignment.END,
+          Icons.Rounded.FormatAlignRight,
+          R.string.video_editor_caption_align_end,
+        ),
+      ).forEach { (alignOption, alignIcon, labelRes) ->
+        FilterChip(
+          selected = caption.alignment == alignOption,
+          onClick = { onSelectAlignment(alignOption) },
+          leadingIcon = {
+            Icon(
+              imageVector = alignIcon,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = { Text(stringResource(labelRes), style = typography.labelSmall) },
+          modifier = Modifier.testTag("video_caption_align_${alignOption.name.lowercase()}"),
+        )
+      }
     }
   }
 }
@@ -1037,7 +1529,7 @@ fun VideoAssetsSheet(
               fontWeight = FontWeight.SemiBold,
             )
             Text(
-              text = stringResource(R.string.video_editor_assets_add_video_desc),
+              text = stringResource(R.string.video_editor_assets_add_video_multi_desc),
               style = typography.bodySmall,
             )
           }

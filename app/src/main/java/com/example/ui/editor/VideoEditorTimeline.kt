@@ -33,13 +33,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +84,7 @@ import com.example.data.VideoClipSegment
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
 import com.example.data.VideoTimelineUtils
+import com.example.data.VideoTransitionType
 import com.example.ui.theme.LocusMonoFamily
 import java.util.Locale
 import kotlin.math.abs
@@ -91,11 +100,14 @@ fun VideoEditorTimeline(
   playheadMs: Long,
   isPlaying: Boolean,
   selectedClipId: Long?,
+  selectedTransitionClipId: Long? = null,
   selectedAudioId: Long?,
   selectedCaptionId: Long?,
   isTrimHandlesVisible: Boolean,
+  timelineZoomScale: Float = 1.0f,
   onScrubTimeline: (Long) -> Unit,
   onSelectClip: (Long) -> Unit,
+  onSelectTransition: (Long) -> Unit = {},
   onSelectAudio: (Long) -> Unit,
   onSelectCaption: (Long) -> Unit,
   onClearSelection: () -> Unit = {},
@@ -120,7 +132,7 @@ fun VideoEditorTimeline(
   val colors = MaterialTheme.colorScheme
   val density = LocalDensity.current
 
-  val dpPerSecond = 56.dp
+  val dpPerSecond = (56f * timelineZoomScale.coerceIn(0.45f, 2.5f)).dp
   val pxPerMs = with(density) { dpPerSecond.toPx() } / 1000f
   val scrollState = rememberScrollState()
 
@@ -152,7 +164,7 @@ fun VideoEditorTimeline(
 
   val clipRanges = remember(doc.clips) { VideoTimelineUtils.clipTimeRanges(doc.clips) }
   val totalTrackWidthDp: Dp =
-    remember(doc.totalDurationMs) {
+    remember(doc.totalDurationMs, dpPerSecond) {
       ((doc.totalDurationMs.coerceAtLeast(1000L) / 1000f) * dpPerSecond.value).dp
     }
   val rulerDurationSec =
@@ -161,49 +173,94 @@ fun VideoEditorTimeline(
     }
 
   val rulerHeight = 22.dp
+  val trackBlockPadV = 8.dp
   val captionLaneHeight = if (doc.captions.isNotEmpty()) 32.dp else 0.dp
   val videoLaneHeight = 56.dp
   val audioLaneHeight = if (doc.audioClips.isNotEmpty()) 36.dp else 0.dp
   val laneSpacing = 6.dp
   val totalNeedleHeight =
     rulerHeight +
+      laneSpacing +
+      trackBlockPadV * 2 +
       (if (doc.captions.isNotEmpty()) captionLaneHeight + laneSpacing else 0.dp) +
       videoLaneHeight +
-      (if (doc.audioClips.isNotEmpty()) audioLaneHeight + laneSpacing else 0.dp) +
-      16.dp
+      (if (doc.audioClips.isNotEmpty()) laneSpacing + audioLaneHeight else 0.dp) +
+      8.dp
 
   Row(
     modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
     verticalAlignment = Alignment.Top,
   ) {
-    // Fixed left master mute button aligned neatly beside tracks
-    Box(
-      modifier =
-        Modifier.padding(top = rulerHeight + (if (doc.captions.isNotEmpty()) captionLaneHeight + laneSpacing else 0.dp))
-          .width(48.dp)
-          .height(videoLaneHeight),
-      contentAlignment = Alignment.Center,
+    // Fixed left track sidebar (lane icons + master mute) separated by a crisp vertical divider
+    Row(
+      modifier = Modifier.height(totalNeedleHeight),
+      verticalAlignment = Alignment.Top,
     ) {
-      IconButton(
-        onClick = onToggleMasterMute,
-        modifier =
-          Modifier.minimumInteractiveComponentSize().testTag("video_editor_master_mute_button"),
+      Column(
+        modifier = Modifier.width(48.dp).fillMaxHeight(),
+        horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Icon(
-          imageVector =
-            if (doc.isMasterMuted) {
-              Icons.AutoMirrored.Rounded.VolumeOff
-            } else {
-              Icons.AutoMirrored.Rounded.VolumeUp
-            },
-          contentDescription = stringResource(R.string.video_editor_master_mute_cd),
-          tint = if (doc.isMasterMuted) colors.error else colors.onSurfaceVariant,
-          modifier = Modifier.size(20.dp),
-        )
+        Spacer(modifier = Modifier.height(rulerHeight + laneSpacing + trackBlockPadV))
+        if (doc.captions.isNotEmpty()) {
+          Box(
+            modifier = Modifier.fillMaxWidth().height(captionLaneHeight),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.TextFields,
+              contentDescription = stringResource(R.string.video_editor_track_captions_cd),
+              tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(laneSpacing))
+        }
+        Box(
+          modifier = Modifier.fillMaxWidth().height(videoLaneHeight),
+          contentAlignment = Alignment.Center,
+        ) {
+          IconButton(
+            onClick = onToggleMasterMute,
+            modifier =
+              Modifier.minimumInteractiveComponentSize().testTag("video_editor_master_mute_button"),
+          ) {
+            Icon(
+              imageVector =
+                if (doc.isMasterMuted) {
+                  Icons.AutoMirrored.Rounded.VolumeOff
+                } else {
+                  Icons.AutoMirrored.Rounded.VolumeUp
+                },
+              contentDescription = stringResource(R.string.video_editor_master_mute_cd),
+              tint = if (doc.isMasterMuted) colors.error else colors.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+        if (doc.audioClips.isNotEmpty()) {
+          Spacer(modifier = Modifier.height(laneSpacing))
+          Box(
+            modifier = Modifier.fillMaxWidth().height(audioLaneHeight),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.MusicNote,
+              contentDescription = stringResource(R.string.video_editor_track_audio_cd),
+              tint = colors.primary.copy(alpha = 0.85f),
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
       }
+
+      VerticalDivider(
+        thickness = 1.dp,
+        color = colors.outlineVariant.copy(alpha = 0.9f),
+        modifier = Modifier.fillMaxHeight().testTag("video_timeline_sidebar_divider"),
+      )
     }
 
-    // Horizontally scrollable multi-track timeline with ruler & centered playhead needle
+    // Horizontally scrollable multi-track timeline with ruler, vertical grid lines, transition seams & playhead needle
     BoxWithConstraints(
       modifier = Modifier.weight(1f),
     ) {
@@ -234,115 +291,246 @@ fun VideoEditorTimeline(
               labelColor = colors.onSurfaceVariant,
             )
 
-            // Captions Track Lane (above video track like Canva reference)
-            if (doc.captions.isNotEmpty()) {
-              Box(
-                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(captionLaneHeight),
-              ) {
-                doc.captions.forEach { caption ->
-                  CaptionTrackLanePill(
-                    caption = caption,
-                    dpPerSecond = dpPerSecond.value,
-                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
-                    isSelected = caption.id == selectedCaptionId,
-                    onClick = {
-                      onSelectCaption(caption.id)
-                      if (!caption.isVisibleAt(playheadMs)) {
-                        onScrubTimeline(caption.startTimeMs)
-                      }
-                    },
-                    onDragStart = { onCaptionDragStart(caption.id) },
-                    onMoveUpdate = { nextStartMs -> onCaptionMoveUpdate(caption.id, nextStartMs) },
-                    onTrimUpdate = { nextStartMs, nextEndMs ->
-                      onCaptionTrimUpdate(caption.id, nextStartMs, nextEndMs)
-                    },
-                    onDragEnd = onCaptionDragEnd,
-                  )
-                }
-              }
-            }
-
-            // Main Video Track + Circular Append "+" Button
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(3.dp),
-              modifier = Modifier.height(videoLaneHeight),
+            // Multi-track block zone with recessed track backdrop + clearly visible vertical time-grid & clip-boundary dividers
+            Box(
+              modifier =
+                Modifier.widthIn(min = totalTrackWidthDp + 52.dp)
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(colors.surfaceContainerLowest.copy(alpha = 0.9f))
+                  .padding(vertical = trackBlockPadV),
             ) {
-              clipRanges.forEach { range ->
-                val clip = range.clip
-                val clipWidthDp =
-                  ((clip.effectiveDurationMs / 1000f) * dpPerSecond.value).dp.coerceAtLeast(28.dp)
-                val isSelected = clip.id == selectedClipId
-                VideoClipTrackSegment(
-                  clip = clip,
-                  clipIndex = range.index,
-                  clipCount = clipRanges.size,
-                  widthDp = clipWidthDp,
-                  isSelected = isSelected,
-                  showTrimHandles = isTrimHandlesVisible && isSelected,
-                  onClick = {
-                    onSelectClip(clip.id)
-                  },
-                  onTrimDragStart = onTrimDragStart,
-                  onTrimDragUpdate = { newStart, newEnd ->
-                    onTrimDragUpdate(clip.id, newStart, newEnd)
-                  },
-                  onTrimDragEnd = onTrimDragEnd,
-                  onReorderStart = {
-                    onSelectClip(clip.id)
-                    onClipReorderStart()
-                  },
-                  onReorderTo = { targetIdx ->
-                    onClipReorderTo(clip.id, targetIdx)
-                  },
-                  onReorderEnd = onClipReorderEnd,
-                )
-              }
+              val majorGridColor = colors.outline.copy(alpha = 0.65f)
+              val minorGridColor = colors.outlineVariant.copy(alpha = 0.78f)
+              val laneRuleColor = colors.outlineVariant.copy(alpha = 0.50f)
+              val seamGridColor = colors.primary.copy(alpha = 0.80f)
+              val overlayMajorColor = colors.onSurface.copy(alpha = 0.26f)
+              val overlayMinorColor = colors.onSurface.copy(alpha = 0.15f)
+              val stepSec = if (dpPerSecond.value < 40f) 5 else if (dpPerSecond.value >= 95f) 1 else 2
+              val majorStepSec = if (dpPerSecond.value < 40f) 10 else 5
 
-              Spacer(modifier = Modifier.width(6.dp))
-
-              Surface(
-                shape = CircleShape,
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                shadowElevation = 2.dp,
-                modifier =
-                  Modifier.minimumInteractiveComponentSize()
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onAppendClipClick)
-                    .testTag("video_editor_append_clip_button"),
+              Canvas(
+                modifier = Modifier.matchParentSize().testTag("video_timeline_vertical_grid"),
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.video_editor_append_clip_cd),
-                    tint = colors.onSurface,
-                    modifier = Modifier.size(20.dp),
+                val pxPerSec = dpPerSecond.toPx()
+                val padPx = trackBlockPadV.toPx()
+                val topY = -padPx
+                val botY = size.height + padPx
+                for (sec in 0..rulerDurationSec step stepSec) {
+                  val x = sec * pxPerSec
+                  if (x <= size.width) {
+                    val isMajor = sec % majorStepSec == 0
+                    drawLine(
+                      color = if (isMajor) majorGridColor else minorGridColor,
+                      start = Offset(x, topY),
+                      end = Offset(x, botY),
+                      strokeWidth = if (isMajor) 1.35.dp.toPx() else 1.dp.toPx(),
+                    )
+                  }
+                }
+                // Horizontal track lane separator hairlines
+                var laneCursorY = 0f
+                if (doc.captions.isNotEmpty()) {
+                  laneCursorY += captionLaneHeight.toPx() + laneSpacing.toPx() * 0.5f
+                  drawLine(
+                    color = laneRuleColor,
+                    start = Offset(0f, laneCursorY),
+                    end = Offset(size.width, laneCursorY),
+                    strokeWidth = 0.75.dp.toPx(),
+                  )
+                  laneCursorY += laneSpacing.toPx() * 0.5f
+                }
+                if (doc.audioClips.isNotEmpty()) {
+                  laneCursorY += videoLaneHeight.toPx() + laneSpacing.toPx() * 0.5f
+                  drawLine(
+                    color = laneRuleColor,
+                    start = Offset(0f, laneCursorY),
+                    end = Offset(size.width, laneCursorY),
+                    strokeWidth = 0.75.dp.toPx(),
                   )
                 }
+                // Highlight vertical clip-junction seams through all block lanes
+                for (i in 0 until clipRanges.lastIndex) {
+                  val seamX = (clipRanges[i].endMs / 1000f) * pxPerSec
+                  if (seamX in 0f..size.width) {
+                    drawLine(
+                      color = seamGridColor,
+                      start = Offset(seamX, topY),
+                      end = Offset(seamX, botY),
+                      strokeWidth = 1.75.dp.toPx(),
+                    )
+                  }
+                }
               }
-            }
 
-            // Audio Track Lane (below video track with waveform styling like Canva reference)
-            if (doc.audioClips.isNotEmpty()) {
-              Box(
-                modifier = Modifier.widthIn(min = totalTrackWidthDp).height(audioLaneHeight),
-              ) {
-                doc.audioClips.forEach { audio ->
-                  AudioTrackLanePill(
-                    audio = audio,
-                    dpPerSecond = dpPerSecond.value,
-                    totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
-                    isSelected = audio.id == selectedAudioId,
-                    onClick = { onSelectAudio(audio.id) },
-                    onDragStart = { onAudioDragStart(audio.id) },
-                    onMoveUpdate = { nextStartMs -> onAudioMoveUpdate(audio.id, nextStartMs) },
-                    onTrimUpdate = { nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
-                      onAudioTrimUpdate(audio.id, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs)
-                    },
-                    onDragEnd = onAudioDragEnd,
-                  )
+              Column(verticalArrangement = Arrangement.spacedBy(laneSpacing)) {
+                // Captions Track Lane
+                if (doc.captions.isNotEmpty()) {
+                  Box(
+                    modifier = Modifier.widthIn(min = totalTrackWidthDp).height(captionLaneHeight),
+                  ) {
+                    doc.captions.forEach { caption ->
+                      CaptionTrackLanePill(
+                        caption = caption,
+                        dpPerSecond = dpPerSecond.value,
+                        totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
+                        isSelected = caption.id == selectedCaptionId,
+                        onClick = {
+                          onSelectCaption(caption.id)
+                          if (!caption.isVisibleAt(playheadMs)) {
+                            onScrubTimeline(caption.startTimeMs)
+                          }
+                        },
+                        onDragStart = { onCaptionDragStart(caption.id) },
+                        onMoveUpdate = { nextStartMs -> onCaptionMoveUpdate(caption.id, nextStartMs) },
+                        onTrimUpdate = { nextStartMs, nextEndMs ->
+                          onCaptionTrimUpdate(caption.id, nextStartMs, nextEndMs)
+                        },
+                        onDragEnd = onCaptionDragEnd,
+                      )
+                    }
+                  }
+                }
+
+                // Main Video Track + Floating Transition Seam Pills + Circular Append "+" Button
+                Box(modifier = Modifier.height(videoLaneHeight)) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.height(videoLaneHeight),
+                  ) {
+                    clipRanges.forEachIndexed { idx, range ->
+                      val clip = range.clip
+                      val clipWidthDp =
+                        ((clip.effectiveDurationMs / 1000f) * dpPerSecond.value).dp.coerceAtLeast(28.dp)
+                      val isSelected = clip.id == selectedClipId
+                      VideoClipTrackSegment(
+                        clip = clip,
+                        clipIndex = range.index,
+                        clipCount = clipRanges.size,
+                        dpPerSecond = dpPerSecond,
+                        widthDp = clipWidthDp,
+                        isSelected = isSelected,
+                        showTrimHandles = isTrimHandlesVisible && isSelected,
+                        onClick = {
+                          onSelectClip(clip.id)
+                        },
+                        onTrimDragStart = onTrimDragStart,
+                        onTrimDragUpdate = { newStart, newEnd ->
+                          onTrimDragUpdate(clip.id, newStart, newEnd)
+                        },
+                        onTrimDragEnd = onTrimDragEnd,
+                        onReorderStart = {
+                          onSelectClip(clip.id)
+                          onClipReorderStart()
+                        },
+                        onReorderTo = { targetIdx ->
+                          onClipReorderTo(clip.id, targetIdx)
+                        },
+                        onReorderEnd = onClipReorderEnd,
+                      )
+                      if (idx < clipRanges.lastIndex) {
+                        Box(
+                          modifier =
+                            Modifier.width(1.5.dp)
+                              .fillMaxHeight()
+                              .background(colors.outlineVariant.copy(alpha = 0.9f)),
+                        )
+                      }
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Box(
+                      modifier =
+                        Modifier.size(48.dp)
+                          .clip(CircleShape)
+                          .clickable(onClick = onAppendClipClick)
+                          .testTag("video_editor_append_clip_button"),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Surface(
+                        shape = CircleShape,
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(40.dp),
+                      ) {
+                        Box(contentAlignment = Alignment.Center) {
+                          Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.video_editor_append_clip_cd),
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                          )
+                        }
+                      }
+                    }
+                  }
+
+                  // Subtle vertical time-grid overlay across video thumbnails, sitting beneath transition seam pills
+                  Canvas(
+                    modifier = Modifier.matchParentSize().zIndex(2f),
+                  ) {
+                    val pxPerSec = dpPerSecond.toPx()
+                    val clipTotalWidthPx = (doc.totalDurationMs.coerceAtLeast(0L) / 1000f) * pxPerSec
+                    for (sec in 0..rulerDurationSec step stepSec) {
+                      val x = sec * pxPerSec
+                      if (x <= clipTotalWidthPx && x <= size.width) {
+                        val isMajor = sec % majorStepSec == 0
+                        drawLine(
+                          color = if (isMajor) overlayMajorColor else overlayMinorColor,
+                          start = Offset(x, 0f),
+                          end = Offset(x, size.height),
+                          strokeWidth = if (isMajor) 1.dp.toPx() else 0.75.dp.toPx(),
+                        )
+                      }
+                    }
+                  }
+
+                  // Floating Transition Seam Pills centered precisely over each clip junction
+                  var cumulativeWidthDp = 0.dp
+                  for (i in 0 until clipRanges.lastIndex) {
+                    val clip = clipRanges[i].clip
+                    val clipWidthDp =
+                      ((clip.effectiveDurationMs / 1000f) * dpPerSecond.value).dp.coerceAtLeast(28.dp)
+                    val isClipExpanded = isTrimHandlesVisible && clip.id == selectedClipId
+                    val renderedWidthDp = if (isClipExpanded) clipWidthDp.coerceAtLeast(56.dp) else clipWidthDp
+                    cumulativeWidthDp += renderedWidthDp
+                    val seamCenterX = cumulativeWidthDp + 0.75.dp
+                    cumulativeWidthDp += 1.5.dp
+
+                    VideoTimelineTransitionSeam(
+                      outgoingClip = clip,
+                      isSelected = clip.id == selectedTransitionClipId,
+                      onClick = { onSelectTransition(clip.id) },
+                      modifier =
+                        Modifier.align(Alignment.CenterStart)
+                          .offset(x = seamCenterX - 24.dp)
+                          .zIndex(6f),
+                    )
+                  }
+                }
+
+                // Audio Track Lane (below video track)
+                if (doc.audioClips.isNotEmpty()) {
+                  Box(
+                    modifier = Modifier.widthIn(min = totalTrackWidthDp).height(audioLaneHeight),
+                  ) {
+                    doc.audioClips.forEach { audio ->
+                      AudioTrackLanePill(
+                        audio = audio,
+                        dpPerSecond = dpPerSecond.value,
+                        totalTimelineDurationMs = doc.totalDurationMs.coerceAtLeast(1L),
+                        isSelected = audio.id == selectedAudioId,
+                        onClick = { onSelectAudio(audio.id) },
+                        onDragStart = { onAudioDragStart(audio.id) },
+                        onMoveUpdate = { nextStartMs -> onAudioMoveUpdate(audio.id, nextStartMs) },
+                        onTrimUpdate = { nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs ->
+                          onAudioTrimUpdate(audio.id, nextTimelineStartMs, nextTrimStartMs, nextTrimEndMs)
+                        },
+                        onDragEnd = onAudioDragEnd,
+                      )
+                    }
+                  }
                 }
               }
             }
@@ -367,6 +555,76 @@ fun VideoEditorTimeline(
 }
 
 @Composable
+private fun VideoTimelineTransitionSeam(
+  outgoingClip: VideoClipSegment,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val transition = outgoingClip.transitionAfter
+  val isActive = transition.isActive
+
+  val icon =
+    when (transition.type) {
+      VideoTransitionType.NONE -> Icons.Rounded.CompareArrows
+      VideoTransitionType.CROSSFADE -> Icons.Rounded.BlurOn
+      VideoTransitionType.FADE_BLACK,
+      VideoTransitionType.FADE_WHITE -> Icons.Rounded.WbSunny
+      VideoTransitionType.SLIDE_LEFT,
+      VideoTransitionType.SLIDE_RIGHT -> Icons.Rounded.SwapHoriz
+      VideoTransitionType.WIPE_LEFT -> Icons.Rounded.ContentCut
+      VideoTransitionType.ZOOM_IN -> Icons.Rounded.ZoomIn
+    }
+
+  Box(
+    modifier =
+      modifier
+        .size(48.dp)
+        .clip(CircleShape)
+        .clickable(onClick = onClick)
+        .testTag("video_transition_seam_${outgoingClip.id}"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Surface(
+      shape = RoundedCornerShape(8.dp),
+      color =
+        when {
+          isSelected -> colors.primary
+          isActive -> colors.primaryContainer
+          else -> colors.surface
+        },
+      border =
+        BorderStroke(
+          width = if (isSelected) 1.5.dp else 1.dp,
+          color =
+            when {
+              isSelected -> colors.onPrimary
+              isActive -> colors.primary
+              else -> colors.outlineVariant
+            },
+        ),
+      shadowElevation = 3.dp,
+      modifier = Modifier.size(26.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = if (isActive) icon else Icons.Rounded.AutoAwesome,
+          contentDescription = stringResource(R.string.video_editor_transition_cd),
+          tint =
+            when {
+              isSelected -> colors.onPrimary
+              isActive -> colors.onPrimaryContainer
+              else -> colors.onSurfaceVariant
+            },
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun TimelineTimeRuler(
   totalSeconds: Int,
   dpPerSecond: Float,
@@ -375,8 +633,8 @@ private fun TimelineTimeRuler(
   labelColor: Color,
 ) {
   val totalWidthDp = ((totalSeconds + 2) * dpPerSecond).dp
-  val stepSec = 2
-  val majorStepSec = 10
+  val stepSec = if (dpPerSecond < 40f) 5 else if (dpPerSecond >= 95f) 1 else 2
+  val majorStepSec = if (dpPerSecond < 40f) 10 else 5
 
   Box(
     modifier = Modifier.width(totalWidthDp).height(heightDp),
@@ -385,7 +643,7 @@ private fun TimelineTimeRuler(
       val pxPerSec = dpPerSecond.dp.toPx()
       for (sec in 0..totalSeconds step stepSec) {
         val x = sec * pxPerSec
-        val isMajor = sec % majorStepSec == 0 || sec % 5 == 0
+        val isMajor = sec % majorStepSec == 0
         val tickH = if (isMajor) 8.dp.toPx() else 5.dp.toPx()
         drawLine(
           color = tickColor,
@@ -396,8 +654,9 @@ private fun TimelineTimeRuler(
       }
     }
 
+    val labelStep = if (dpPerSecond < 40f) 10 else if (dpPerSecond >= 95f) 5 else 10
     for (sec in 0..totalSeconds step 5) {
-      if (sec == 0 || sec % 10 == 0) {
+      if (sec == 0 || sec % labelStep == 0) {
         val offsetX = (sec * dpPerSecond + 4f).dp
         Text(
           text = stringResource(R.string.video_editor_ruler_seconds_format, sec),
@@ -418,6 +677,7 @@ private fun VideoClipTrackSegment(
   clip: VideoClipSegment,
   clipIndex: Int,
   clipCount: Int,
+  dpPerSecond: Dp,
   widthDp: Dp,
   isSelected: Boolean,
   showTrimHandles: Boolean,
@@ -455,7 +715,7 @@ private fun VideoClipTrackSegment(
 
   val shape = RoundedCornerShape(9.dp)
   val pxPerSourceMs =
-    with(density) { (56.dp.toPx() / 1000f) / clip.speed.coerceAtLeast(VideoTimelineUtils.MIN_SPEED) }
+    with(density) { (dpPerSecond.toPx() / 1000f) / clip.speed.coerceAtLeast(VideoTimelineUtils.MIN_SPEED) }
   val clipWidthPx = with(density) { effectiveWidthDp.toPx() }
 
   val currentClip by rememberUpdatedState(clip)

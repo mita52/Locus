@@ -41,11 +41,13 @@ import com.example.data.VideoCaptionLayoutSpec
 import com.example.data.VideoCaptionOverlay
 import com.example.data.VideoClipContextTool
 import com.example.data.VideoClipSegment
+import com.example.data.VideoClipTransition
 import com.example.data.VideoEditorDocumentState
 import com.example.data.VideoEditorEngine
 import com.example.data.VideoEditorHistoryState
 import com.example.data.VideoEditorRootTab
 import com.example.data.VideoTimelineUtils
+import com.example.data.VideoTransitionType
 import com.example.ui.editor.VideoEditorScreen
 import com.example.ui.editor.VideoEditorTimeline
 import com.example.ui.viewers.VideoPlayerScreen
@@ -1142,5 +1144,166 @@ class VideoEditorComprehensiveTest {
     val overlappingPreview =
       VideoEditorEngine.buildComposition(overlappingDoc, includeOverlays = false, forPreview = true, context = context)
     assertEquals(3, overlappingPreview.sequences.size)
+  }
+
+  @Test
+  fun `transitions clamp durations preserve seam state and normalize on split reorder delete`() {
+    val clip1 = VideoClipSegment(id = 1L, uriString = "/tmp/1.mp4", displayName = "1.mp4", sourceDurationMs = 4_000L)
+    val clip2 = VideoClipSegment(id = 2L, uriString = "/tmp/2.mp4", displayName = "2.mp4", sourceDurationMs = 1_000L)
+    val clip3 = VideoClipSegment(id = 3L, uriString = "/tmp/3.mp4", displayName = "3.mp4", sourceDurationMs = 5_000L)
+    var doc = VideoTimelineUtils.appendClips(VideoEditorDocumentState(clips = listOf(clip1)), listOf(clip2, clip3))
+    assertEquals(3, doc.clips.size)
+
+    // Configure transition on seam 1->2
+    doc =
+      VideoTimelineUtils.updateClipTransition(
+        doc = doc,
+        outgoingClipId = 1L,
+        transition = VideoClipTransition(VideoTransitionType.CROSSFADE, 1_500L),
+      )
+    assertTrue(doc.hasActiveTransitions)
+    assertTrue(doc.hasChangesAgainst(null))
+    // Effective transition clamped to 80% of shortest neighbor (1000ms * 0.8 = 800ms)
+    assertEquals(800L, VideoTimelineUtils.effectiveTransitionDurationMs(doc.clips[0], doc.clips[1]))
+
+    // Windows computed cleanly
+    val windows = VideoEditorEngine.computeTransitionWindows(doc)
+    assertEquals(1, windows.size)
+    assertEquals(4_000L, windows[0].boundaryMs)
+    assertEquals(800L, windows[0].durationMs)
+
+    // Split clip 1 at 2000ms -> left clip gets NONE, right half inherits CROSSFADE toward clip 2
+    val (splitDoc, rightId) = VideoTimelineUtils.splitClipAtPlayhead(doc, 2_000L, 99L)!!
+    assertEquals(VideoTransitionType.NONE, splitDoc.clips[0].transitionAfter.type)
+    assertEquals(VideoTransitionType.CROSSFADE, splitDoc.clips[1].transitionAfter.type)
+    assertEquals(99L, rightId)
+
+    // Apply all sets transitions on all seams except last clip
+    val allDoc =
+      VideoTimelineUtils.applyTransitionToAllJunctions(
+        splitDoc,
+        VideoClipTransition(VideoTransitionType.FADE_BLACK, 600L),
+      )
+    assertTrue(allDoc.clips.dropLast(1).all { it.transitionAfter.type == VideoTransitionType.FADE_BLACK })
+    assertEquals(VideoTransitionType.NONE, allDoc.clips.last().transitionAfter.type)
+
+    // Reordering last clip clears trailing transition on the new last clip
+    val reordered = VideoTimelineUtils.reorderClip(allDoc, 99L, allDoc.clips.lastIndex)
+    assertEquals(VideoTransitionType.NONE, reordered.clips.last().transitionAfter.type)
+
+    // Deleting last clip clears trailing transition on new last clip
+    val (afterDelete, _) = VideoTimelineUtils.deleteClip(allDoc, allDoc.clips.last().id)!!
+    assertEquals(VideoTransitionType.NONE, afterDelete.clips.last().transitionAfter.type)
+  }
+
+  @Test
+  fun `engine builds composition with transitions vertical flip and mixed resolutions`() {
+    val clip1 =
+      VideoClipSegment(
+        id = 1L,
+        uriString = "/tmp/landscape.mp4",
+        displayName = "landscape.mp4",
+        sourceDurationMs = 5_000L,
+        sourceWidthPx = 1920,
+        sourceHeightPx = 1080,
+        flipVertical = true,
+        transitionAfter = VideoClipTransition(VideoTransitionType.SLIDE_LEFT, 700L),
+      )
+    val clip2 =
+      VideoClipSegment(
+        id = 2L,
+        uriString = "/tmp/portrait.mp4",
+        displayName = "portrait.mp4",
+        sourceDurationMs = 4_000L,
+        sourceWidthPx = 720,
+        sourceHeightPx = 1280,
+      )
+    val audio =
+      AudioTrackClip(
+        id = 10L,
+        uriString = "/tmp/bgm.mp3",
+        displayName = "bgm.mp3",
+        sourceDurationMs = 6_000L,
+        fadeInEnabled = true,
+        fadeOutEnabled = true,
+      )
+    val doc = VideoEditorDocumentState(clips = listOf(clip1, clip2), audioClips = listOf(audio))
+
+    assertTrue(VideoEditorEngine.requiresCompositionPlayer(doc))
+    val comp = VideoEditorEngine.buildComposition(doc, includeOverlays = true, forPreview = false, context = context)
+    assertEquals(2, comp.sequences.size)
+    assertEquals(2, comp.sequences[0].editedMediaItems.size)
+    // Flip + audio envelope processors attached
+    assertTrue(comp.sequences[0].editedMediaItems[0].effects.videoEffects.isNotEmpty())
+    assertTrue(comp.sequences[0].editedMediaItems[0].effects.audioProcessors.isNotEmpty())
+    assertTrue(comp.sequences[1].editedMediaItems[0].effects.audioProcessors.isNotEmpty())
+    // Composition effects include normalized Presentation + VideoTransitionGlEffect
+    assertTrue(comp.effects.videoEffects.size >= 2)
+  }
+
+  @Test
+  fun `video editor screen displays vertical dividers transition seam picker zoom and vertical flip`() {
+    val item = createDummyVideoItem("multi_join.mp4")
+
+    composeRule.setContent {
+      MaterialTheme {
+        VideoEditorScreen(
+          item = item,
+          onClose = {},
+          onSaveAsCopy = { _, _, _ -> true },
+          onSaveOverwrite = { _, _ -> true },
+        )
+      }
+    }
+
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithTag("video_editor_stage").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Verify lower block area vertical sidebar divider, vertical grid, and transport/zoom controls exist
+    composeRule.onNodeWithTag("video_timeline_sidebar_divider", useUnmergedTree = true).assertExists()
+    composeRule.onNodeWithTag("video_timeline_vertical_grid", useUnmergedTree = true).assertExists()
+    composeRule.onNodeWithTag("video_transport_prev_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_transport_next_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_timeline_zoom_button").assertIsDisplayed()
+
+    // Toggle zoom scale 1x -> 2x -> 0.5x
+    composeRule.onNodeWithText("1x").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_timeline_zoom_button").performClick()
+    composeRule.onNodeWithText("2x").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_timeline_zoom_button").performClick()
+    composeRule.onNodeWithText("0.5x").assertIsDisplayed()
+
+    // Select clip 1, test vertical flip inside Crop tray, then Copy clip to join two clips
+    composeRule.onNodeWithTag("video_clip_segment_1").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_tool_crop").performScrollTo().performClick()
+    composeRule.onNodeWithTag("editor_flip_vertical_button").performScrollTo().performClick()
+
+    composeRule.onNodeWithTag("video_tool_copy").performScrollTo().performClick()
+    composeRule.waitForIdle()
+
+    // Seam transition pill now appears between Clip 1 and Clip 2!
+    composeRule.onNodeWithTag("video_transition_seam_1", useUnmergedTree = true).performScrollTo().performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("video_transition_context_bar").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_transition_tray").assertIsDisplayed()
+
+    // Pick Crossfade transition -> slider becomes visible -> Apply All -> Done returns to root bar
+    composeRule.onNodeWithTag("video_transition_type_crossfade").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_transition_duration_slider").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("video_transition_apply_all_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("video_contextual_done_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_editor_root_bottom_bar").assertIsDisplayed()
+
+    // Selecting Clip 2 and tapping Transition tool in Clip bar also opens Transition tray
+    composeRule.onNodeWithTag("video_clip_segment_2").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_tool_transition").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_transition_context_bar").assertIsDisplayed()
   }
 }
