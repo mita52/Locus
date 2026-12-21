@@ -279,6 +279,7 @@ data class AppSettings(
   val videoCategoryViewMode: FileViewMode = FileViewMode.GRID,
   val otherCategoryViewMode: FileViewMode = FileViewMode.LIST,
   val showExtensions: Boolean = true,
+  val showHiddenFolders: Boolean = false,
   val showSystemApps: Boolean = false,
   val videoLoopEnabled: Boolean = false,
   val videoSeekSeconds: Int = DEFAULT_VIDEO_SEEK_SECONDS,
@@ -311,6 +312,43 @@ object FileFormatUtils {
   private val VIDEO_VIEWER_EXTENSIONS = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v")
   private val AUDIO_VIEWER_EXTENSIONS = setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus")
   private val TEXT_VIEWER_EXTENSIONS = setOf("txt", "md", "json", "xml", "csv")
+
+  /**
+   * Returns true if a folder name represents a hidden/dot folder (e.g. ".thumbnails", ".cache", ".Trash").
+   */
+  fun isHiddenFolderName(name: String): Boolean {
+    val trimmed = name.trim()
+    return trimmed.startsWith(".") && trimmed != "." && trimmed != ".."
+  }
+
+  /**
+   * Returns true if any directory segment in [path] is a hidden folder.
+   */
+  fun isPathInHiddenFolder(path: String): Boolean {
+    val normalized =
+      path
+        .replace("%2F", "/", ignoreCase = true)
+        .replace('\\', '/')
+    return normalized.split('/').any { segment ->
+      segment.isNotEmpty() && !segment.contains(':') && isHiddenFolderName(segment)
+    }
+  }
+
+  /**
+   * Returns true when [item] is itself a hidden folder or resides inside any hidden folder.
+   */
+  fun isInsideHiddenFolder(item: StorageItem): Boolean {
+    if (item.isDirectory && isHiddenFolderName(item.displayName)) return true
+    return isPathInHiddenFolder(item.parentPath)
+  }
+
+  fun filterHiddenFolders(
+    items: List<StorageItem>,
+    showHiddenFolders: Boolean,
+  ): List<StorageItem> {
+    if (showHiddenFolders) return items
+    return items.filterNot { isInsideHiddenFolder(it) }
+  }
 
   fun detectViewerType(item: StorageItem): ViewerType? {
     if (item.isDirectory) return null

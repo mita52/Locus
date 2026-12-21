@@ -26,8 +26,8 @@ android {
       ?.trim()
       ?.takeIf { it.isNotEmpty() }
 
-    versionCode = overrideVersionCode ?: 4
-    versionName = overrideVersionName ?: "1.3"
+    versionCode = overrideVersionCode ?: 5
+    versionName = overrideVersionName ?: "1.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

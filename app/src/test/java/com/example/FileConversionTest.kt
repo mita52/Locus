@@ -318,8 +318,27 @@ class FileConversionTest {
     assertFalse(ConversionCapabilityAnalyzer.availableTargetsFor(listOf(jpeg)).contains(ConversionTargetFormat.JPG))
     assertFalse(ConversionCapabilityAnalyzer.availableTargetsFor(listOf(png)).contains(ConversionTargetFormat.PNG))
     assertFalse(ConversionCapabilityAnalyzer.availableTargetsFor(listOf(txt)).contains(ConversionTargetFormat.TXT))
-    assertEquals(listOf(ConversionTargetFormat.WAV), ConversionCapabilityAnalyzer.availableTargetsFor(listOf(m4a)))
+    assertEquals(
+      listOf(
+        ConversionTargetFormat.OPUS,
+        ConversionTargetFormat.OGG,
+        ConversionTargetFormat.FLAC,
+        ConversionTargetFormat.WAV,
+      ),
+      ConversionCapabilityAnalyzer.availableTargetsFor(listOf(m4a)),
+    )
     assertFalse(ConversionCapabilityAnalyzer.availableTargetsFor(listOf(mp4)).contains(ConversionTargetFormat.MP4))
+    assertTrue(
+      ConversionCapabilityAnalyzer.availableTargetsFor(listOf(mp4)).containsAll(
+        listOf(
+          ConversionTargetFormat.M4A,
+          ConversionTargetFormat.OPUS,
+          ConversionTargetFormat.OGG,
+          ConversionTargetFormat.FLAC,
+          ConversionTargetFormat.WAV,
+        ),
+      ),
+    )
     assertTrue(ConversionCapabilityAnalyzer.availableTargetsFor(listOf(jpg, png)).contains(ConversionTargetFormat.JPG))
 
     assertTrue(ConversionCapabilityAnalyzer.isSameExtension(jpg, ConversionTargetFormat.JPG))
@@ -634,6 +653,10 @@ class FileConversionTest {
       }
     }
     composeRule.onNodeWithTag("convert_dialog_root").assertIsDisplayed()
+    composeRule.onNodeWithTag("convert_target_opus").performScrollTo().performClick()
+    composeRule.onNodeWithTag("convert_opus_notice").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("convert_target_flac").performScrollTo().performClick()
+    composeRule.onNodeWithTag("convert_flac_notice").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("convert_target_wav").performScrollTo().performClick()
     composeRule.onNodeWithTag("convert_wav_notice").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("convert_output_name_input").performScrollTo().performTextReplacement("track_pcm")

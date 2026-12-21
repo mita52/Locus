@@ -355,14 +355,72 @@ class LocusViewModel(
   private var textViewerJob: Job? = null
   private var conversionJob: Job? = null
 
+  // In-memory cache validity flags (no TTL; invalidated by in-app ops, permission/root changes, or manual refresh).
+  private var hasLoadedCategorySummary = false
+  private var categorySummaryDirty = true
+  private var categorySummaryShowSystemKey: Boolean? = null
+  private var categorySummaryShowHiddenKey: Boolean? = null
+
+  private val cachedCategoryItemsByKey = mutableMapOf<ManagementCategory, List<StorageItem>>()
+  private var categoryItemsDirty = true
+
+  private var hasLoadedTrashItems = false
+  private var trashItemsDirty = true
+
+  private val cachedInstalledAppsByKey = mutableMapOf<Boolean, List<InstalledAppInfo>>()
+  private var installedAppsDirty = true
+
+  private var hasLoadedStorageAnalysis = false
+  private var storageAnalysisDirty = true
+
+  private var lastAccessGranted: Boolean? = null
+  private var lastRootPaths: List<String>? = null
+  private var lastUnmountedSignature: List<String>? = null
+
+  private fun markCachesDirty(
+    filesChanged: Boolean = false,
+    trashChanged: Boolean = false,
+    appsChanged: Boolean = false,
+    analysisChanged: Boolean = false,
+    forceAll: Boolean = false,
+  ) {
+    repository.invalidateCaches(
+      filesChanged = filesChanged,
+      trashChanged = trashChanged,
+      appsChanged = appsChanged,
+      analysisChanged = analysisChanged,
+      forceAll = forceAll,
+    )
+    if (forceAll || filesChanged || trashChanged || appsChanged) {
+      categorySummaryDirty = true
+    }
+    if (forceAll || filesChanged) {
+      categoryItemsDirty = true
+      cachedCategoryItemsByKey.clear()
+    }
+    if (forceAll || trashChanged) {
+      trashItemsDirty = true
+    }
+    if (forceAll || appsChanged) {
+      installedAppsDirty = true
+      cachedInstalledAppsByKey.clear()
+    }
+    if (forceAll || analysisChanged || filesChanged || trashChanged || appsChanged) {
+      storageAnalysisDirty = true
+    }
+  }
+
   init {
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { settings ->
         val previous = _uiState.value.appSettings
         val previousShowSystem = previous.showSystemApps
         val sortChanged = previous.sortBy != settings.sortBy || previous.sortOrder != settings.sortOrder
+        val hiddenChanged = previous.showHiddenFolders != settings.showHiddenFolders
+        var pendingFolderSearch: Pair<String, String>? = null
+        var pendingGlobalSearch: String? = null
         _uiState.update { state ->
-          if (!sortChanged) {
+          if (!sortChanged && !hiddenChanged) {
             state.copy(
               appSettings = settings,
               hasLoadedSettings = true,
@@ -371,17 +429,38 @@ class LocusViewModel(
           } else {
             val updatedFiltered =
               if (state.searchQuery.isNotBlank()) {
+                if (hiddenChanged) {
+                  val path = state.currentFolderNode?.path
+                  if (path != null) {
+                    pendingFolderSearch = path to state.searchQuery
+                  }
+                }
                 FileFormatUtils.sortStorageItems(
-                  state.filteredItems,
+                  FileFormatUtils.filterHiddenFolders(
+                    state.filteredItems,
+                    settings.showHiddenFolders,
+                  ),
                   settings.sortBy,
                   settings.sortOrder,
                 )
               } else {
-                filterItems(state.allItems, state.searchQuery, settings.sortBy, settings.sortOrder)
+                filterItems(
+                  state.allItems,
+                  state.searchQuery,
+                  settings.sortBy,
+                  settings.sortOrder,
+                  settings.showHiddenFolders,
+                )
               }
+            if (hiddenChanged && state.globalSearchQuery.isNotBlank()) {
+              pendingGlobalSearch = state.globalSearchQuery
+            }
             val updatedGlobalSearch =
               FileFormatUtils.sortStorageItems(
-                state.globalSearchResults,
+                FileFormatUtils.filterHiddenFolders(
+                  state.globalSearchResults,
+                  settings.showHiddenFolders,
+                ),
                 settings.sortBy,
                 settings.sortOrder,
               )
@@ -393,7 +472,16 @@ class LocusViewModel(
                 query = state.categorySearchQuery,
                 sortBy = settings.sortBy,
                 sortOrder = settings.sortOrder,
+                showHiddenFolders = settings.showHiddenFolders,
               )
+            val nextSelectedPaths =
+              if (hiddenChanged && !settings.showHiddenFolders) {
+                val visiblePaths =
+                  (updatedFiltered + categoryFiltered).map { it.path }.toSet()
+                state.selectedItemPaths.intersect(visiblePaths)
+              } else {
+                state.selectedItemPaths
+              }
             state.copy(
               appSettings = settings,
               hasLoadedSettings = true,
@@ -403,6 +491,7 @@ class LocusViewModel(
               selectedCategoryFolderPath = resolvedFolder,
               categoryFolderGroups = groups,
               filteredCategoryItems = categoryFiltered,
+              selectedItemPaths = nextSelectedPaths,
               filteredInstalledApps =
                 filterInstalledApps(
                   state.installedApps,
@@ -419,12 +508,21 @@ class LocusViewModel(
             )
           }
         }
-        if (previousShowSystem != settings.showSystemApps &&
-          _uiState.value.selectedTab == MainTab.FILE_MANAGEMENT
-        ) {
-          loadCategorySummary()
-          if (_uiState.value.selectedCategory == ManagementCategory.APPS) {
-            loadInstalledApps(settings.showSystemApps)
+        pendingFolderSearch?.let { (path, q) ->
+          startFolderSearch(directoryPath = path, query = q)
+        }
+        pendingGlobalSearch?.let { q ->
+          startGlobalSearch(query = q)
+        }
+        if (previousShowSystem != settings.showSystemApps || hiddenChanged) {
+          categorySummaryDirty = true
+          if (_uiState.value.selectedTab == MainTab.FILE_MANAGEMENT) {
+            loadCategorySummary(forceRefresh = false)
+            if (previousShowSystem != settings.showSystemApps &&
+              _uiState.value.selectedCategory == ManagementCategory.APPS
+            ) {
+              loadInstalledApps(settings.showSystemApps, forceRefresh = false)
+            }
           }
         }
       }
@@ -469,10 +567,10 @@ class LocusViewModel(
     if (tab == MainTab.FILE_MANAGEMENT) {
       val currentCat = _uiState.value.selectedCategory
       when (currentCat) {
-        null -> loadCategorySummary()
-        ManagementCategory.TRASH -> loadTrashItems()
-        ManagementCategory.APPS -> loadInstalledApps()
-        else -> loadCategoryFiles(currentCat)
+        null -> loadCategorySummary(forceRefresh = false)
+        ManagementCategory.TRASH -> loadTrashItems(forceRefresh = false)
+        ManagementCategory.APPS -> loadInstalledApps(forceRefresh = false)
+        else -> loadCategoryFiles(currentCat, forceRefresh = false)
       }
     }
   }
@@ -509,7 +607,7 @@ class LocusViewModel(
         storageAnalysisError = null,
       )
     }
-    refreshStorageAnalysis()
+    refreshStorageAnalysis(forceRefresh = false)
   }
 
   fun closeStorageAnalysis() {
@@ -521,7 +619,22 @@ class LocusViewModel(
     }
   }
 
-  fun refreshStorageAnalysis() {
+  fun refreshStorageAnalysis(forceRefresh: Boolean = true) {
+    if (!forceRefresh &&
+      hasLoadedStorageAnalysis &&
+      !storageAnalysisDirty &&
+      _uiState.value.storageAnalysisReport != null
+    ) {
+      return
+    }
+    if (forceRefresh) {
+      markCachesDirty(
+        filesChanged = true,
+        trashChanged = true,
+        appsChanged = true,
+        analysisChanged = true,
+      )
+    }
     storageAnalysisJob?.cancel()
     storageAnalysisJob =
       viewModelScope.launch {
@@ -529,6 +642,8 @@ class LocusViewModel(
         repository
           .analyzeStorage()
           .onSuccess { report ->
+            hasLoadedStorageAnalysis = true
+            storageAnalysisDirty = false
             _uiState.update {
               it.copy(
                 storageAnalysisReport = report,
@@ -695,6 +810,10 @@ class LocusViewModel(
     viewModelScope.launch { settingsRepository.setShowExtensions(show) }
   }
 
+  fun updateShowHiddenFolders(show: Boolean) {
+    viewModelScope.launch { settingsRepository.setShowHiddenFolders(show) }
+  }
+
   fun updateShowSystemApps(show: Boolean) {
     viewModelScope.launch { settingsRepository.setShowSystemApps(show) }
   }
@@ -753,7 +872,16 @@ class LocusViewModel(
       val unmounted = repository.getUnmountedExternalVolumes()
       val hasAnyAccess = granted || roots.isNotEmpty()
 
+      val rootPaths = roots.map { it.path }
+      val unmountedSig = unmounted.map { "${it.id}:${it.displayName}:${it.isRemovable}:${it.isUsb}" }
+      val accessChanged = lastAccessGranted != granted || lastRootPaths != rootPaths
+      val unmountedChanged = lastUnmountedSignature != unmountedSig
+
       if (!hasAnyAccess) {
+        lastAccessGranted = granted
+        lastRootPaths = emptyList()
+        lastUnmountedSignature = unmountedSig
+        markCachesDirty(forceAll = true)
         _uiState.update {
           it.copy(
             hasPermission = false,
@@ -771,6 +899,22 @@ class LocusViewModel(
           )
         }
         return@launch
+      }
+
+      val isFirstCheck = lastAccessGranted == null && lastRootPaths == null
+      if (!accessChanged) {
+        if (unmountedChanged) {
+          lastUnmountedSignature = unmountedSig
+          _uiState.update { it.copy(unmountedExternalVolumes = unmounted) }
+        }
+        return@launch
+      }
+
+      lastAccessGranted = granted
+      lastRootPaths = rootPaths
+      lastUnmountedSignature = unmountedSig
+      if (!isFirstCheck) {
+        markCachesDirty(forceAll = true)
       }
 
       val wasAlreadyActive = _uiState.value.activeRoot != null
@@ -793,10 +937,15 @@ class LocusViewModel(
       }
 
       if (_uiState.value.selectedTab == MainTab.FILE_MANAGEMENT) {
-        loadCategorySummary()
+        when (val cat = _uiState.value.selectedCategory) {
+          null -> loadCategorySummary(forceRefresh = false)
+          ManagementCategory.TRASH -> loadTrashItems(forceRefresh = false)
+          ManagementCategory.APPS -> loadInstalledApps(forceRefresh = false)
+          else -> loadCategoryFiles(cat, forceRefresh = false)
+        }
       }
       if (_uiState.value.isStorageAnalysisOpen) {
-        refreshStorageAnalysis()
+        refreshStorageAnalysis(forceRefresh = false)
       }
     }
   }
@@ -837,6 +986,10 @@ class LocusViewModel(
         .onSuccess { addedRoot ->
           val roots = repository.getStorageRoots()
           val unmounted = repository.getUnmountedExternalVolumes()
+          lastRootPaths = roots.map { it.path }
+          lastUnmountedSignature =
+            unmounted.map { "${it.id}:${it.displayName}:${it.isRemovable}:${it.isUsb}" }
+          markCachesDirty(forceAll = true)
           _uiState.update {
             it.copy(
               storageRoots = roots,
@@ -870,6 +1023,10 @@ class LocusViewModel(
       repository.releaseSafTree(treeUri)
       val roots = repository.getStorageRoots()
       val unmounted = repository.getUnmountedExternalVolumes()
+      lastRootPaths = roots.map { it.path }
+      lastUnmountedSignature =
+        unmounted.map { "${it.id}:${it.displayName}:${it.isRemovable}:${it.isUsb}" }
+      markCachesDirty(forceAll = true)
       val switchingAway = _uiState.value.activeRoot?.path == root.path
       _uiState.update {
         it.copy(
@@ -1062,6 +1219,7 @@ class LocusViewModel(
           query,
           state.appSettings.sortBy,
           state.appSettings.sortOrder,
+          state.appSettings.showHiddenFolders,
         )
       state.copy(
         searchQuery = query,
@@ -1129,7 +1287,10 @@ class LocusViewModel(
               }
               val sorted =
                 FileFormatUtils.sortStorageItems(
-                  matches,
+                  FileFormatUtils.filterHiddenFolders(
+                    matches,
+                    state.appSettings.showHiddenFolders,
+                  ),
                   state.appSettings.sortBy,
                   state.appSettings.sortOrder,
                 )
@@ -1188,7 +1349,10 @@ class LocusViewModel(
               if (state.globalSearchQuery != query) return@update state
               val sorted =
                 FileFormatUtils.sortStorageItems(
-                  matches,
+                  FileFormatUtils.filterHiddenFolders(
+                    matches,
+                    state.appSettings.showHiddenFolders,
+                  ),
                   state.appSettings.sortBy,
                   state.appSettings.sortOrder,
                 )
@@ -1955,14 +2119,48 @@ class LocusViewModel(
   suspend fun loadPickerDirectory(directoryPath: String): Result<List<StorageItem>> =
     repository.listChildren(directoryPath).map { items ->
       val settings = _uiState.value.appSettings
-      FileFormatUtils.sortStorageItems(items, settings.sortBy, settings.sortOrder)
+      val visible = FileFormatUtils.filterHiddenFolders(items, settings.showHiddenFolders)
+      FileFormatUtils.sortStorageItems(visible, settings.sortBy, settings.sortOrder)
     }
 
   suspend fun loadPickerCategoryFiles(category: ManagementCategory): Result<List<StorageItem>> =
     repository.scanCategoryFiles(category).map { items ->
       val settings = _uiState.value.appSettings
-      FileFormatUtils.sortStorageItems(items, settings.sortBy, settings.sortOrder)
+      val visible = FileFormatUtils.filterHiddenFolders(items, settings.showHiddenFolders)
+      FileFormatUtils.sortStorageItems(visible, settings.sortBy, settings.sortOrder)
     }
+
+  suspend fun searchPickerAllStorage(query: String): Result<List<StorageItem>> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return Result.success(emptyList())
+    val storageResult = repository.searchAllStorage(trimmed)
+    val settings = _uiState.value.appSettings
+    val baseList = storageResult.getOrNull().orEmpty()
+    val combined =
+      if (!repository.hasAllFilesAccess()) {
+        val mediaMatches =
+          listOf(
+            ManagementCategory.IMAGES,
+            ManagementCategory.DOCUMENTS,
+            ManagementCategory.AUDIO,
+            ManagementCategory.VIDEOS,
+          ).flatMap { cat ->
+            repository.scanCategoryFiles(cat).getOrNull().orEmpty()
+          }.filter { item ->
+            !item.isDirectory && FileFormatUtils.matchesSearchQuery(item, trimmed)
+          }
+        (baseList + mediaMatches).distinctBy { it.path }
+      } else {
+        baseList
+      }
+    if (storageResult.isFailure && combined.isEmpty()) {
+      return storageResult
+    }
+    val visible = FileFormatUtils.filterHiddenFolders(combined, settings.showHiddenFolders)
+    return Result.success(
+      FileFormatUtils.sortStorageItems(visible, settings.sortBy, settings.sortOrder),
+    )
+  }
 
   fun selectConvertWorkspaceItems(items: List<StorageItem>, replaceExisting: Boolean = true) {
     val fileTargets = items.filter { !it.isDirectory }
@@ -2206,11 +2404,12 @@ class LocusViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(contextMenuFile = null, selectedItemPaths = emptySet()) }
       val result = repository.moveToTrash(items)
-      refreshCurrentListing()
       if (result.succeededCount > 0) {
+        markCachesDirty(filesChanged = true, trashChanged = true)
         items.forEach { FileThumbnailLoader.invalidate(it.path) }
+        refreshCurrentListing()
         if (_uiState.value.isStorageAnalysisOpen) {
-          refreshStorageAnalysis()
+          refreshStorageAnalysis(forceRefresh = false)
         }
         if (_uiState.value.isCollectionsOpen) {
           _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
@@ -2271,10 +2470,11 @@ class LocusViewModel(
               if (state.selectedFileDetails?.item?.path == item.path) null else state.selectedFileDetails,
           )
         }
+        markCachesDirty(filesChanged = true, trashChanged = true)
         FileThumbnailLoader.invalidate(item.path)
         refreshCurrentListing()
         if (_uiState.value.isStorageAnalysisOpen) {
-          refreshStorageAnalysis()
+          refreshStorageAnalysis(forceRefresh = false)
         }
         if (_uiState.value.isCollectionsOpen) {
           _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
@@ -2296,7 +2496,13 @@ class LocusViewModel(
     }
   }
 
-  fun loadTrashItems() {
+  fun loadTrashItems(forceRefresh: Boolean = true) {
+    if (!forceRefresh && hasLoadedTrashItems && !trashItemsDirty) {
+      return
+    }
+    if (forceRefresh) {
+      markCachesDirty(trashChanged = true)
+    }
     trashLoadJob?.cancel()
     trashLoadJob =
       viewModelScope.launch {
@@ -2304,6 +2510,8 @@ class LocusViewModel(
         repository
           .listTrashItems()
           .onSuccess { entries ->
+            hasLoadedTrashItems = true
+            trashItemsDirty = false
             _uiState.update { state ->
               val sorted =
                 FileFormatUtils.sortTrashedEntries(
@@ -2362,16 +2570,15 @@ class LocusViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(selectedTrashIds = emptySet()) }
       val result = repository.restoreTrashItems(entries)
-      loadTrashItems()
-      loadCategorySummary()
-      if (_uiState.value.activeRoot != null) {
-        retryCurrentFolder()
-      }
-
       if (result.succeededCount > 0) {
+        markCachesDirty(filesChanged = true, trashChanged = true)
+        loadTrashItems(forceRefresh = false)
+        if (_uiState.value.selectedTab == MainTab.MAIN_STORAGE && _uiState.value.activeRoot != null) {
+          retryCurrentFolder()
+        }
         entries.forEach { FileThumbnailLoader.invalidate(it.originalPath) }
         if (_uiState.value.isStorageAnalysisOpen) {
-          refreshStorageAnalysis()
+          refreshStorageAnalysis(forceRefresh = false)
         }
         activityRepository.logActivity(
           actionType = ActivityActionType.RESTORE_FROM_TRASH,
@@ -2413,9 +2620,12 @@ class LocusViewModel(
     _uiState.update { it.copy(pendingPermanentDelete = null, selectedTrashIds = emptySet()) }
     viewModelScope.launch {
       val result = repository.permanentlyDeleteTrashItems(entries)
-      loadTrashItems()
-      loadCategorySummary()
       if (result.succeededCount > 0) {
+        markCachesDirty(trashChanged = true)
+        loadTrashItems(forceRefresh = false)
+        if (_uiState.value.isStorageAnalysisOpen) {
+          refreshStorageAnalysis(forceRefresh = false)
+        }
         activityRepository.logActivity(
           actionType = ActivityActionType.DELETE_PERMANENTLY,
           title =
@@ -2444,21 +2654,46 @@ class LocusViewModel(
 
   // --- File Management Categories & Installed Apps ---
 
-  fun loadCategorySummary() {
+  fun loadCategorySummary(forceRefresh: Boolean = true) {
     val includeSystem = _uiState.value.appSettings.showSystemApps
+    val showHidden = _uiState.value.appSettings.showHiddenFolders
+    if (!forceRefresh &&
+      hasLoadedCategorySummary &&
+      !categorySummaryDirty &&
+      categorySummaryShowSystemKey == includeSystem &&
+      categorySummaryShowHiddenKey == showHidden
+    ) {
+      return
+    }
+    if (forceRefresh) {
+      markCachesDirty(filesChanged = true, trashChanged = true, appsChanged = true)
+    }
     categorySummaryJob?.cancel()
     categorySummaryJob =
       viewModelScope.launch {
         _uiState.update { it.copy(isLoadingCategorySummary = true) }
         repository
-          .scanCategorySummary(includeSystem)
+          .scanCategorySummary(includeSystem, showHidden)
           .onSuccess { counts ->
+            hasLoadedCategorySummary = true
+            categorySummaryDirty = false
+            categorySummaryShowSystemKey = includeSystem
+            categorySummaryShowHiddenKey = showHidden
             _uiState.update { it.copy(categoryCounts = counts, isLoadingCategorySummary = false) }
           }
           .onFailure {
             _uiState.update { it.copy(isLoadingCategorySummary = false) }
           }
       }
+  }
+
+  fun refreshActiveCategory() {
+    when (val category = _uiState.value.selectedCategory) {
+      null -> loadCategorySummary(forceRefresh = true)
+      ManagementCategory.TRASH -> loadTrashItems(forceRefresh = true)
+      ManagementCategory.APPS -> loadInstalledApps(forceRefresh = true)
+      else -> loadCategoryFiles(category, forceRefresh = true)
+    }
   }
 
   fun openCategory(category: ManagementCategory) {
@@ -2477,9 +2712,9 @@ class LocusViewModel(
       )
     }
     when (category) {
-      ManagementCategory.TRASH -> loadTrashItems()
-      ManagementCategory.APPS -> loadInstalledApps()
-      else -> loadCategoryFiles(category)
+      ManagementCategory.TRASH -> loadTrashItems(forceRefresh = false)
+      ManagementCategory.APPS -> loadInstalledApps(forceRefresh = false)
+      else -> loadCategoryFiles(category, forceRefresh = false)
     }
   }
 
@@ -2500,7 +2735,7 @@ class LocusViewModel(
         categoryErrorMessage = null,
       )
     }
-    loadCategorySummary()
+    loadCategorySummary(forceRefresh = false)
   }
 
   fun openCategoryFolder(folderPath: String) {
@@ -2513,6 +2748,7 @@ class LocusViewModel(
           query = state.categorySearchQuery,
           sortBy = state.appSettings.sortBy,
           sortOrder = state.appSettings.sortOrder,
+          showHiddenFolders = state.appSettings.showHiddenFolders,
         )
       state.copy(
         selectedCategoryFolderPath = resolvedFolder,
@@ -2534,6 +2770,7 @@ class LocusViewModel(
           query = state.categorySearchQuery,
           sortBy = state.appSettings.sortBy,
           sortOrder = state.appSettings.sortOrder,
+          showHiddenFolders = state.appSettings.showHiddenFolders,
         )
       state.copy(
         selectedCategoryFolderPath = resolvedFolder,
@@ -2567,6 +2804,7 @@ class LocusViewModel(
             query = query,
             sortBy = state.appSettings.sortBy,
             sortOrder = state.appSettings.sortOrder,
+            showHiddenFolders = state.appSettings.showHiddenFolders,
           )
         state.copy(
           categorySearchQuery = query,
@@ -2578,8 +2816,33 @@ class LocusViewModel(
     }
   }
 
-  fun loadInstalledApps(includeSystemOverride: Boolean? = null) {
+  fun loadInstalledApps(
+    includeSystemOverride: Boolean? = null,
+    forceRefresh: Boolean = true,
+  ) {
     val includeSystem = includeSystemOverride ?: _uiState.value.appSettings.showSystemApps
+    if (!forceRefresh && !installedAppsDirty) {
+      cachedInstalledAppsByKey[includeSystem]?.let { cached ->
+        _uiState.update { state ->
+          state.copy(
+            installedApps = cached,
+            filteredInstalledApps =
+              filterInstalledApps(
+                cached,
+                state.categorySearchQuery,
+                state.appSettings.sortBy,
+                state.appSettings.sortOrder,
+              ),
+            isLoadingInstalledApps = false,
+            categoryErrorMessage = null,
+          )
+        }
+        return
+      }
+    }
+    if (forceRefresh) {
+      markCachesDirty(appsChanged = true)
+    }
     installedAppsJob?.cancel()
     installedAppsJob =
       viewModelScope.launch {
@@ -2587,6 +2850,8 @@ class LocusViewModel(
         repository
           .listInstalledApps(includeSystem)
           .onSuccess { apps ->
+            installedAppsDirty = false
+            cachedInstalledAppsByKey[includeSystem] = apps
             _uiState.update { state ->
               state.copy(
                 installedApps = apps,
@@ -2632,7 +2897,39 @@ class LocusViewModel(
     _uiState.update { it.copy(selectedAppDetails = null) }
   }
 
-  private fun loadCategoryFiles(category: ManagementCategory) {
+  private fun loadCategoryFiles(
+    category: ManagementCategory,
+    forceRefresh: Boolean = true,
+  ) {
+    if (!forceRefresh && !categoryItemsDirty) {
+      cachedCategoryItemsByKey[category]?.let { cached ->
+        _uiState.update { state ->
+          if (state.selectedCategory != category) return@update state
+          val (resolvedFolder, groups, filtered) =
+            applyCategoryState(
+              category = category,
+              items = cached,
+              selectedFolderPath = state.selectedCategoryFolderPath,
+              query = state.categorySearchQuery,
+              sortBy = state.appSettings.sortBy,
+              sortOrder = state.appSettings.sortOrder,
+              showHiddenFolders = state.appSettings.showHiddenFolders,
+            )
+          state.copy(
+            categoryItems = cached,
+            selectedCategoryFolderPath = resolvedFolder,
+            categoryFolderGroups = groups,
+            filteredCategoryItems = filtered,
+            isLoadingCategoryItems = false,
+            categoryErrorMessage = null,
+          )
+        }
+        return
+      }
+    }
+    if (forceRefresh) {
+      markCachesDirty(filesChanged = true)
+    }
     categoryItemsJob?.cancel()
     categoryItemsJob =
       viewModelScope.launch {
@@ -2640,6 +2937,8 @@ class LocusViewModel(
         repository
           .scanCategoryFiles(category)
           .onSuccess { items ->
+            categoryItemsDirty = false
+            cachedCategoryItemsByKey[category] = items
             _uiState.update { state ->
               if (state.selectedCategory != category) return@update state
               val (resolvedFolder, groups, filtered) =
@@ -2650,6 +2949,7 @@ class LocusViewModel(
                   query = state.categorySearchQuery,
                   sortBy = state.appSettings.sortBy,
                   sortOrder = state.appSettings.sortOrder,
+                  showHiddenFolders = state.appSettings.showHiddenFolders,
                 )
               state.copy(
                 categoryItems = items,
@@ -2679,14 +2979,20 @@ class LocusViewModel(
     query: String,
     sortBy: SortBy,
     sortOrder: SortOrder,
+    showHiddenFolders: Boolean,
   ): Triple<String?, List<CategoryFolderGroup>, List<StorageItem>> {
     if (category == null) {
       return Triple(null, emptyList(), emptyList())
     }
+    val visibleItems = FileFormatUtils.filterHiddenFolders(items, showHiddenFolders)
     if (!category.isFolderGrouped) {
-      return Triple(null, emptyList(), filterItems(items, query, sortBy, sortOrder))
+      return Triple(
+        null,
+        emptyList(),
+        filterItems(visibleItems, query, sortBy, sortOrder, showHiddenFolders = true),
+      )
     }
-    val groups = FileFormatUtils.groupItemsByFolder(items, sortBy, sortOrder)
+    val groups = FileFormatUtils.groupItemsByFolder(visibleItems, sortBy, sortOrder)
     val resolvedFolder =
       if (selectedFolderPath != null && groups.any { it.folderPath == selectedFolderPath }) {
         selectedFolderPath
@@ -2695,11 +3001,15 @@ class LocusViewModel(
       }
     val scopedItems =
       if (resolvedFolder != null) {
-        items.filter { it.parentPath == resolvedFolder }
+        visibleItems.filter { it.parentPath == resolvedFolder }
       } else {
-        items
+        visibleItems
       }
-    return Triple(resolvedFolder, groups, filterItems(scopedItems, query, sortBy, sortOrder))
+    return Triple(
+      resolvedFolder,
+      groups,
+      filterItems(scopedItems, query, sortBy, sortOrder, showHiddenFolders = true),
+    )
   }
 
   // --- Transfer Picker & Execution (Move / Copy, Cross-Storage) ---
@@ -2970,11 +3280,11 @@ class LocusViewModel(
         )
       }
 
-      refreshCurrentListing()
-
       if (succeeded > 0) {
+        markCachesDirty(filesChanged = true)
+        refreshCurrentListing()
         if (picker.mode == TransferMode.MOVE && _uiState.value.isStorageAnalysisOpen) {
-          refreshStorageAnalysis()
+          refreshStorageAnalysis(forceRefresh = false)
         }
         if (_uiState.value.isCollectionsOpen) {
           _uiState.value.activeCollectionId?.let { openCollectionDetail(it) }
@@ -3007,17 +3317,17 @@ class LocusViewModel(
   }
 
   private fun refreshCurrentListing() {
+    markCachesDirty(filesChanged = true)
     if (_uiState.value.selectedTab == MainTab.MAIN_STORAGE) {
       retryCurrentFolder()
     } else {
-      _uiState.value.selectedCategory?.let { cat ->
-        when (cat) {
-          ManagementCategory.TRASH -> loadTrashItems()
-          ManagementCategory.APPS -> loadInstalledApps()
-          else -> loadCategoryFiles(cat)
-        }
+      val cat = _uiState.value.selectedCategory
+      when (cat) {
+        null -> loadCategorySummary(forceRefresh = false)
+        ManagementCategory.TRASH -> loadTrashItems(forceRefresh = false)
+        ManagementCategory.APPS -> loadInstalledApps(forceRefresh = false)
+        else -> loadCategoryFiles(cat, forceRefresh = false)
       }
-      loadCategorySummary()
     }
     val activeGlobalQuery = _uiState.value.globalSearchQuery
     if (activeGlobalQuery.isNotBlank()) {
@@ -3055,6 +3365,7 @@ class LocusViewModel(
                 state.searchQuery,
                 state.appSettings.sortBy,
                 state.appSettings.sortOrder,
+                state.appSettings.showHiddenFolders,
               ),
             selectedItemPaths =
               if (state.searchQuery.isNotBlank()) {
@@ -3097,10 +3408,15 @@ class LocusViewModel(
             _uiState.update { state ->
               val currentPicker = state.movePickerState ?: return@update state
               if (currentPicker.currentTargetNode.path != directoryPath) return@update state
+              val visibleFolders =
+                FileFormatUtils.filterHiddenFolders(
+                  folders,
+                  state.appSettings.showHiddenFolders,
+                )
               state.copy(
                 movePickerState =
                   currentPicker.copy(
-                    pickerFolders = folders,
+                    pickerFolders = visibleFolders,
                     isLoadingFolders = false,
                     pickerError = null,
                   ),
@@ -3581,13 +3897,15 @@ class LocusViewModel(
     query: String,
     sortBy: SortBy = SortBy.NAME,
     sortOrder: SortOrder = SortOrder.ASCENDING,
+    showHiddenFolders: Boolean = true,
   ): List<StorageItem> {
+    val visible = FileFormatUtils.filterHiddenFolders(items, showHiddenFolders)
     val trimmed = query.trim()
     val filtered =
       if (trimmed.isEmpty()) {
-        items
+        visible
       } else {
-        items.filter { FileFormatUtils.matchesSearchQuery(it, trimmed) }
+        visible.filter { FileFormatUtils.matchesSearchQuery(it, trimmed) }
       }
     return FileFormatUtils.sortStorageItems(filtered, sortBy, sortOrder)
   }

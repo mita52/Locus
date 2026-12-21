@@ -9,6 +9,14 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +37,8 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
@@ -97,6 +107,7 @@ fun AudioPlayerScreen(
   val typography = MaterialTheme.typography
 
   var isPlaying by remember { mutableStateOf(false) }
+  var isLooping by remember { mutableStateOf(false) }
   var currentPositionMs by remember(item.path) { mutableLongStateOf(0L) }
   var durationMs by rememberSaveable(item.path) { mutableLongStateOf(0L) }
   var isScrubbing by remember { mutableStateOf(false) }
@@ -153,6 +164,10 @@ fun AudioPlayerScreen(
           if (dur > 0L) durationMs = dur
         }
 
+        override fun onRepeatModeChanged(repeatMode: Int) {
+          isLooping = repeatMode == Player.REPEAT_MODE_ONE
+        }
+
         override fun onPlayerError(error: PlaybackException) {
           errorMessage = error.localizedMessage ?: "音声を再生できませんでした"
         }
@@ -166,6 +181,7 @@ fun AudioPlayerScreen(
             controller = mc
             mc.addListener(listener)
             isPlaying = mc.isPlaying
+            isLooping = mc.repeatMode == Player.REPEAT_MODE_ONE
             val pos = mc.currentPosition.coerceAtLeast(0L)
             if (mc.currentMediaItem?.mediaId == item.path && mc.playbackState != Player.STATE_IDLE) {
               currentPositionMs = pos
@@ -196,8 +212,10 @@ fun AudioPlayerScreen(
       mc.currentMediaItem?.mediaId == item.path && mc.playbackState != Player.STATE_IDLE
     if (alreadyLoaded) {
       isPlaying = mc.isPlaying
-      currentPositionMs = mc.currentPosition.coerceAtLeast(0L)
-      val dur = mc.duration
+      isLooping = mc.repeatMode == Player.REPEAT_MODE_ONE
+      val loadedPos = mc.currentPosition.coerceAtLeast(0L)
+      currentPositionMs = loadedPos
+      val dur = mc.duration.takeIf { it > 0L } ?: 0L
       if (dur > 0L) durationMs = dur
       AudioPlaybackStateHolder.setActiveTrack(
         item = item,
@@ -205,6 +223,9 @@ fun AudioPlayerScreen(
         artist = tags.artist,
         album = tags.album,
         isPlaying = mc.isPlaying,
+        currentPositionMs = loadedPos,
+        durationMs = dur,
+        isLooping = isLooping,
       )
       return@LaunchedEffect
     }
@@ -225,6 +246,8 @@ fun AudioPlayerScreen(
         .setMediaMetadata(metadataBuilder.build())
         .build()
 
+    val repeatEnabled = mc.repeatMode == Player.REPEAT_MODE_ONE
+    isLooping = repeatEnabled
     mc.setMediaItem(mediaItem)
     mc.prepare()
     mc.playWhenReady = true
@@ -235,6 +258,9 @@ fun AudioPlayerScreen(
       artist = tags.artist,
       album = tags.album,
       isPlaying = true,
+      currentPositionMs = 0L,
+      durationMs = 0L,
+      isLooping = repeatEnabled,
     )
   }
 
@@ -246,6 +272,7 @@ fun AudioPlayerScreen(
         currentPositionMs = pos
         val dur = mc.duration
         if (dur > 0L) durationMs = dur
+        AudioPlaybackStateHolder.updateProgress(pos, dur.coerceAtLeast(0L))
       }
       delay(250L)
     }
@@ -272,7 +299,10 @@ fun AudioPlayerScreen(
     onShare = { onShare(item) },
   ) { modifier ->
     Box(
-      modifier = modifier.background(colors.background).padding(24.dp).testTag("audio_player_root"),
+      modifier =
+        modifier.background(colors.background)
+          .padding(horizontal = 16.dp, vertical = 24.dp)
+          .testTag("audio_player_root"),
       contentAlignment = Alignment.Center,
     ) {
       if (errorMessage != null) {
@@ -304,7 +334,7 @@ fun AudioPlayerScreen(
           modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
         ) {
           Column(
-            modifier = Modifier.fillMaxWidth().padding(28.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
             Box(
@@ -360,20 +390,6 @@ fun AudioPlayerScreen(
               color = colors.onSurfaceVariant,
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Surface(
-              color = colors.primaryContainer.copy(alpha = 0.65f),
-              shape = RoundedCornerShape(999.dp),
-            ) {
-              Text(
-                text = stringResource(R.string.audio_background_active),
-                style = typography.labelSmall,
-                color = colors.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-              )
-            }
-
             Spacer(modifier = Modifier.height(20.dp))
 
             val activePos = if (isScrubbing) scrubPositionMs else currentPositionMs
@@ -388,6 +404,7 @@ fun AudioPlayerScreen(
               onValueChangeFinished = {
                 controller?.seekTo(scrubPositionMs)
                 currentPositionMs = scrubPositionMs
+                AudioPlaybackStateHolder.updateProgress(scrubPositionMs, durationMs)
                 isScrubbing = false
               },
               enabled = controller != null,
@@ -414,9 +431,12 @@ fun AudioPlayerScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             Row(
-              horizontalArrangement = Arrangement.spacedBy(20.dp),
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
               verticalAlignment = Alignment.CenterVertically,
             ) {
+              Spacer(modifier = Modifier.size(48.dp))
+
               IconButton(
                 onClick = {
                   val mc = controller ?: return@IconButton
@@ -427,7 +447,7 @@ fun AudioPlayerScreen(
               ) {
                 Icon(
                   imageVector = Icons.Rounded.Replay10,
-                  contentDescription = null,
+                  contentDescription = stringResource(R.string.audio_replay_10_cd),
                   tint = colors.onSurface,
                   modifier = Modifier.size(30.dp),
                 )
@@ -452,12 +472,21 @@ fun AudioPlayerScreen(
                   ),
                 modifier = Modifier.size(64.dp).testTag("audio_play_pause_button"),
               ) {
-                Icon(
-                  imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                  contentDescription =
-                    stringResource(if (isPlaying) R.string.viewer_pause else R.string.viewer_play),
-                  modifier = Modifier.size(34.dp),
-                )
+                AnimatedContent(
+                  targetState = isPlaying,
+                  transitionSpec = {
+                    (fadeIn(tween(140)) + scaleIn(initialScale = 0.82f, animationSpec = tween(140))) togetherWith
+                      (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f, animationSpec = tween(110)))
+                  },
+                  label = "audio_play_pause_icon",
+                ) { playing ->
+                  Icon(
+                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription =
+                      stringResource(if (playing) R.string.viewer_pause else R.string.viewer_play),
+                    modifier = Modifier.size(34.dp),
+                  )
+                }
               }
 
               IconButton(
@@ -472,10 +501,46 @@ fun AudioPlayerScreen(
               ) {
                 Icon(
                   imageVector = Icons.Rounded.Forward10,
-                  contentDescription = null,
+                  contentDescription = stringResource(R.string.audio_forward_10_cd),
                   tint = colors.onSurface,
                   modifier = Modifier.size(30.dp),
                 )
+              }
+
+              val loopTint by
+                animateColorAsState(
+                  targetValue = if (isLooping) colors.primary else colors.onSurfaceVariant,
+                  animationSpec = tween(180),
+                  label = "audio_loop_tint",
+                )
+
+              IconButton(
+                onClick = {
+                  val mc = controller ?: return@IconButton
+                  val next = !isLooping
+                  mc.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                  isLooping = next
+                  AudioPlaybackStateHolder.updateLooping(next)
+                },
+                enabled = controller != null,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("audio_loop_button"),
+              ) {
+                AnimatedContent(
+                  targetState = isLooping,
+                  transitionSpec = {
+                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150))) togetherWith
+                      (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f, animationSpec = tween(110)))
+                  },
+                  label = "audio_loop_icon",
+                ) { looping ->
+                  Icon(
+                    imageVector = if (looping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription =
+                      stringResource(if (looping) R.string.viewer_loop_on else R.string.viewer_loop_off),
+                    tint = loopTint,
+                    modifier = Modifier.size(24.dp),
+                  )
+                }
               }
             }
           }
@@ -492,7 +557,11 @@ private fun extractAudioTrackTags(
 ): AudioTrackTagInfo {
   val retriever = MediaMetadataRetriever()
   return try {
-    if (item.isSaf) {
+    if (
+      item.isSaf ||
+        item.path.startsWith("content://", ignoreCase = true) ||
+        item.path.startsWith("file://", ignoreCase = true)
+    ) {
       retriever.setDataSource(context, mediaUri)
     } else {
       retriever.setDataSource(item.path)

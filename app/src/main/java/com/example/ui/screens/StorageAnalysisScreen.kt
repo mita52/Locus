@@ -2,9 +2,12 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -38,7 +41,6 @@ import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,6 +71,7 @@ import com.example.data.StorageAnalysisDestination
 import com.example.data.StorageAnalysisReport
 import com.example.data.StorageItem
 import com.example.data.StorageSliceCategory
+import com.example.ui.components.RefreshIconButton
 import com.example.ui.components.StorageChartSegment
 import com.example.ui.components.StorageDonutPieChart
 import com.example.ui.components.storageSliceChartColor
@@ -145,21 +148,19 @@ fun StorageAnalysisScreen(
             color = colors.onBackground,
             modifier = Modifier.weight(1f),
           )
-          IconButton(
+          RefreshIconButton(
+            isRefreshing = isLoading,
             onClick = onRefresh,
-            enabled = !isLoading,
-            modifier =
-              Modifier.minimumInteractiveComponentSize().testTag("storage_analysis_refresh_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Refresh,
-              contentDescription = stringResource(R.string.storage_analysis_refresh_cd),
-              tint = colors.onSurfaceVariant,
-            )
-          }
+            contentDescription = stringResource(R.string.storage_analysis_refresh_cd),
+            modifier = Modifier.testTag("storage_analysis_refresh_button"),
+          )
         }
 
-        if (isLoading && report != null) {
+        AnimatedVisibility(
+          visible = isLoading && report != null,
+          enter = expandVertically(tween(160)) + fadeIn(tween(140)),
+          exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+        ) {
           LinearProgressIndicator(
             modifier = Modifier.fillMaxWidth().height(2.dp),
           )

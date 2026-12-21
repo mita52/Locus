@@ -69,6 +69,7 @@ fun GlobalSearchScreen(
   onBack: () -> Unit,
   onQueryChange: (String) -> Unit,
   onSelectSort: (SortBy, SortOrder) -> Unit,
+  onToggleShowHiddenFolders: (Boolean) -> Unit = {},
   onRequestAllFilesPermission: () -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onOpenLocation: (StorageItem) -> Unit,
@@ -158,6 +159,8 @@ fun GlobalSearchScreen(
               currentSortOrder = uiState.appSettings.sortOrder,
               onSelectSort = onSelectSort,
               onDismiss = { sortMenuExpanded = false },
+              showHiddenFolders = uiState.appSettings.showHiddenFolders,
+              onToggleShowHiddenFolders = onToggleShowHiddenFolders,
             )
           }
         }

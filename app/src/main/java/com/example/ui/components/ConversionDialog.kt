@@ -519,14 +519,39 @@ fun ConversionConfiguratorPanel(
           }
 
           ConversionSourceCategory.AUDIO -> {
-            if (activeTarget == ConversionTargetFormat.M4A) {
-              AudioBitrateSelector(
-                selectedBitrate = audioBitrateKbps,
-                enabled = !isConverting,
-                onSelect = { audioBitrateKbps = it },
-              )
-            } else if (activeTarget == ConversionTargetFormat.WAV) {
-              WavNoticeBanner()
+            when (activeTarget) {
+              ConversionTargetFormat.M4A -> {
+                AudioBitrateSelector(
+                  selectedBitrate = audioBitrateKbps,
+                  enabled = !isConverting,
+                  onSelect = { audioBitrateKbps = it },
+                )
+              }
+              ConversionTargetFormat.OPUS, ConversionTargetFormat.OGG -> {
+                AudioBitrateSelector(
+                  selectedBitrate = audioBitrateKbps,
+                  enabled = !isConverting,
+                  bitrateOptions = listOf(64, 96, 128, 192, 256),
+                  onSelect = { audioBitrateKbps = it },
+                )
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_opus_notice,
+                  testTag = "convert_opus_notice",
+                )
+              }
+              ConversionTargetFormat.FLAC -> {
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_flac_notice,
+                  testTag = "convert_flac_notice",
+                )
+              }
+              ConversionTargetFormat.WAV -> {
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_wav_size_notice,
+                  testTag = "convert_wav_notice",
+                )
+              }
+              else -> Unit
             }
           }
 
@@ -575,8 +600,29 @@ fun ConversionConfiguratorPanel(
                   onSelect = { audioBitrateKbps = it },
                 )
               }
+              ConversionTargetFormat.OPUS, ConversionTargetFormat.OGG -> {
+                AudioBitrateSelector(
+                  selectedBitrate = audioBitrateKbps,
+                  enabled = !isConverting,
+                  bitrateOptions = listOf(64, 96, 128, 192, 256),
+                  onSelect = { audioBitrateKbps = it },
+                )
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_opus_notice,
+                  testTag = "convert_opus_notice",
+                )
+              }
+              ConversionTargetFormat.FLAC -> {
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_flac_notice,
+                  testTag = "convert_flac_notice",
+                )
+              }
               ConversionTargetFormat.WAV -> {
-                WavNoticeBanner()
+                FormatNoticeBanner(
+                  messageRes = R.string.convert_wav_size_notice,
+                  testTag = "convert_wav_notice",
+                )
               }
               ConversionTargetFormat.JPG, ConversionTargetFormat.PNG -> {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -954,6 +1000,7 @@ private fun VideoHeightSelector(
 private fun AudioBitrateSelector(
   selectedBitrate: Int,
   enabled: Boolean,
+  bitrateOptions: List<Int> = listOf(128, 192, 256, 320),
   onSelect: (Int) -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -966,7 +1013,7 @@ private fun AudioBitrateSelector(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      listOf(128, 192, 256, 320).forEach { kbps ->
+      bitrateOptions.forEach { kbps ->
         FilterChip(
           selected = selectedBitrate == kbps,
           onClick = { if (enabled) onSelect(kbps) },
@@ -979,12 +1026,15 @@ private fun AudioBitrateSelector(
 }
 
 @Composable
-private fun WavNoticeBanner() {
+private fun FormatNoticeBanner(
+  messageRes: Int,
+  testTag: String,
+) {
   val colors = MaterialTheme.colorScheme
   Surface(
     shape = RoundedCornerShape(12.dp),
     color = colors.secondaryContainer.copy(alpha = 0.65f),
-    modifier = Modifier.fillMaxWidth().testTag("convert_wav_notice"),
+    modifier = Modifier.fillMaxWidth().testTag(testTag),
   ) {
     Row(
       modifier = Modifier.padding(10.dp),
@@ -998,7 +1048,7 @@ private fun WavNoticeBanner() {
         modifier = Modifier.size(18.dp),
       )
       Text(
-        text = stringResource(R.string.convert_wav_size_notice),
+        text = stringResource(messageRes),
         style = MaterialTheme.typography.bodySmall,
         color = colors.onSecondaryContainer,
       )

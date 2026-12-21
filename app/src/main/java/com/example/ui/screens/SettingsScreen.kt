@@ -79,6 +79,7 @@ fun SettingsScreen(
   onSelectOtherCategoryViewMode: (FileViewMode) -> Unit = {},
   onSelectMediaGridColumns: (Int) -> Unit = {},
   onToggleShowExtensions: (Boolean) -> Unit,
+  onToggleShowHiddenFolders: (Boolean) -> Unit = {},
   onToggleShowSystemApps: (Boolean) -> Unit,
   onToggleVideoLoop: (Boolean) -> Unit = {},
   onSelectVideoSeekSeconds: (Int) -> Unit = {},
@@ -366,6 +367,36 @@ fun SettingsScreen(
                   checked = settings.showExtensions,
                   onCheckedChange = onToggleShowExtensions,
                   modifier = Modifier.testTag("show_extensions_switch"),
+                )
+              }
+
+              Spacer(modifier = Modifier.height(14.dp))
+              HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+              Spacer(modifier = Modifier.height(14.dp))
+
+              // Show hidden folders toggle
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                  Text(
+                    text = stringResource(R.string.settings_show_hidden_folders_label),
+                    style = typography.titleSmall,
+                    color = colors.onSurface,
+                  )
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Text(
+                    text = stringResource(R.string.settings_show_hidden_folders_desc),
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.showHiddenFolders,
+                  onCheckedChange = onToggleShowHiddenFolders,
+                  modifier = Modifier.testTag("show_hidden_folders_switch"),
                 )
               }
             }

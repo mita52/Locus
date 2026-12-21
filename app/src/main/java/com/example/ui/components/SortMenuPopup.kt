@@ -33,6 +33,8 @@ import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -40,8 +42,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,6 +118,8 @@ fun SortMenuPopup(
   currentSortOrder: SortOrder,
   onSelectSort: (SortBy, SortOrder) -> Unit,
   onDismiss: () -> Unit,
+  showHiddenFolders: Boolean = false,
+  onToggleShowHiddenFolders: ((Boolean) -> Unit)? = null,
 ) {
   val menuVisibleState = remember { MutableTransitionState(false) }
   var expandedCriterion by remember { mutableStateOf<SortBy?>(null) }
@@ -186,7 +192,7 @@ fun SortMenuPopup(
         modifier =
           Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
       ) {
-        Box(modifier = Modifier.width(244.dp).testTag("sort_dropdown_menu")) {
+        Box(modifier = Modifier.width(268.dp).testTag("sort_dropdown_menu")) {
           // Layer 1: Primary Sort Menu Card
           Surface(
             shape = cardShape,
@@ -260,6 +266,49 @@ fun SortMenuPopup(
                       contentDescription = null,
                       tint = if (isActiveCriterion) colors.primary else colors.onSurfaceVariant,
                       modifier = Modifier.size(20.dp),
+                    )
+                  }
+                }
+
+                if (onToggleShowHiddenFolders != null) {
+                  HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                  )
+                  Row(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable(role = Role.Switch) {
+                          onToggleShowHiddenFolders(!showHiddenFolders)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .testTag("sort_toggle_hidden_folders"),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(
+                      imageVector =
+                        if (showHiddenFolders) {
+                          Icons.Outlined.Visibility
+                        } else {
+                          Icons.Outlined.VisibilityOff
+                        },
+                      contentDescription = null,
+                      tint = if (showHiddenFolders) colors.primary else colors.onSurfaceVariant,
+                      modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                      text = stringResource(R.string.sort_show_hidden_folders),
+                      style = typography.bodyMedium,
+                      fontWeight = if (showHiddenFolders) FontWeight.SemiBold else FontWeight.Normal,
+                      color = if (showHiddenFolders) colors.primary else colors.onSurface,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                      checked = showHiddenFolders,
+                      onCheckedChange = null,
                     )
                   }
                 }

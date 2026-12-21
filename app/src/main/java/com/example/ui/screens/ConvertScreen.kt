@@ -90,6 +90,7 @@ fun ConvertScreen(
   onLoadPickerCategoryFiles: suspend (ManagementCategory) -> Result<List<StorageItem>> = {
     Result.success(emptyList())
   },
+  onSearchPickerAllStorage: (suspend (String) -> Result<List<StorageItem>>)? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -535,6 +536,7 @@ fun ConvertScreen(
       hasAllFilesAccess = uiState.hasPermission,
       onLoadDirectory = onLoadPickerDirectory,
       onLoadCategoryFiles = onLoadPickerCategoryFiles,
+      onSearchAllStorage = onSearchPickerAllStorage,
       onConfirmSelection = { chosenItems ->
         pickerRequest = null
         onSelectWorkspaceItems(chosenItems, activePickerRequest.replaceExisting)

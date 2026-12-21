@@ -159,6 +159,8 @@
     <string name="settings_view_grid">グリッド</string>
     <string name="settings_show_extensions_label">ファイル拡張子を表示</string>
     <string name="settings_show_extensions_desc">一覧上でファイル名の拡張子（.pdf 等）とバッジを表示します</string>
+    <string name="settings_show_hidden_folders_label">隠しフォルダを表示</string>
+    <string name="settings_show_hidden_folders_desc">.thumbnails など先頭にドットが付くフォルダと中のファイルを一覧に表示します</string>
     <string name="settings_section_apps">ファイル管理・アプリ</string>
     <string name="settings_show_system_apps_label">システムアプリを表示</string>
     <string name="settings_show_system_apps_desc">「ファイル管理」のアプリ一覧にシステムアプリを含めます</string>
@@ -294,8 +296,9 @@
     <string name="viewer_text_encoding_format">文字コード: %1$s</string>
     <string name="viewer_text_large_truncated">ファイルサイズが大きいため先頭部分のみ表示しています（編集・保存は無効）</string>
     <string name="viewer_text_empty">（空のファイルです）</string>
-    <string name="audio_background_active">バックグラウンド再生対応</string>
     <string name="audio_mini_player_stop">再生を停止して閉じる</string>
+    <string name="audio_replay_10_cd">10秒戻る</string>
+    <string name="audio_forward_10_cd">10秒進める</string>
     <string name="audio_mini_player_playing">再生中</string>
     <string name="audio_mini_player_paused">一時停止中</string>
     <string name="viewer_pdf_page_counter">%1$d / %2$d ページ</string>
@@ -398,6 +401,7 @@
     <string name="sort_by_type">種類</string>
     <string name="sort_order_ascending">昇順</string>
     <string name="sort_order_descending">降順</string>
+    <string name="sort_show_hidden_folders">隠しフォルダを表示</string>
 
     <!-- Media Grid & Image Preview Bottom Bar -->
     <string name="settings_media_grid_columns_label">画像・動画のグリッド列数</string>
@@ -772,7 +776,7 @@
     <string name="convert_category_cards_title">カテゴリから選ぶ</string>
     <string name="convert_cat_image_desc">JPG / PNG / WebP / BMP / PDF</string>
     <string name="convert_cat_doc_desc">PDF→画像・文字コード変換・PDF化</string>
-    <string name="convert_cat_audio_desc">M4A (AAC) / WAV (PCM)</string>
+    <string name="convert_cat_audio_desc">M4A / Opus / OGG / FLAC / WAV</string>
     <string name="convert_cat_video_desc">MP4圧縮・音声抽出・フレーム抽出</string>
     <string name="convert_empty_hint">上のボタンまたはファイル一覧のメニュー（︙）から変換したいファイルを選べます。</string>
     <string name="convert_mixed_warning">異なる種類のファイルやフォルダが混在しているため変換できません。同じカテゴリのみを選択してください。</string>
@@ -796,6 +800,8 @@
     <string name="convert_video_frame_mode_label">静止画抽出数</string>
     <string name="convert_audio_bitrate_label">音声ビットレート</string>
     <string name="convert_wav_size_notice">WAVは無圧縮PCMのため、ファイルサイズが元の約5〜10倍（約10MB/分）に増加します。</string>
+    <string name="convert_opus_notice">Opus / OGGは高圧縮ながら高音質で、音声メモやBGMの軽量保存に適しています。</string>
+    <string name="convert_flac_notice">FLACは音質劣化のない可逆圧縮です。WAVより小さい容量で原音のまま保存できます。</string>
     <string name="convert_output_name_label">出力ファイル名（拡張子なし・任意）</string>
     <string name="convert_save_hint_same_folder">保存先: 元のファイルと同じフォルダ</string>
     <string name="convert_save_hint_downloads">保存先: Download / Locus Converted</string>
@@ -839,4 +845,5 @@
     <string name="convert_picker_empty_title">表示できる項目がありません</string>
     <string name="convert_picker_empty_subtitle">このフォルダに対応形式のファイルがないか、条件に一致する項目がありません。</string>
     <string name="convert_picker_permission_hint">端末内のフォルダを参照するにはアクセス権限を許可するか、外部ストレージを選択してください。</string>
+    <string name="convert_picker_search_hint">ストレージ全体からファイル名で検索</string>
 </resources>

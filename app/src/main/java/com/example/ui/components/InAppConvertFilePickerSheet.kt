@@ -4,6 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,12 +70,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.BreadcrumbNode
@@ -84,6 +93,7 @@ import com.example.data.StorageKind
 import com.example.data.StorageRoot
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 
 enum class ConvertPickerFilter {
   ALL,
@@ -123,6 +133,7 @@ fun InAppConvertFilePickerSheet(
   onLoadCategoryFiles: suspend (ManagementCategory) -> Result<List<StorageItem>>,
   onConfirmSelection: (List<StorageItem>) -> Unit,
   onDismiss: () -> Unit,
+  onSearchAllStorage: (suspend (String) -> Result<List<StorageItem>>)? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val colors = MaterialTheme.colorScheme
@@ -167,6 +178,10 @@ fun InAppConvertFilePickerSheet(
   var categoryCache by remember { mutableStateOf<Map<ManagementCategory, List<StorageItem>>>(emptyMap()) }
   var isLoadingCategory by remember { mutableStateOf(false) }
   var categoryError by remember { mutableStateOf<String?>(null) }
+
+  var globalSearchResults by remember { mutableStateOf<List<StorageItem>>(emptyList()) }
+  var isSearchingGlobal by remember { mutableStateOf(false) }
+  var globalSearchError by remember { mutableStateOf<String?>(null) }
 
   val checkedItems = remember { mutableStateMapOf<String, StorageItem>() }
   val existingPaths =
@@ -252,50 +267,108 @@ fun InAppConvertFilePickerSheet(
     }
   }
 
+  val trimmedQuery = searchQuery.trim()
+  val isGlobalSearchActive = trimmedQuery.isNotEmpty() && onSearchAllStorage != null
+
+  LaunchedEffect(trimmedQuery, onSearchAllStorage) {
+    val searchFn = onSearchAllStorage
+    if (trimmedQuery.isEmpty() || searchFn == null) {
+      globalSearchResults = emptyList()
+      globalSearchError = null
+      isSearchingGlobal = false
+      return@LaunchedEffect
+    }
+    isSearchingGlobal = true
+    globalSearchError = null
+    delay(220L)
+    searchFn(trimmedQuery)
+      .onSuccess { items ->
+        globalSearchResults = items
+        isSearchingGlobal = false
+      }
+      .onFailure { err ->
+        globalSearchResults = emptyList()
+        globalSearchError = err.localizedMessage ?: "検索に失敗しました"
+        isSearchingGlobal = false
+      }
+  }
+
   val displayedItems =
-    remember(browseMode, folderItems, categoryCache, activeFilter, searchQuery) {
-      val trimmedQuery = searchQuery.trim()
-      when (browseMode) {
-        ConvertPickerBrowseMode.FOLDERS -> {
-          val folders =
-            folderItems.filter { item ->
-              item.isDirectory &&
-                (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
-            }
-          val files =
-            folderItems.filter { item ->
-              !item.isDirectory &&
-                activeFilter.matches(item) &&
-                (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
-            }
-          folders + files
-        }
-        ConvertPickerBrowseMode.CATEGORY -> {
-          val sourceList =
-            when (activeFilter) {
-              ConvertPickerFilter.ALL ->
-                listOf(
-                  ManagementCategory.IMAGES,
-                  ManagementCategory.DOCUMENTS,
-                  ManagementCategory.AUDIO,
-                  ManagementCategory.VIDEOS,
-                ).flatMap { categoryCache[it].orEmpty() }
-              ConvertPickerFilter.IMAGE -> categoryCache[ManagementCategory.IMAGES].orEmpty()
-              ConvertPickerFilter.DOCUMENT -> categoryCache[ManagementCategory.DOCUMENTS].orEmpty()
-              ConvertPickerFilter.AUDIO -> categoryCache[ManagementCategory.AUDIO].orEmpty()
-              ConvertPickerFilter.VIDEO -> categoryCache[ManagementCategory.VIDEOS].orEmpty()
-            }
-          sourceList
-            .distinctBy { it.path }
-            .filter { item ->
-              !item.isDirectory &&
-                activeFilter.matches(item) &&
-                (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
-            }
-            .sortedByDescending { it.lastModifiedMillis ?: 0L }
+    remember(
+      browseMode,
+      folderItems,
+      categoryCache,
+      globalSearchResults,
+      isGlobalSearchActive,
+      activeFilter,
+      trimmedQuery,
+    ) {
+      if (isGlobalSearchActive) {
+        globalSearchResults
+          .distinctBy { it.path }
+          .filter { item ->
+            !item.isDirectory && activeFilter.matches(item)
+          }
+      } else {
+        when (browseMode) {
+          ConvertPickerBrowseMode.FOLDERS -> {
+            val folders =
+              folderItems.filter { item ->
+                item.isDirectory &&
+                  (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
+              }
+            val files =
+              folderItems.filter { item ->
+                !item.isDirectory &&
+                  activeFilter.matches(item) &&
+                  (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
+              }
+            folders + files
+          }
+          ConvertPickerBrowseMode.CATEGORY -> {
+            val sourceList =
+              when (activeFilter) {
+                ConvertPickerFilter.ALL ->
+                  listOf(
+                    ManagementCategory.IMAGES,
+                    ManagementCategory.DOCUMENTS,
+                    ManagementCategory.AUDIO,
+                    ManagementCategory.VIDEOS,
+                  ).flatMap { categoryCache[it].orEmpty() }
+                ConvertPickerFilter.IMAGE -> categoryCache[ManagementCategory.IMAGES].orEmpty()
+                ConvertPickerFilter.DOCUMENT -> categoryCache[ManagementCategory.DOCUMENTS].orEmpty()
+                ConvertPickerFilter.AUDIO -> categoryCache[ManagementCategory.AUDIO].orEmpty()
+                ConvertPickerFilter.VIDEO -> categoryCache[ManagementCategory.VIDEOS].orEmpty()
+              }
+            sourceList
+              .distinctBy { it.path }
+              .filter { item ->
+                !item.isDirectory &&
+                  activeFilter.matches(item) &&
+                  (trimmedQuery.isEmpty() || FileFormatUtils.matchesSearchQuery(item, trimmedQuery))
+              }
+              .sortedByDescending { it.lastModifiedMillis ?: 0L }
+          }
         }
       }
     }
+
+  val blockSheetDismissScroll = remember {
+    object : NestedScrollConnection {
+      override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+      ): Offset = available
+
+      override suspend fun onPostFling(
+        consumed: Velocity,
+        available: Velocity,
+      ): Velocity = available
+    }
+  }
+
+  val absorbVerticalDragState = rememberDraggableState { }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -309,21 +382,12 @@ fun InAppConvertFilePickerSheet(
       modifier =
         Modifier.fillMaxWidth()
           .fillMaxHeight(0.96f)
+          .nestedScroll(blockSheetDismissScroll)
+          .draggable(state = absorbVerticalDragState, orientation = Orientation.Vertical)
           .navigationBarsPadding()
           .testTag("in_app_convert_picker_sheet"),
     ) {
-      Box(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 0.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        Box(
-          modifier =
-            Modifier.width(36.dp)
-              .height(4.dp)
-              .clip(RoundedCornerShape(2.dp))
-              .background(colors.onSurfaceVariant.copy(alpha = 0.35f)),
-        )
-      }
+      Spacer(modifier = Modifier.height(6.dp))
 
       // Header
       Row(
@@ -357,7 +421,7 @@ fun InAppConvertFilePickerSheet(
         modifier =
           Modifier.fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp)
-            .height(40.dp),
+            .heightIn(min = 48.dp),
       ) {
         Row(
           modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -376,7 +440,14 @@ fun InAppConvertFilePickerSheet(
           ) {
             if (searchQuery.isEmpty()) {
               Text(
-                text = stringResource(R.string.search_placeholder),
+                text =
+                  stringResource(
+                    if (onSearchAllStorage != null) {
+                      R.string.convert_picker_search_hint
+                    } else {
+                      R.string.search_placeholder
+                    },
+                  ),
                 style = typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -395,13 +466,13 @@ fun InAppConvertFilePickerSheet(
           if (searchQuery.isNotEmpty()) {
             IconButton(
               onClick = { searchQuery = "" },
-              modifier = Modifier.size(36.dp),
+              modifier = Modifier.minimumInteractiveComponentSize(),
             ) {
               Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(R.string.cd_clear_search),
                 tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
               )
             }
           }
@@ -409,37 +480,39 @@ fun InAppConvertFilePickerSheet(
       }
 
       // Browse mode toggle (Folder / Category)
-      SingleChoiceSegmentedButtonRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-      ) {
-        SegmentedButton(
-          selected = browseMode == ConvertPickerBrowseMode.FOLDERS,
-          onClick = { browseMode = ConvertPickerBrowseMode.FOLDERS },
-          shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-          modifier = Modifier.testTag("convert_picker_mode_folders"),
+      if (!isGlobalSearchActive) {
+        SingleChoiceSegmentedButtonRow(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         ) {
-          Text(
-            text = stringResource(R.string.convert_picker_mode_folders),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        SegmentedButton(
-          selected = browseMode == ConvertPickerBrowseMode.CATEGORY,
-          onClick = { browseMode = ConvertPickerBrowseMode.CATEGORY },
-          shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-          modifier = Modifier.testTag("convert_picker_mode_category"),
-        ) {
-          Text(
-            text = stringResource(R.string.convert_picker_mode_category),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+          SegmentedButton(
+            selected = browseMode == ConvertPickerBrowseMode.FOLDERS,
+            onClick = { browseMode = ConvertPickerBrowseMode.FOLDERS },
+            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            modifier = Modifier.testTag("convert_picker_mode_folders"),
+          ) {
+            Text(
+              text = stringResource(R.string.convert_picker_mode_folders),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          SegmentedButton(
+            selected = browseMode == ConvertPickerBrowseMode.CATEGORY,
+            onClick = { browseMode = ConvertPickerBrowseMode.CATEGORY },
+            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            modifier = Modifier.testTag("convert_picker_mode_category"),
+          ) {
+            Text(
+              text = stringResource(R.string.convert_picker_mode_category),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
 
       // Storage root chips in Folder mode (device/external storage only)
-      if (browseMode == ConvertPickerBrowseMode.FOLDERS && localStorageRoots.isNotEmpty()) {
+      if (!isGlobalSearchActive && browseMode == ConvertPickerBrowseMode.FOLDERS && localStorageRoots.isNotEmpty()) {
         Row(
           modifier =
             Modifier.fillMaxWidth()
@@ -529,7 +602,7 @@ fun InAppConvertFilePickerSheet(
       }
 
       // Breadcrumbs in Folder mode
-      if (browseMode == ConvertPickerBrowseMode.FOLDERS && breadcrumbs.isNotEmpty()) {
+      if (!isGlobalSearchActive && browseMode == ConvertPickerBrowseMode.FOLDERS && breadcrumbs.isNotEmpty()) {
         Surface(
           color = colors.surfaceContainerLow,
           shape = RoundedCornerShape(10.dp),
@@ -600,17 +673,40 @@ fun InAppConvertFilePickerSheet(
         }
       }
 
+      // Global search status row
+      if (isGlobalSearchActive) {
+        Text(
+          text =
+            if (isSearchingGlobal) {
+              stringResource(R.string.drawer_global_search_searching)
+            } else {
+              stringResource(R.string.drawer_global_search_count_format, displayedItems.size)
+            },
+          style = typography.labelSmall,
+          color = colors.onSurfaceVariant,
+          modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+      }
+
       // File / folder list body
       val isLoading =
-        if (browseMode == ConvertPickerBrowseMode.FOLDERS) isLoadingFolder else isLoadingCategory
+        when {
+          isGlobalSearchActive -> isSearchingGlobal
+          browseMode == ConvertPickerBrowseMode.FOLDERS -> isLoadingFolder
+          else -> isLoadingCategory
+        }
       val activeError =
-        if (browseMode == ConvertPickerBrowseMode.FOLDERS) folderError else categoryError
+        when {
+          isGlobalSearchActive -> globalSearchError
+          browseMode == ConvertPickerBrowseMode.FOLDERS -> folderError
+          else -> categoryError
+        }
 
       Box(
         modifier = Modifier.weight(1f).fillMaxWidth(),
       ) {
         when {
-          browseMode == ConvertPickerBrowseMode.FOLDERS && selectedRoot == null && !hasAllFilesAccess -> {
+          !isGlobalSearchActive && browseMode == ConvertPickerBrowseMode.FOLDERS && selectedRoot == null && !hasAllFilesAccess -> {
             PickerEmptyState(
               title = stringResource(R.string.convert_picker_empty_title),
               subtitle = stringResource(R.string.convert_picker_permission_hint),
@@ -660,7 +756,7 @@ fun InAppConvertFilePickerSheet(
                     alreadySelected = alreadySelected,
                     enabled = canToggle,
                     storageRoots = localStorageRoots,
-                    showLocationHint = browseMode == ConvertPickerBrowseMode.CATEGORY,
+                    showLocationHint = isGlobalSearchActive || browseMode == ConvertPickerBrowseMode.CATEGORY,
                     onToggle = {
                       if (!canToggle) return@PickerFileRow
                       if (item.path in checkedItems) {

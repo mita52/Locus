@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -252,6 +253,27 @@ internal object FileConversionCoordinator {
                   },
                 )
               }
+              ConversionTargetFormat.OPUS, ConversionTargetFormat.OGG -> {
+                MediaConverterEngine.convertToOggOpus(
+                  context = context,
+                  sourceItem = item,
+                  options = options,
+                  destFile = outTemp,
+                  onProgress = { pct ->
+                    onProgress(ConversionProgress(index + 1, total, item.displayName, pct))
+                  },
+                )
+              }
+              ConversionTargetFormat.FLAC -> {
+                MediaConverterEngine.convertToFlac(
+                  context = context,
+                  sourceItem = item,
+                  destFile = outTemp,
+                  onProgress = { pct ->
+                    onProgress(ConversionProgress(index + 1, total, item.displayName, pct))
+                  },
+                )
+              }
               ConversionTargetFormat.WAV -> {
                 MediaConverterEngine.convertToWav(
                   context = context,
@@ -289,6 +311,31 @@ internal object FileConversionCoordinator {
                   sourceItem = item,
                   isVideoSource = true,
                   options = options,
+                  destFile = outTemp,
+                  onProgress = { pct ->
+                    onProgress(ConversionProgress(index + 1, total, item.displayName, pct))
+                  },
+                )
+                createdItems.add(saver.saveSingleFile(outTemp, desiredSingleName, targetFormat.mimeType))
+              }
+              ConversionTargetFormat.OPUS, ConversionTargetFormat.OGG -> {
+                val outTemp = File(itemWorkDir, desiredSingleName)
+                MediaConverterEngine.convertToOggOpus(
+                  context = context,
+                  sourceItem = item,
+                  options = options,
+                  destFile = outTemp,
+                  onProgress = { pct ->
+                    onProgress(ConversionProgress(index + 1, total, item.displayName, pct))
+                  },
+                )
+                createdItems.add(saver.saveSingleFile(outTemp, desiredSingleName, targetFormat.mimeType))
+              }
+              ConversionTargetFormat.FLAC -> {
+                val outTemp = File(itemWorkDir, desiredSingleName)
+                MediaConverterEngine.convertToFlac(
+                  context = context,
+                  sourceItem = item,
                   destFile = outTemp,
                   onProgress = { pct ->
                     onProgress(ConversionProgress(index + 1, total, item.displayName, pct))
@@ -373,6 +420,8 @@ internal object FileConversionCoordinator {
         totalInput * 2L
       targetFormat == ConversionTargetFormat.WAV ->
         max(totalInput * 6L, 32L * 1024L * 1024L)
+      targetFormat == ConversionTargetFormat.FLAC ->
+        max(totalInput * 3L, 24L * 1024L * 1024L)
       else -> totalInput
     }
   }
@@ -538,6 +587,7 @@ internal object FileConversionCoordinator {
     }
   }
 
+  @RequiresApi(Build.VERSION_CODES.Q)
   private fun writeToMediaStoreDownloads(
     context: Context,
     tempFile: File,

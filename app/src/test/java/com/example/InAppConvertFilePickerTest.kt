@@ -8,6 +8,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.example.data.BreadcrumbNode
 import com.example.data.StorageItem
 import com.example.data.StorageKind
@@ -19,6 +22,7 @@ import com.example.ui.components.InAppConvertFilePickerSheet
 import com.example.ui.screens.ConvertScreen
 import com.example.ui.theme.LocusTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -104,6 +108,105 @@ class InAppConvertFilePickerTest {
 
     assertEquals(1, confirmedItems.size)
     assertEquals(listOf("vacation.jpg"), confirmedItems.map { it.displayName })
+  }
+
+  @Test
+  fun inAppConvertPickerSheet_searchQueriesAllStorageAcrossDirectories() {
+    val localRoot =
+      StorageRoot(
+        path = "/storage/emulated/0",
+        displayName = "内部ストレージ",
+        kind = StorageKind.INTERNAL,
+        totalBytes = 64_000_000_000L,
+        availableBytes = 32_000_000_000L,
+      )
+    val deepMovie = sampleLocalItem("holiday_clip.mp4", "video/mp4", "/storage/emulated/0/Movies/Trip")
+    var queriedText: String? = null
+    var confirmedItems: List<StorageItem> = emptyList()
+
+    composeRule.setContent {
+      LocusTheme {
+        InAppConvertFilePickerSheet(
+          storageRoots = listOf(localRoot),
+          initialRoot = localRoot,
+          initialBreadcrumbs = listOf(BreadcrumbNode(path = localRoot.path, displayName = localRoot.displayName)),
+          initialFilter = ConvertPickerFilter.ALL,
+          existingSelectedItems = emptyList(),
+          replaceExisting = true,
+          hasAllFilesAccess = true,
+          onLoadDirectory = { Result.success(emptyList()) },
+          onLoadCategoryFiles = { Result.success(emptyList()) },
+          onSearchAllStorage = { q ->
+            queriedText = q
+            Result.success(listOf(deepMovie))
+          },
+          onConfirmSelection = { confirmedItems = it },
+          onDismiss = {},
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("convert_picker_search_input").performTextInput("holiday")
+    composeRule.waitUntil(3_000) {
+      queriedText == "holiday" &&
+        composeRule.onAllNodesWithTag("convert_picker_item_holiday_clip.mp4").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeRule.onNodeWithTag("convert_picker_item_holiday_clip.mp4").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("convert_picker_confirm_button").performClick()
+    composeRule.waitForIdle()
+
+    assertEquals(listOf("holiday_clip.mp4"), confirmedItems.map { it.displayName })
+  }
+
+  @Test
+  fun inAppConvertPickerSheet_downwardSwipeDoesNotDismissSheet() {
+    val localRoot =
+      StorageRoot(
+        path = "/storage/emulated/0",
+        displayName = "内部ストレージ",
+        kind = StorageKind.INTERNAL,
+        totalBytes = 64_000_000_000L,
+        availableBytes = 32_000_000_000L,
+      )
+    val items =
+      (1..10).map { idx ->
+        sampleLocalItem("photo_$idx.jpg", "image/jpeg", "/storage/emulated/0")
+      }
+    var dismissed = false
+
+    composeRule.setContent {
+      LocusTheme {
+        InAppConvertFilePickerSheet(
+          storageRoots = listOf(localRoot),
+          initialRoot = localRoot,
+          initialBreadcrumbs = listOf(BreadcrumbNode(path = localRoot.path, displayName = localRoot.displayName)),
+          initialFilter = ConvertPickerFilter.ALL,
+          existingSelectedItems = emptyList(),
+          replaceExisting = true,
+          hasAllFilesAccess = true,
+          onLoadDirectory = { Result.success(items) },
+          onLoadCategoryFiles = { Result.success(emptyList()) },
+          onConfirmSelection = {},
+          onDismiss = { dismissed = true },
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    composeRule.waitUntil(3_000) {
+      composeRule.onAllNodesWithTag("convert_picker_list").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeRule.onNodeWithTag("convert_picker_list").performTouchInput { swipeDown() }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("in_app_convert_picker_sheet").performTouchInput { swipeDown() }
+    composeRule.waitForIdle()
+
+    assertFalse(dismissed)
+    composeRule.onNodeWithTag("in_app_convert_picker_sheet").assertIsDisplayed()
   }
 
   @Test

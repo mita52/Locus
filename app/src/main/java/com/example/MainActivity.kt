@@ -310,6 +310,7 @@ private fun LocusBrowserHost(
     onSelectVideoQuality = core.onSelectVideoQuality,
     onSelectVideoOrientationMode = core.onSelectVideoOrientationMode,
     onSelectSort = core.onSelectSort,
+    onToggleShowHiddenFolders = core.onToggleShowHiddenFolders,
     onRequestAllFilesPermission = onRequestAllFilesPermission,
     onOpenStorageSelector = core.onOpenStorageSelector,
     onCloseStorageSelector = core.onCloseStorageSelector,
@@ -358,6 +359,7 @@ private fun LocusBrowserHost(
     onCloseCategoryFolder = ops.onCloseCategoryFolder,
     onRefreshCategorySummary = ops.onRefreshCategorySummary,
     onRefreshInstalledApps = ops.onRefreshInstalledApps,
+    onRefreshCategoryItems = ops.onRefreshCategoryItems,
     onCategorySearchChange = ops.onCategorySearchChange,
     onLaunchApp = ops.onLaunchApp,
     onOpenAppSystemSettings = ops.onOpenAppSystemSettings,
@@ -444,6 +446,7 @@ private fun LocusBrowserHost(
     onSelectConvertWorkspaceItems = extra.onSelectConvertWorkspaceItems,
     onLoadPickerDirectory = extra.onLoadPickerDirectory,
     onLoadPickerCategoryFiles = extra.onLoadPickerCategoryFiles,
+    onSearchPickerAllStorage = extra.onSearchPickerAllStorage,
     onRemoveConvertWorkspaceItem = extra.onRemoveConvertWorkspaceItem,
     onClearConvertWorkspaceItems = extra.onClearConvertWorkspaceItems,
     onStartConversion = extra.onStartConversion,
@@ -470,6 +473,7 @@ private class CoreCallbacks(viewModel: LocusViewModel) {
   val onSelectVideoQuality = viewModel::updateVideoQuality
   val onSelectVideoOrientationMode = viewModel::updateVideoOrientationMode
   val onSelectSort = viewModel::updateSort
+  val onToggleShowHiddenFolders = viewModel::updateShowHiddenFolders
   val onOpenStorageSelector = viewModel::openStorageSelector
   val onCloseStorageSelector = viewModel::closeStorageSelector
   val onSwitchRoot = viewModel::switchRoot
@@ -517,8 +521,9 @@ private class FileOpsCallbacks(viewModel: LocusViewModel) {
   val onCloseCategory = viewModel::closeCategory
   val onOpenCategoryFolder = viewModel::openCategoryFolder
   val onCloseCategoryFolder = viewModel::closeCategoryFolder
-  val onRefreshCategorySummary = viewModel::loadCategorySummary
-  val onRefreshInstalledApps: () -> Unit = { viewModel.loadInstalledApps() }
+  val onRefreshCategorySummary: () -> Unit = { viewModel.loadCategorySummary(forceRefresh = true) }
+  val onRefreshInstalledApps: () -> Unit = { viewModel.loadInstalledApps(forceRefresh = true) }
+  val onRefreshCategoryItems: () -> Unit = viewModel::refreshActiveCategory
   val onCategorySearchChange = viewModel::onCategorySearchQueryChange
   val onLaunchApp = viewModel::launchInstalledApp
   val onOpenAppSystemSettings = viewModel::openInstalledAppSystemSettings
@@ -588,7 +593,7 @@ private class FeatureCallbacks(
   val onTogglePinCollection = viewModel::toggleCollectionPinned
   val onOpenStorageAnalysis = viewModel::openStorageAnalysis
   val onCloseStorageAnalysis: () -> Unit = { viewModel.navigateStorageAnalysisBack() }
-  val onRefreshStorageAnalysis = viewModel::refreshStorageAnalysis
+  val onRefreshStorageAnalysis: () -> Unit = { viewModel.refreshStorageAnalysis(forceRefresh = true) }
   val onNavigateStorageAnalysis = viewModel::navigateStorageAnalysis
   val onSelectStorageAnalysisChartMode = viewModel::setStorageAnalysisChartMode
   val onMoveItemsToTrash = viewModel::moveItemsToTrash
@@ -621,6 +626,8 @@ private class FeatureCallbacks(
     viewModel::loadPickerDirectory
   val onLoadPickerCategoryFiles: suspend (com.example.data.ManagementCategory) -> Result<List<com.example.data.StorageItem>> =
     viewModel::loadPickerCategoryFiles
+  val onSearchPickerAllStorage: suspend (String) -> Result<List<com.example.data.StorageItem>> =
+    viewModel::searchPickerAllStorage
   val onRemoveConvertWorkspaceItem = viewModel::removeConvertWorkspaceItem
   val onClearConvertWorkspaceItems = viewModel::clearConvertWorkspaceItems
   val onStartConversion = viewModel::startConversion

@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +77,7 @@ import com.example.data.FileViewMode
 import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
 import com.example.ui.LocusUiState
+import com.example.ui.components.RefreshIconButton
 import com.example.ui.components.InstalledAppIconBadge
 
 @Composable
@@ -120,16 +120,11 @@ fun InstalledAppsScreen(
         style = typography.labelSmall,
         color = colors.onSurfaceVariant,
       )
-      IconButton(
+      RefreshIconButton(
+        isRefreshing = uiState.isLoadingInstalledApps,
         onClick = onRefresh,
-        modifier = Modifier.minimumInteractiveComponentSize().testTag("apps_refresh_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Refresh,
-          contentDescription = stringResource(R.string.cd_refresh),
-          tint = colors.onSurfaceVariant,
-        )
-      }
+        modifier = Modifier.testTag("apps_refresh_button"),
+      )
     }
 
     SearchBarInput(

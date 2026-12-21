@@ -79,6 +79,11 @@ interface FileRepository {
 
   suspend fun scanCategorySummary(includeSystemApps: Boolean): Result<Map<ManagementCategory, Int>>
 
+  suspend fun scanCategorySummary(
+    includeSystemApps: Boolean,
+    showHiddenFolders: Boolean,
+  ): Result<Map<ManagementCategory, Int>> = scanCategorySummary(includeSystemApps)
+
   suspend fun scanCategoryFiles(category: ManagementCategory): Result<List<StorageItem>>
 
   suspend fun listInstalledApps(includeSystemApps: Boolean): Result<List<InstalledAppInfo>>
@@ -98,6 +103,14 @@ interface FileRepository {
 
   suspend fun analyzeStorage(): Result<StorageAnalysisReport> =
     Result.success(StorageAnalysisReport.EMPTY)
+
+  fun invalidateCaches(
+    filesChanged: Boolean = false,
+    trashChanged: Boolean = false,
+    appsChanged: Boolean = false,
+    analysisChanged: Boolean = false,
+    forceAll: Boolean = false,
+  ) {}
 
   suspend fun compressItemsToArchive(
     items: List<StorageItem>,
@@ -239,6 +252,23 @@ class AllFilesRepository(
 
   private val safHelper = SafStorageHelper(context)
   private val trashHelper = TrashStorageHelper(context, safHelper)
+  private val scanCache = StorageScanCache()
+
+  override fun invalidateCaches(
+    filesChanged: Boolean,
+    trashChanged: Boolean,
+    appsChanged: Boolean,
+    analysisChanged: Boolean,
+    forceAll: Boolean,
+  ) {
+    scanCache.invalidate(
+      filesChanged = filesChanged,
+      trashChanged = trashChanged,
+      appsChanged = appsChanged,
+      analysisChanged = analysisChanged,
+      forceAll = forceAll,
+    )
+  }
 
   override fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -351,11 +381,13 @@ class AllFilesRepository(
   override suspend fun persistSafTree(treeUriString: String): Result<StorageRoot> =
     withContext(Dispatchers.IO) {
       runCatching { safHelper.persistTreePermission(Uri.parse(treeUriString)) }
+        .onSuccess { scanCache.invalidate(forceAll = true) }
     }
 
   override suspend fun releaseSafTree(treeUriString: String): Result<Unit> =
     withContext(Dispatchers.IO) {
       runCatching { safHelper.releaseTreePermission(treeUriString) }
+        .onSuccess { scanCache.invalidate(forceAll = true) }
     }
 
   override suspend fun listChildren(directoryPath: String): Result<List<StorageItem>> =
@@ -525,6 +557,7 @@ class AllFilesRepository(
         }
 
         onProgress(1f)
+        scanCache.invalidate(filesChanged = true)
         MoveResult.Success(finalName, targetNode.displayName)
       } catch (se: SecurityException) {
         MoveResult.Failure("権限エラー: ${se.localizedMessage ?: "アクセス権限がありません"}", errorCause = se)
@@ -554,6 +587,7 @@ class AllFilesRepository(
           val updated = safHelper.renameDocument(item, trimmed)
           val verify = queryDirectoryInternal(item.parentPath).firstOrNull { it.displayName == trimmed }
             ?: return@withContext RenameResult.Failure("変更後のファイルを確認できませんでした")
+          scanCache.invalidate(filesChanged = true)
           return@withContext RenameResult.Success(verify.copy(path = updated.path))
         }
 
@@ -569,6 +603,7 @@ class AllFilesRepository(
         if (!source.renameTo(dest) || !dest.exists() || dest.name != trimmed) {
           return@withContext RenameResult.Failure("名前の変更に失敗しました（権限または文字種を確認してください）")
         }
+        scanCache.invalidate(filesChanged = true)
         RenameResult.Success(fileToStorageItem(dest, item.parentPath))
       } catch (e: Exception) {
         RenameResult.Failure(e.localizedMessage ?: "名前の変更に失敗しました", errorCause = e)
@@ -601,6 +636,7 @@ class AllFilesRepository(
             ?: return@withContext CreateEntryResult.Failure("フォルダIDを取得できませんでした")
           val created =
             safHelper.createDocument(parentNode.path, treeUri, parentDocId, trimmed, isDirectory)
+          scanCache.invalidate(filesChanged = true)
           return@withContext CreateEntryResult.Success(created)
         }
 
@@ -616,6 +652,7 @@ class AllFilesRepository(
         if (!ok || !target.exists()) {
           return@withContext CreateEntryResult.Failure("作成に失敗しました（書き込み権限を確認してください）")
         }
+        scanCache.invalidate(filesChanged = true)
         CreateEntryResult.Success(fileToStorageItem(target, parentNode.path))
       } catch (e: Exception) {
         CreateEntryResult.Failure(e.localizedMessage ?: "作成中にエラーが発生しました", errorCause = e)
@@ -650,7 +687,7 @@ class AllFilesRepository(
           }
         }
         Unit
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun saveNewImageCopy(
@@ -697,7 +734,7 @@ class AllFilesRepository(
           }
           fileToStorageItem(targetFile, sourceItem.parentPath)
         }
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun saveNewVideoFromFile(
@@ -750,7 +787,7 @@ class AllFilesRepository(
           TrashStorageHelper.copyLocalFileWithProgress(sourceFile, targetFile) {}
           fileToStorageItem(targetFile, sourceItem.parentPath)
         }
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun overwriteItemFromFile(
@@ -801,44 +838,73 @@ class AllFilesRepository(
           }
         }
         Unit
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun moveToTrash(items: List<StorageItem>): BatchOperationResult =
-    withContext(Dispatchers.IO) { trashHelper.moveToTrash(items) }
+    withContext(Dispatchers.IO) {
+      trashHelper.moveToTrash(items).also { res ->
+        if (res.succeededCount > 0) {
+          scanCache.invalidate(filesChanged = true, trashChanged = true)
+        }
+      }
+    }
 
   override suspend fun listTrashItems(): Result<List<TrashedEntry>> =
-    withContext(Dispatchers.IO) { runCatching { trashHelper.listTrashItems() } }
+    withContext(Dispatchers.IO) {
+      runCatching { scanCache.getOrLoadTrash { trashHelper.listTrashItems() } }
+    }
 
   override suspend fun restoreTrashItems(entries: List<TrashedEntry>): BatchOperationResult =
-    withContext(Dispatchers.IO) { trashHelper.restoreTrashItems(entries) }
+    withContext(Dispatchers.IO) {
+      trashHelper.restoreTrashItems(entries).also { res ->
+        if (res.succeededCount > 0) {
+          scanCache.invalidate(filesChanged = true, trashChanged = true)
+        }
+      }
+    }
 
   override suspend fun permanentlyDeleteTrashItems(
     entries: List<TrashedEntry>,
   ): BatchOperationResult =
-    withContext(Dispatchers.IO) { trashHelper.permanentlyDeleteTrashItems(entries) }
+    withContext(Dispatchers.IO) {
+      trashHelper.permanentlyDeleteTrashItems(entries).also { res ->
+        if (res.succeededCount > 0) {
+          scanCache.invalidate(trashChanged = true)
+        }
+      }
+    }
 
   override suspend fun scanCategorySummary(
     includeSystemApps: Boolean,
   ): Result<Map<ManagementCategory, Int>> =
+    scanCategorySummary(includeSystemApps = includeSystemApps, showHiddenFolders = false)
+
+  override suspend fun scanCategorySummary(
+    includeSystemApps: Boolean,
+    showHiddenFolders: Boolean,
+  ): Result<Map<ManagementCategory, Int>> =
     withContext(Dispatchers.IO) {
       runCatching {
         val counts = ManagementCategory.entries.associateWith { 0 }.toMutableMap()
-        counts[ManagementCategory.TRASH] = trashHelper.countTrashItems()
+        counts[ManagementCategory.TRASH] =
+          scanCache.peekTrashCount() ?: trashHelper.countTrashItems()
         counts[ManagementCategory.APPS] =
-          InstalledAppsHelper.countInstalledApps(context, includeSystemApps)
+          scanCache.peekInstalledAppCount(includeSystemApps)
+            ?: InstalledAppsHelper.countInstalledApps(context, includeSystemApps)
 
         if (hasAllFilesAccess()) {
-          val allFiles = scanAllAccessibleFiles()
+          val allFiles = scanCache.getOrScanAllFiles { scanAllAccessibleFiles() }
+          val visibleFiles = FileFormatUtils.filterHiddenFolders(allFiles, showHiddenFolders)
           val downloadRoots = resolveDownloadRootPaths()
-          for (file in allFiles) {
+          for (file in visibleFiles) {
             val cat = FileFormatUtils.mapToManagementCategory(file)
             counts[cat] = (counts[cat] ?: 0) + 1
             if (FileFormatUtils.isInDownloadFolder(file.parentPath, downloadRoots)) {
               counts[ManagementCategory.DOWNLOADS] = (counts[ManagementCategory.DOWNLOADS] ?: 0) + 1
             }
           }
-          counts[ManagementCategory.RECENT] = minOf(allFiles.size, 100)
+          counts[ManagementCategory.RECENT] = minOf(visibleFiles.size, 100)
         }
         counts
       }
@@ -853,7 +919,7 @@ class AllFilesRepository(
         if (!hasAllFilesAccess()) {
           throw SecurityException("全ファイルへのアクセス権限がありません")
         }
-        val allFiles = scanAllAccessibleFiles()
+        val allFiles = scanCache.getOrScanAllFiles { scanAllAccessibleFiles() }
         when (category) {
           ManagementCategory.RECENT ->
             allFiles.sortedByDescending { it.lastModifiedMillis ?: 0L }.take(100)
@@ -888,51 +954,65 @@ class AllFilesRepository(
     includeSystemApps: Boolean,
   ): Result<List<InstalledAppInfo>> =
     withContext(Dispatchers.IO) {
-      runCatching { InstalledAppsHelper.listInstalledApps(context, includeSystemApps) }
+      runCatching {
+        scanCache.getOrLoadInstalledApps(includeSystemApps) {
+          InstalledAppsHelper.listInstalledApps(context, includeSystemApps)
+        }
+      }
     }
 
   override suspend fun analyzeStorage(): Result<StorageAnalysisReport> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val localRoots = getStorageRoots().filter { !it.isSaf }
-        val primaryTotals = InstalledAppsHelper.queryPrimaryVolumeStorageTotals(context)
-        var usedPrimaryOverride = false
-        val totalBytes =
-          localRoots.sumOf { root ->
-            val t =
-              if (!usedPrimaryOverride && root.kind == StorageKind.INTERNAL && primaryTotals.first != null) {
-                usedPrimaryOverride = true
-                primaryTotals.first
-              } else {
-                root.totalBytes
-              }
-            (t ?: 0L).coerceAtLeast(0L)
-          }
-        var usedPrimaryAvailOverride = false
-        val availableBytes =
-          localRoots.sumOf { root ->
-            val a =
-              if (!usedPrimaryAvailOverride && root.kind == StorageKind.INTERNAL && primaryTotals.second != null) {
-                usedPrimaryAvailOverride = true
-                primaryTotals.second
-              } else {
-                root.availableBytes
-              }
-            (a ?: 0L).coerceAtLeast(0L)
-          }
-        val allFiles = if (hasAllFilesAccess()) scanAllAccessibleFiles() else emptyList()
-        val installedApps = InstalledAppsHelper.listInstalledApps(context, includeSystemApps = true)
-        val (trashCount, trashBytes) = trashHelper.getTrashStats()
-        val hasUsageStats = InstalledAppsHelper.hasUsageStatsPermission(context)
-        StorageAnalyzer.buildReport(
-          totalBytes = totalBytes,
-          availableBytes = availableBytes,
-          files = allFiles,
-          installedApps = installedApps,
-          trashBytes = trashBytes,
-          trashCount = trashCount,
-          hasUsageStatsPermission = hasUsageStats,
-        )
+        scanCache.getOrAnalyzeStorage {
+          val localRoots = getStorageRoots().filter { !it.isSaf }
+          val primaryTotals = InstalledAppsHelper.queryPrimaryVolumeStorageTotals(context)
+          var usedPrimaryOverride = false
+          val totalBytes =
+            localRoots.sumOf { root ->
+              val t =
+                if (!usedPrimaryOverride && root.kind == StorageKind.INTERNAL && primaryTotals.first != null) {
+                  usedPrimaryOverride = true
+                  primaryTotals.first
+                } else {
+                  root.totalBytes
+                }
+              (t ?: 0L).coerceAtLeast(0L)
+            }
+          var usedPrimaryAvailOverride = false
+          val availableBytes =
+            localRoots.sumOf { root ->
+              val a =
+                if (!usedPrimaryAvailOverride && root.kind == StorageKind.INTERNAL && primaryTotals.second != null) {
+                  usedPrimaryAvailOverride = true
+                  primaryTotals.second
+                } else {
+                  root.availableBytes
+                }
+              (a ?: 0L).coerceAtLeast(0L)
+            }
+          val allFiles =
+            if (hasAllFilesAccess()) {
+              scanCache.getOrScanAllFiles { scanAllAccessibleFiles() }
+            } else {
+              emptyList()
+            }
+          val installedApps =
+            scanCache.getOrLoadInstalledApps(includeSystemApps = true) {
+              InstalledAppsHelper.listInstalledApps(context, includeSystemApps = true)
+            }
+          val (trashCount, trashBytes) = trashHelper.getTrashStats()
+          val hasUsageStats = InstalledAppsHelper.hasUsageStatsPermission(context)
+          StorageAnalyzer.buildReport(
+            totalBytes = totalBytes,
+            availableBytes = availableBytes,
+            files = allFiles,
+            installedApps = installedApps,
+            trashBytes = trashBytes,
+            trashCount = trashCount,
+            hasUsageStatsPermission = hasUsageStats,
+          )
+        }
       }
     }
 
@@ -1022,7 +1102,7 @@ class AllFilesRepository(
           )
           fileToStorageItem(destFile, targetParentNode.path)
         }
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun extractZipArchive(
@@ -1140,7 +1220,7 @@ class AllFilesRepository(
             runCatching { tempExtractRoot.deleteRecursively() }
           }
         }
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun canEditZip(archiveItem: StorageItem): Boolean =
@@ -1178,7 +1258,7 @@ class AllFilesRepository(
           safHelper = safHelper,
         )
         refreshExistingItem(archiveItem) ?: archiveItem
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun createZipFolder(
@@ -1201,7 +1281,7 @@ class AllFilesRepository(
           safHelper = safHelper,
         )
         refreshExistingItem(archiveItem) ?: archiveItem
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun renameZipEntry(
@@ -1224,7 +1304,7 @@ class AllFilesRepository(
           safHelper = safHelper,
         )
         refreshExistingItem(archiveItem) ?: archiveItem
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun deleteZipEntry(
@@ -1245,7 +1325,7 @@ class AllFilesRepository(
           safHelper = safHelper,
         )
         refreshExistingItem(archiveItem) ?: archiveItem
-      }
+      }.onSuccess { scanCache.invalidate(filesChanged = true) }
     }
 
   override suspend fun resolveItemsFromUris(uris: List<Uri>): List<StorageItem> =
@@ -1275,6 +1355,10 @@ class AllFilesRepository(
           options = options,
           onProgress = onProgress,
         )
+      }.onSuccess { res ->
+        if (res.succeededCount > 0) {
+          scanCache.invalidate(filesChanged = true)
+        }
       }
     }
 
@@ -1589,6 +1673,7 @@ class AllFilesRepository(
     roots.forEach { stack.addLast(File(it.path)) }
 
     while (stack.isNotEmpty()) {
+      currentCoroutineContext().ensureActive()
       val dir = stack.removeLast()
       val canonical = runCatching { dir.canonicalPath }.getOrNull()?.trimEnd(File.separatorChar) ?: continue
       if (!visitedCanonical.add(canonical)) continue
@@ -1652,9 +1737,9 @@ class AllFilesRepository(
 
   override suspend fun searchAllStorage(query: String): Result<List<StorageItem>> =
     withContext(Dispatchers.IO) {
-      runCatching {
+      try {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@runCatching emptyList()
+        if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
 
         val roots = getStorageRoots()
         val results = mutableListOf<StorageItem>()
@@ -1664,7 +1749,7 @@ class AllFilesRepository(
           currentCoroutineContext().ensureActive()
           when {
             root.isSaf -> {
-              runCatching {
+              try {
                 results.addAll(
                   searchSafDirectoryRecursive(
                     startUriString = root.path,
@@ -1673,10 +1758,14 @@ class AllFilesRepository(
                     includeStartFolder = false,
                   ),
                 )
+              } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                // Skip unreadable root while keeping results from other roots.
               }
             }
             hasAllFilesAccess() -> {
-              runCatching {
+              try {
                 results.addAll(
                   searchLocalDirectoryRecursive(
                     directoryPath = root.path,
@@ -1686,11 +1775,19 @@ class AllFilesRepository(
                     includeStartFolder = false,
                   ),
                 )
+              } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                // Skip unreadable root while keeping results from other roots.
               }
             }
           }
         }
-        results.distinctBy { it.path }
+        Result.success(results.distinctBy { it.path })
+      } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        Result.failure(e)
       }
     }
 

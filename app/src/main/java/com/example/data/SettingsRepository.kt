@@ -31,6 +31,8 @@ interface SettingsRepository {
 
   suspend fun setShowExtensions(show: Boolean)
 
+  suspend fun setShowHiddenFolders(show: Boolean) {}
+
   suspend fun setShowSystemApps(show: Boolean)
 
   suspend fun setVideoLoopEnabled(enabled: Boolean)
@@ -62,6 +64,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     val VIDEO_CATEGORY_VIEW_MODE = stringPreferencesKey("video_category_view_mode")
     val OTHER_CATEGORY_VIEW_MODE = stringPreferencesKey("other_category_view_mode")
     val SHOW_EXTENSIONS = booleanPreferencesKey("show_extensions")
+    val SHOW_HIDDEN_FOLDERS = booleanPreferencesKey("show_hidden_folders")
     val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
     val VIDEO_LOOP_ENABLED = booleanPreferencesKey("video_loop_enabled")
     val VIDEO_SEEK_SECONDS = intPreferencesKey("video_seek_seconds")
@@ -100,6 +103,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
           runCatching { FileViewMode.valueOf(raw) }.getOrNull()
         } ?: FileViewMode.LIST
       val showExt = prefs[Keys.SHOW_EXTENSIONS] ?: true
+      val showHiddenFolders = prefs[Keys.SHOW_HIDDEN_FOLDERS] ?: false
       val showSystemApps = prefs[Keys.SHOW_SYSTEM_APPS] ?: false
       val videoLoopEnabled = prefs[Keys.VIDEO_LOOP_ENABLED] ?: false
       val rawSeek = prefs[Keys.VIDEO_SEEK_SECONDS] ?: AppSettings.DEFAULT_VIDEO_SEEK_SECONDS
@@ -143,6 +147,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         videoCategoryViewMode = videoCategoryView,
         otherCategoryViewMode = otherCategoryView,
         showExtensions = showExt,
+        showHiddenFolders = showHiddenFolders,
         showSystemApps = showSystemApps,
         videoLoopEnabled = videoLoopEnabled,
         videoSeekSeconds = videoSeekSeconds,
@@ -187,6 +192,10 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
   override suspend fun setShowExtensions(show: Boolean) {
     context.locusSettingsDataStore.edit { prefs -> prefs[Keys.SHOW_EXTENSIONS] = show }
+  }
+
+  override suspend fun setShowHiddenFolders(show: Boolean) {
+    context.locusSettingsDataStore.edit { prefs -> prefs[Keys.SHOW_HIDDEN_FOLDERS] = show }
   }
 
   override suspend fun setShowSystemApps(show: Boolean) {

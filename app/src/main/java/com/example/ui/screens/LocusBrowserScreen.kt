@@ -4,11 +4,18 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -75,7 +82,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
@@ -168,6 +174,7 @@ import com.example.ui.components.ConvertFilesDialog
 import com.example.ui.components.CreateEntryDialog
 import com.example.ui.components.CreateOrEditCollectionDialog
 import com.example.ui.components.DeleteCollectionConfirmDialog
+import com.example.ui.components.RefreshIconButton
 import com.example.ui.components.ExtractZipDialog
 import com.example.ui.components.FileDetailsBottomSheet
 import com.example.ui.components.FileGridCard
@@ -208,6 +215,7 @@ fun LocusBrowserScreen(
   onSelectVideoQuality: (VideoQualityPreset) -> Unit = {},
   onSelectVideoOrientationMode: (VideoOrientationMode) -> Unit = {},
   onSelectSort: (SortBy, SortOrder) -> Unit = { _, _ -> },
+  onToggleShowHiddenFolders: (Boolean) -> Unit = {},
   onRequestAllFilesPermission: () -> Unit,
   onOpenStorageSelector: () -> Unit,
   onCloseStorageSelector: () -> Unit,
@@ -256,6 +264,7 @@ fun LocusBrowserScreen(
   onCloseCategoryFolder: () -> Unit = {},
   onRefreshCategorySummary: () -> Unit,
   onRefreshInstalledApps: () -> Unit,
+  onRefreshCategoryItems: () -> Unit = {},
   onCategorySearchChange: (String) -> Unit,
   onLaunchApp: (InstalledAppInfo) -> Unit,
   onOpenAppSystemSettings: (InstalledAppInfo) -> Unit,
@@ -344,6 +353,7 @@ fun LocusBrowserScreen(
   onLoadPickerCategoryFiles: suspend (ManagementCategory) -> Result<List<StorageItem>> = {
     Result.success(emptyList())
   },
+  onSearchPickerAllStorage: (suspend (String) -> Result<List<StorageItem>>)? = null,
   onRemoveConvertWorkspaceItem: (StorageItem) -> Unit = {},
   onClearConvertWorkspaceItems: () -> Unit = {},
   onStartConversion: (List<StorageItem>, ConversionTargetFormat, ConversionOptions, Boolean) -> Unit = { _, _, _, _ -> },
@@ -433,6 +443,7 @@ fun LocusBrowserScreen(
         onSelectVideoCategoryViewMode = onSelectVideoCategoryViewMode,
         onSelectOtherCategoryViewMode = onSelectOtherCategoryViewMode,
         onToggleShowExtensions = onToggleShowExtensions,
+        onToggleShowHiddenFolders = onToggleShowHiddenFolders,
         onToggleShowSystemApps = onToggleShowSystemApps,
         onToggleVideoLoop = onToggleVideoLoop,
         onSelectVideoSeekSeconds = onSelectVideoSeekSeconds,
@@ -672,6 +683,7 @@ fun LocusBrowserScreen(
         onBack = onCloseGlobalSearch,
         onQueryChange = onGlobalSearchQueryChange,
         onSelectSort = onSelectSort,
+        onToggleShowHiddenFolders = onToggleShowHiddenFolders,
         onRequestAllFilesPermission = onRequestAllFilesPermission,
         onFileClick = onFileClick,
         onOpenLocation = onOpenItemLocation,
@@ -844,8 +856,16 @@ fun LocusBrowserScreen(
               Column(modifier = Modifier.fillMaxWidth()) {
                 AnimatedVisibility(
                   visible = audioPlaybackState.activeItem != null,
-                  enter = fadeIn(tween(180)),
-                  exit = fadeOut(tween(150)),
+                  enter =
+                    expandVertically(
+                      expandFrom = Alignment.Bottom,
+                      animationSpec = tween(220),
+                    ) + fadeIn(tween(180)),
+                  exit =
+                    shrinkVertically(
+                      shrinkTowards = Alignment.Bottom,
+                      animationSpec = tween(180),
+                    ) + fadeOut(tween(140)),
                 ) {
                   audioPlaybackState.activeItem?.let { activeAudio ->
                     MiniAudioPlayerBar(
@@ -952,6 +972,7 @@ fun LocusBrowserScreen(
               onOpenStorageSelector = onOpenStorageSelector,
               onNavigateUp = onNavigateUp,
               onSelectSort = onSelectSort,
+              onToggleShowHiddenFolders = onToggleShowHiddenFolders,
               onOpenSettings = onOpenSettings,
             )
           }
@@ -1009,6 +1030,7 @@ fun LocusBrowserScreen(
                 onCloseCategoryFolder = onCloseCategoryFolder,
                 onRefreshSummary = onRefreshCategorySummary,
                 onRefreshInstalledApps = onRefreshInstalledApps,
+                onRefreshCategoryItems = onRefreshCategoryItems,
                 onCategorySearchChange = onCategorySearchChange,
                 onFileClick = onFileClick,
                 onFileLongClick = onEnterSelectionMode,
@@ -1060,6 +1082,7 @@ fun LocusBrowserScreen(
                 onSelectWorkspaceItems = onSelectConvertWorkspaceItems,
                 onLoadPickerDirectory = onLoadPickerDirectory,
                 onLoadPickerCategoryFiles = onLoadPickerCategoryFiles,
+                onSearchPickerAllStorage = onSearchPickerAllStorage,
               )
             }
           }
@@ -1287,6 +1310,7 @@ private fun LocusTopHeader(
   onOpenStorageSelector: () -> Unit,
   onNavigateUp: () -> Unit,
   onSelectSort: (SortBy, SortOrder) -> Unit,
+  onToggleShowHiddenFolders: (Boolean) -> Unit,
   onOpenSettings: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1309,7 +1333,11 @@ private fun LocusTopHeader(
       )
     }
 
-    AnimatedVisibility(visible = showNavigateUp) {
+    AnimatedVisibility(
+      visible = showNavigateUp,
+      enter = expandHorizontally(tween(180)) + fadeIn(tween(160)),
+      exit = shrinkHorizontally(tween(150)) + fadeOut(tween(120)),
+    ) {
       IconButton(
         onClick = onNavigateUp,
         modifier = Modifier.minimumInteractiveComponentSize().testTag("navigate_up_button"),
@@ -1375,16 +1403,11 @@ private fun LocusTopHeader(
     }
 
     if (uiState.selectedTab == MainTab.MAIN_STORAGE && (uiState.hasPermission || uiState.storageRoots.isNotEmpty())) {
-      IconButton(
+      RefreshIconButton(
+        isRefreshing = uiState.isLoading,
         onClick = onRefresh,
-        modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Refresh,
-          contentDescription = stringResource(R.string.cd_refresh),
-          tint = colors.onSurfaceVariant,
-        )
-      }
+        modifier = Modifier.testTag("refresh_button"),
+      )
     }
 
     val showSortButton =
@@ -1411,6 +1434,8 @@ private fun LocusTopHeader(
           currentSortOrder = uiState.appSettings.sortOrder,
           onSelectSort = onSelectSort,
           onDismiss = { sortMenuExpanded = false },
+          showHiddenFolders = uiState.appSettings.showHiddenFolders,
+          onToggleShowHiddenFolders = onToggleShowHiddenFolders,
         )
       }
     }
@@ -1879,12 +1904,21 @@ private fun MiniAudioPlayerBar(
           onClick = onTogglePlayPause,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("mini_audio_play_pause"),
         ) {
-          Icon(
-            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription =
-              stringResource(if (state.isPlaying) R.string.viewer_pause else R.string.viewer_play),
-            tint = colors.onSurface,
-          )
+          AnimatedContent(
+            targetState = state.isPlaying,
+            transitionSpec = {
+              (fadeIn(tween(130)) + scaleIn(initialScale = 0.8f, animationSpec = tween(130))) togetherWith
+                (fadeOut(tween(100)) + scaleOut(targetScale = 0.8f, animationSpec = tween(100)))
+            },
+            label = "mini_audio_play_pause_icon",
+          ) { playing ->
+            Icon(
+              imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+              contentDescription =
+                stringResource(if (playing) R.string.viewer_pause else R.string.viewer_play),
+              tint = colors.onSurface,
+            )
+          }
         }
 
         IconButton(
@@ -1895,6 +1929,37 @@ private fun MiniAudioPlayerBar(
             imageVector = Icons.Rounded.Close,
             contentDescription = stringResource(R.string.audio_mini_player_stop),
             tint = colors.onSurfaceVariant,
+          )
+        }
+      }
+      val rawProgress = state.progressFraction()
+      val prevProgressRef = remember(activeItem.path) { floatArrayOf(rawProgress) }
+      val shouldSnap = rawProgress < prevProgressRef[0] - 0.25f
+      androidx.compose.runtime.SideEffect { prevProgressRef[0] = rawProgress }
+      val animatedProgress by
+        animateFloatAsState(
+          targetValue = rawProgress,
+          animationSpec =
+            if (shouldSnap) {
+              snap()
+            } else {
+              tween(durationMillis = 240, easing = LinearEasing)
+            },
+          label = "mini_audio_progress",
+        )
+      Box(
+        modifier =
+          Modifier.fillMaxWidth()
+            .height(2.5.dp)
+            .background(colors.outlineVariant.copy(alpha = 0.25f))
+            .testTag("mini_audio_progress_bar"),
+      ) {
+        if (animatedProgress > 0f) {
+          Box(
+            modifier =
+              Modifier.fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                .height(2.5.dp)
+                .background(colors.primary.copy(alpha = 0.72f)),
           )
         }
       }
@@ -1948,7 +2013,11 @@ private fun MainStorageContent(
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     )
 
-    if (uiState.isSearchingFolder) {
+    AnimatedVisibility(
+      visible = uiState.isSearchingFolder,
+      enter = expandVertically(tween(150)) + fadeIn(tween(130)),
+      exit = shrinkVertically(tween(130)) + fadeOut(tween(110)),
+    ) {
       LinearProgressIndicator(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
       )

@@ -2,9 +2,12 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -53,7 +56,6 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
@@ -65,6 +67,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -101,6 +104,7 @@ import com.example.data.StorageItem
 import com.example.data.TrashedEntry
 import com.example.data.ViewerType
 import com.example.ui.LocusUiState
+import com.example.ui.components.RefreshIconButton
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
 import com.example.ui.components.MediaGridTile
@@ -120,6 +124,7 @@ fun FileManagementScreen(
   onCloseCategoryFolder: () -> Unit = {},
   onRefreshSummary: () -> Unit,
   onRefreshInstalledApps: () -> Unit,
+  onRefreshCategoryItems: () -> Unit = {},
   onCategorySearchChange: (String) -> Unit,
   onFileClick: (StorageItem) -> Unit,
   onFileLongClick: (StorageItem) -> Unit,
@@ -189,6 +194,7 @@ fun FileManagementScreen(
       TrashListScreen(
         uiState = uiState,
         onBack = onCloseCategory,
+        onRefresh = onRefreshCategoryItems,
         onTrashItemClick = onTrashItemClick,
         onTrashItemLongClick = onTrashItemLongClick,
         onRestoreTrash = onRestoreTrash,
@@ -211,6 +217,7 @@ fun FileManagementScreen(
         category = category,
         uiState = uiState,
         onBack = onCloseCategory,
+        onRefresh = onRefreshCategoryItems,
         onOpenCategoryFolder = onOpenCategoryFolder,
         onCloseCategoryFolder = onCloseCategoryFolder,
         onSearchChange = onCategorySearchChange,
@@ -281,16 +288,21 @@ private fun CategoryOverviewGrid(
         style = typography.bodySmall,
         color = colors.onSurfaceVariant,
       )
-      IconButton(
+      RefreshIconButton(
+        isRefreshing = uiState.isLoadingCategorySummary,
         onClick = onRefreshSummary,
-        modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_categories_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Refresh,
-          contentDescription = stringResource(R.string.cd_refresh),
-          tint = colors.onSurfaceVariant,
-        )
-      }
+        modifier = Modifier.testTag("refresh_categories_button"),
+      )
+    }
+
+    AnimatedVisibility(
+      visible = uiState.isLoadingCategorySummary,
+      enter = expandVertically(tween(160)) + fadeIn(tween(140)),
+      exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+    ) {
+      LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
+      )
     }
 
     LazyVerticalGrid(
@@ -512,6 +524,7 @@ private fun CategoryFilesScreen(
   category: ManagementCategory,
   uiState: LocusUiState,
   onBack: () -> Unit,
+  onRefresh: () -> Unit,
   onOpenCategoryFolder: (String) -> Unit,
   onCloseCategoryFolder: () -> Unit,
   onSearchChange: (String) -> Unit,
@@ -602,7 +615,12 @@ private fun CategoryFilesScreen(
           },
         style = typography.labelSmall,
         color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(end = 12.dp),
+        modifier = Modifier.padding(end = 4.dp),
+      )
+      RefreshIconButton(
+        isRefreshing = uiState.isLoadingCategoryItems,
+        onClick = onRefresh,
+        modifier = Modifier.testTag("refresh_category_items_button"),
       )
     }
 
@@ -1090,6 +1108,7 @@ private fun CategoryFolderListRow(
 private fun TrashListScreen(
   uiState: LocusUiState,
   onBack: () -> Unit,
+  onRefresh: () -> Unit,
   onTrashItemClick: (TrashedEntry) -> Unit,
   onTrashItemLongClick: (TrashedEntry) -> Unit,
   onRestoreTrash: (List<TrashedEntry>) -> Unit,
@@ -1122,7 +1141,12 @@ private fun TrashListScreen(
         text = stringResource(R.string.item_count_format, uiState.trashItems.size),
         style = typography.labelSmall,
         color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(end = 12.dp),
+        modifier = Modifier.padding(end = 4.dp),
+      )
+      RefreshIconButton(
+        isRefreshing = uiState.isLoadingTrash,
+        onClick = onRefresh,
+        modifier = Modifier.testTag("refresh_trash_button"),
       )
     }
 

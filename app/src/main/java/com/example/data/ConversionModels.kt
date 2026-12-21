@@ -29,6 +29,9 @@ enum class ConversionTargetFormat(
   XML("xml", "application/xml", "XML", "タグ文書"),
   MP4("mp4", "video/mp4", "MP4", "標準動画"),
   M4A("m4a", "audio/mp4", "M4A", "AAC音声"),
+  OPUS("opus", "audio/opus", "Opus", "高圧縮・高音質"),
+  OGG("ogg", "audio/ogg", "OGG", "Ogg (Opus)"),
+  FLAC("flac", "audio/flac", "FLAC", "可逆圧縮音声"),
   WAV("wav", "audio/wav", "WAV", "無圧縮PCM"),
 }
 
@@ -143,6 +146,7 @@ object ConversionCapabilityAnalyzer {
     val distinctCategories = categories.filterNotNull().distinct()
     if (distinctCategories.size != 1) return emptyList()
 
+    val supportsOggOpus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
     val candidates =
       when (distinctCategories.first()) {
         ConversionSourceCategory.IMAGE ->
@@ -169,18 +173,28 @@ object ConversionCapabilityAnalyzer {
             ConversionTargetFormat.XML,
           )
         ConversionSourceCategory.AUDIO ->
-          listOf(
-            ConversionTargetFormat.M4A,
-            ConversionTargetFormat.WAV,
-          )
+          buildList {
+            add(ConversionTargetFormat.M4A)
+            if (supportsOggOpus) {
+              add(ConversionTargetFormat.OPUS)
+              add(ConversionTargetFormat.OGG)
+            }
+            add(ConversionTargetFormat.FLAC)
+            add(ConversionTargetFormat.WAV)
+          }
         ConversionSourceCategory.VIDEO ->
-          listOf(
-            ConversionTargetFormat.MP4,
-            ConversionTargetFormat.M4A,
-            ConversionTargetFormat.WAV,
-            ConversionTargetFormat.JPG,
-            ConversionTargetFormat.PNG,
-          )
+          buildList {
+            add(ConversionTargetFormat.MP4)
+            add(ConversionTargetFormat.M4A)
+            if (supportsOggOpus) {
+              add(ConversionTargetFormat.OPUS)
+              add(ConversionTargetFormat.OGG)
+            }
+            add(ConversionTargetFormat.FLAC)
+            add(ConversionTargetFormat.WAV)
+            add(ConversionTargetFormat.JPG)
+            add(ConversionTargetFormat.PNG)
+          }
       }
     return candidates.filterNot { target -> items.all { isSameExtension(it, target) } }
   }
@@ -197,7 +211,7 @@ object ConversionCapabilityAnalyzer {
       ConversionSourceCategory.PDF -> ConversionTargetFormat.PNG
       ConversionSourceCategory.TEXT -> ConversionTargetFormat.PDF
       ConversionSourceCategory.AUDIO ->
-        if (currentExt == "m4a") ConversionTargetFormat.WAV else ConversionTargetFormat.M4A
+        if (currentExt == "m4a") ConversionTargetFormat.OPUS else ConversionTargetFormat.M4A
       ConversionSourceCategory.VIDEO ->
         if (currentExt == "mp4") ConversionTargetFormat.M4A else ConversionTargetFormat.MP4
     }.takeIf { it in candidates } ?: candidates.firstOrNull()

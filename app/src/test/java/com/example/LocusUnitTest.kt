@@ -4,6 +4,9 @@ import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.BatchOperationResult
 import com.example.data.BreadcrumbNode
+import com.example.data.ConversionCapabilityAnalyzer
+import com.example.data.ConversionSourceCategory
+import com.example.data.ConversionTargetFormat
 import com.example.data.CreateEntryResult
 import com.example.data.CropAspectRatio
 import com.example.data.CropDragHandle
@@ -22,6 +25,7 @@ import com.example.data.FreeCornerHandle
 import com.example.data.ImageEditorDocumentState
 import com.example.data.InstalledAppInfo
 import com.example.data.ManagementCategory
+import com.example.data.MediaConverterEngine
 import com.example.data.MoveConflictResolution
 import com.example.data.MoveResult
 import com.example.data.NormalizedPoint
@@ -52,7 +56,10 @@ import com.example.ui.viewers.computeSeekTargetMs
 import com.example.ui.viewers.formatPlaybackSpeed
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.Charset
+import java.nio.file.Files
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -823,9 +830,32 @@ class LocusUnitTest {
     AudioPlaybackStateHolder.updateIsPlaying(false)
     assertFalse(AudioPlaybackStateHolder.state.value.isPlaying)
 
+    // Unknown duration keeps progress fraction at 0f
+    assertEquals(0f, AudioPlaybackStateHolder.state.value.progressFraction(), 0.0001f)
+
+    // Normal progress update and clamping
+    AudioPlaybackStateHolder.updateProgress(currentPositionMs = 30_000L, durationMs = 120_000L)
+    assertEquals(30_000L, AudioPlaybackStateHolder.state.value.currentPositionMs)
+    assertEquals(120_000L, AudioPlaybackStateHolder.state.value.durationMs)
+    assertEquals(0.25f, AudioPlaybackStateHolder.state.value.progressFraction(), 0.0001f)
+
+    // Overflow position clamps to duration and fraction 1f; passing 0 duration preserves previous duration
+    AudioPlaybackStateHolder.updateProgress(currentPositionMs = 150_000L, durationMs = 0L)
+    assertEquals(120_000L, AudioPlaybackStateHolder.state.value.currentPositionMs)
+    assertEquals(120_000L, AudioPlaybackStateHolder.state.value.durationMs)
+    assertEquals(1f, AudioPlaybackStateHolder.state.value.progressFraction(), 0.0001f)
+
+    // Loop toggle updates state
+    assertFalse(AudioPlaybackStateHolder.state.value.isLooping)
+    AudioPlaybackStateHolder.updateLooping(true)
+    assertTrue(AudioPlaybackStateHolder.state.value.isLooping)
+
     AudioPlaybackStateHolder.clear()
     assertNull(AudioPlaybackStateHolder.state.value.activeItem)
     assertFalse(AudioPlaybackStateHolder.state.value.isPlaying)
+    assertFalse(AudioPlaybackStateHolder.state.value.isLooping)
+    assertEquals(0L, AudioPlaybackStateHolder.state.value.currentPositionMs)
+    assertEquals(0L, AudioPlaybackStateHolder.state.value.durationMs)
   }
 
   @Test
@@ -1921,5 +1951,139 @@ class LocusUnitTest {
       assertFalse(viewModel.uiState.value.isGlobalSearchOpen)
       assertEquals(siblingDirPath, viewModel.uiState.value.currentFolderNode?.path)
       assertEquals(listOf(internalRoot, siblingDirPath), viewModel.uiState.value.breadcrumbs.map { it.path })
+    }
+
+  @Test
+  fun `resamplePcm16Streaming converts 44100Hz mono to 48000Hz stereo and patches FLAC STREAMINFO`() {
+    val workDir = Files.createTempDirectory("locus_audio_dsp_test").toFile()
+    try {
+      // 1) Resample 44100 Hz mono (4410 frames = 100ms) -> 48000 Hz stereo (expected 4800 frames)
+      val rawPcm = File(workDir, "mono_44k.raw")
+      val srcFrames = 4410
+      val monoBytes = ByteBuffer.allocate(srcFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+      for (i in 0 until srcFrames) {
+        monoBytes.putShort(((i * 7) % 3000).toShort())
+      }
+      rawPcm.writeBytes(monoBytes.array())
+
+      var totalOutBytes = 0
+      var lastSampleLeft: Short = 0
+      var lastSampleRight: Short = 0
+      val totalDstFrames =
+        MediaConverterEngine.resamplePcm16Streaming(
+          rawPcmFile = rawPcm,
+          srcRate = 44_100,
+          srcChannels = 1,
+          dstRate = 48_000,
+          dstChannels = 2,
+          chunkFrames = 960,
+        ) { bytes, byteCount, _ ->
+          assertTrue(byteCount > 0)
+          assertEquals(0, byteCount % 4)
+          totalOutBytes += byteCount
+          val bb = ByteBuffer.wrap(bytes, 0, byteCount).order(ByteOrder.LITTLE_ENDIAN)
+          while (bb.remaining() >= 4) {
+            lastSampleLeft = bb.short
+            lastSampleRight = bb.short
+            assertEquals(lastSampleLeft, lastSampleRight)
+          }
+        }
+      assertEquals(4800L, totalDstFrames)
+      assertEquals(4800 * 4, totalOutBytes)
+
+      // 2) Patch FLAC STREAMINFO totalSamples (preserving bitsPerSample low bits in upper nibble of byte 21)
+      val fakeFlac = File(workDir, "test.flac")
+      val headerAndFrame = ByteArray(48)
+      headerAndFrame[0] = 'f'.code.toByte()
+      headerAndFrame[1] = 'L'.code.toByte()
+      headerAndFrame[2] = 'a'.code.toByte()
+      headerAndFrame[3] = 'C'.code.toByte()
+      headerAndFrame[4] = 0x80.toByte() // last metadata block, type 0 = STREAMINFO
+      headerAndFrame[7] = 34 // STREAMINFO length = 34
+      headerAndFrame[21] = 0xF0.toByte() // upper 4 bits = 15 (16-bit PCM - 1)
+      fakeFlac.writeBytes(headerAndFrame)
+
+      val expectedSamples = 96_000L
+      MediaConverterEngine.patchFlacStreamInfoTotalSamples(fakeFlac, expectedSamples)
+      val patched = fakeFlac.readBytes()
+      assertEquals(0xF0, patched[21].toInt() and 0xF0)
+      val decodedSamples =
+        ((patched[21].toLong() and 0x0FL) shl 32) or
+          ((patched[22].toLong() and 0xFFL) shl 24) or
+          ((patched[23].toLong() and 0xFFL) shl 16) or
+          ((patched[24].toLong() and 0xFFL) shl 8) or
+          (patched[25].toLong() and 0xFFL)
+      assertEquals(expectedSamples, decodedSamples)
+    } finally {
+      workDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `conversion capability analyzer supports opus ogg flac targets and picker global search finds deep files`() =
+    runTest {
+      val opusItem =
+        StorageItem(
+          path = "/storage/emulated/0/Music/voice.opus",
+          parentPath = "/storage/emulated/0/Music",
+          displayName = "voice.opus",
+          extension = "opus",
+          mimeType = "audio/opus",
+          sizeBytes = 1024L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val videoItem =
+        StorageItem(
+          path = "/storage/emulated/0/Movies/clip.mp4",
+          parentPath = "/storage/emulated/0/Movies",
+          displayName = "clip.mp4",
+          extension = "mp4",
+          mimeType = "video/mp4",
+          sizeBytes = 8192L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      assertEquals(ConversionSourceCategory.AUDIO, ConversionCapabilityAnalyzer.detectSourceCategory(opusItem))
+      assertEquals(ConversionSourceCategory.VIDEO, ConversionCapabilityAnalyzer.detectSourceCategory(videoItem))
+      assertTrue(
+        ConversionCapabilityAnalyzer.availableTargetsFor(listOf(videoItem)).containsAll(
+          listOf(ConversionTargetFormat.M4A, ConversionTargetFormat.FLAC, ConversionTargetFormat.WAV),
+        ),
+      )
+      assertTrue(
+        ConversionCapabilityAnalyzer.availableTargetsFor(listOf(opusItem)).containsAll(
+          listOf(ConversionTargetFormat.M4A, ConversionTargetFormat.FLAC, ConversionTargetFormat.WAV),
+        ),
+      )
+
+      val root = "/storage/emulated/0"
+      val subDir = "$root/Movies/Trips"
+      val deepClip =
+        StorageItem(
+          path = "$subDir/holiday_clip.mp4",
+          parentPath = subDir,
+          displayName = "holiday_clip.mp4",
+          extension = "mp4",
+          mimeType = "video/mp4",
+          sizeBytes = 4096L,
+          lastModifiedMillis = 1700000000000L,
+          isDirectory = false,
+        )
+      val repo =
+        FakeFileRepository(
+          permissionGranted = true,
+          roots = mutableListOf(StorageRoot(root, "内部ストレージ", StorageKind.INTERNAL)),
+          folderItems =
+            mutableMapOf(
+              root to mutableListOf(StorageItem("$root/Movies", root, "Movies", null, "inode/directory", null, null, true)),
+              "$root/Movies" to mutableListOf(StorageItem(subDir, "$root/Movies", "Trips", null, "inode/directory", null, null, true)),
+              subDir to mutableListOf(deepClip),
+            ),
+        )
+      val vm = LocusViewModel(repo, FakeSettingsRepository())
+      advanceUntilIdle()
+      val searchRes = vm.searchPickerAllStorage("holiday").getOrThrow()
+      assertEquals(listOf(deepClip.path), searchRes.map { it.path })
     }
 }

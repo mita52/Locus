@@ -492,10 +492,19 @@ internal class SafStorageHelper(private val context: Context) {
   companion object {
     fun resolveMimeType(extension: String?): String {
       if (extension.isNullOrBlank()) return "application/octet-stream"
-      if (extension.equals("apk", ignoreCase = true)) {
-        return "application/vnd.android.package-archive"
+      val lower = extension.lowercase(Locale.ROOT)
+      when (lower) {
+        "apk" -> return "application/vnd.android.package-archive"
+        "opus" -> return "audio/opus"
+        "ogg" -> return "audio/ogg"
+        "flac" -> return "audio/flac"
+        "m4a" -> return "audio/mp4"
+        "aac" -> return "audio/aac"
+        "wav" -> return "audio/wav"
+        "3gp" -> return "audio/3gpp"
+        "amr" -> return "audio/amr"
       }
-      return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase(Locale.ROOT))
+      return MimeTypeMap.getSingleton().getMimeTypeFromExtension(lower)
         ?: "application/octet-stream"
     }
   }
