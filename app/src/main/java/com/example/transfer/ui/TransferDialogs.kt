@@ -1,5 +1,9 @@
 package com.example.transfer.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,10 +26,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -55,12 +64,22 @@ internal fun PendingSessionApprovalCard(
       modifier = Modifier.padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text(
-        text = stringResource(R.string.transfer_session_approval_title),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = colors.onSecondaryContainer,
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        AnimatedPulsingDot(
+          color = colors.primary,
+          isActive = true,
+          dotSize = 8.dp,
+        )
+        Text(
+          text = stringResource(R.string.transfer_session_approval_title),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = colors.onSecondaryContainer,
+        )
+      }
       Text(
         text = stringResource(
           R.string.transfer_session_approval_desc,
@@ -208,10 +227,18 @@ internal fun PairingCodeVerificationDialog(
           text = stringResource(R.string.transfer_pairing_dialog_desc, peerName),
           style = MaterialTheme.typography.bodyMedium,
         )
+        var revealed by remember(verificationCode) { mutableStateOf(false) }
+        LaunchedEffect(verificationCode) { revealed = true }
+        val codeScale by animateFloatAsState(
+          targetValue = if (revealed) 1f else 0.92f,
+          animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+          label = "pairing_code_scale",
+        )
         Surface(
           shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.primaryContainer,
-          modifier = Modifier.fillMaxWidth(),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+          modifier = Modifier.fillMaxWidth().scale(codeScale),
         ) {
           Text(
             text = verificationCode.chunked(3).joinToString(" "),

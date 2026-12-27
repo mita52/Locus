@@ -5,6 +5,8 @@
   const state = {
     isHttps: location.protocol === "https:",
     approved: false,
+    serverName: "スマートフォン",
+    deviceName: "",
     activeTransferId: null,
     isUploading: false,
     cancelled: false,
@@ -20,9 +22,16 @@
     subtitle: document.getElementById("server-subtitle"),
     securityBadge: document.getElementById("security-badge"),
     httpWarning: document.getElementById("http-warning"),
+    connectedBanner: document.getElementById("connected-banner"),
+    connectedDeviceTitle: document.getElementById("connected-device-title"),
+    connectedDeviceSub: document.getElementById("connected-device-sub"),
+    connectedStatePill: document.getElementById("connected-state-pill"),
+    authSpinner: document.getElementById("auth-spinner"),
     authStatus: document.getElementById("auth-status-text"),
     deviceInput: document.getElementById("device-name-input"),
     retryAuthBtn: document.getElementById("retry-auth-btn"),
+    uploadCardTitle: document.getElementById("upload-card-title"),
+    sharesCardTitle: document.getElementById("shares-card-title"),
     spaceCard: document.getElementById("space-card"),
     spaceText: document.getElementById("space-text"),
     fat32Warning: document.getElementById("fat32-warning"),
@@ -115,9 +124,40 @@
     }
   }
 
+  function applyPeerIdentity(data) {
+    if (data && typeof data.serverName === "string" && data.serverName.trim()) {
+      state.serverName = data.serverName.trim();
+    }
+    if (data && typeof data.deviceName === "string" && data.deviceName.trim()) {
+      state.deviceName = data.deviceName.trim();
+      if (els.deviceInput && document.activeElement !== els.deviceInput) {
+        els.deviceInput.value = state.deviceName;
+      }
+    } else if (!state.deviceName) {
+      state.deviceName = els.deviceInput.value.trim() || detectDefaultDeviceName();
+    }
+    els.subtitle.textContent = `${state.serverName} と接続中`;
+    if (els.uploadCardTitle) {
+      els.uploadCardTitle.textContent = `${state.serverName} へ送信`;
+    }
+    if (els.sharesCardTitle) {
+      els.sharesCardTitle.textContent = `${state.serverName} からダウンロード`;
+    }
+    if (els.connectedDeviceTitle) {
+      els.connectedDeviceTitle.textContent = `${state.serverName} が接続中`;
+    }
+    if (els.connectedDeviceSub) {
+      els.connectedDeviceSub.textContent = `この端末: ${state.deviceName} として接続`;
+    }
+  }
+
   function setAuthorizedUI() {
     state.approved = true;
-    els.authStatus.textContent = "接続が承認されました。送受信を開始できます。";
+    applyPeerIdentity(null);
+    if (els.authSpinner) els.authSpinner.classList.add("hidden");
+    if (els.connectedBanner) els.connectedBanner.classList.remove("hidden");
+    if (els.connectedStatePill) els.connectedStatePill.textContent = "接続済み";
+    els.authStatus.textContent = `${state.serverName} との接続が承認されました。送受信を開始できます。`;
     els.retryAuthBtn.classList.add("hidden");
     els.uploadCard.classList.remove("hidden");
     els.sharesCard.classList.remove("hidden");
@@ -160,19 +200,19 @@
         return;
       }
 
-      if (data.serverName) {
-        els.subtitle.textContent = `${data.serverName} と接続中`;
-      }
+      applyPeerIdentity(data);
       updateSpaceDisplay(data);
       connectWebSocket();
 
       if (data.approvalStatus === "approved") {
         setAuthorizedUI();
       } else {
-        els.authStatus.textContent = "スマホ側で接続を承認してください...";
+        if (els.authSpinner) els.authSpinner.classList.remove("hidden");
+        els.authStatus.textContent = `${state.serverName} 側で接続を承認してください...`;
         pollSessionUntilApproved();
       }
     } catch (_err) {
+      if (els.authSpinner) els.authSpinner.classList.add("hidden");
       els.authStatus.textContent = "スマホと通信できませんでした。同じWi-Fiか確認してください。";
       els.retryAuthBtn.classList.remove("hidden");
     }
@@ -185,13 +225,16 @@
         const res = await fetch("/api/v1/session", { credentials: "same-origin" });
         if (!res.ok) break;
         const data = await res.json();
+        applyPeerIdentity(data);
         updateSpaceDisplay(data);
         if (data.approvalStatus === "approved") {
           setAuthorizedUI();
           break;
         }
         if (data.approvalStatus === "denied" || data.approvalStatus === "revoked") {
-          els.authStatus.textContent = "スマホ側で接続が拒否されました。";
+          if (els.authSpinner) els.authSpinner.classList.add("hidden");
+          if (els.connectedBanner) els.connectedBanner.classList.add("hidden");
+          els.authStatus.textContent = `${state.serverName} 側で接続が拒否または切断されました。`;
           break;
         }
       } catch (_err) {
@@ -217,10 +260,14 @@
         return;
       }
       if (msg.type === "session_status") {
+        applyPeerIdentity(msg);
         if (msg.approvalStatus === "approved") {
           setAuthorizedUI();
         } else if (msg.approvalStatus === "denied" || msg.approvalStatus === "revoked") {
-          els.authStatus.textContent = "スマホ側で接続が拒否されました。";
+          state.approved = false;
+          if (els.authSpinner) els.authSpinner.classList.add("hidden");
+          if (els.connectedBanner) els.connectedBanner.classList.add("hidden");
+          els.authStatus.textContent = `${state.serverName} 側で接続が拒否または切断されました。`;
           els.uploadCard.classList.add("hidden");
           els.sharesCard.classList.add("hidden");
         }
@@ -238,7 +285,7 @@
         if (msg.transferId === state.activeTransferId) {
           if (!msg.fileId) {
             state.cancelled = true;
-            els.overallLabel.textContent = "スマホ側で中止されました";
+            els.overallLabel.textContent = `${state.serverName} 側で中止されました`;
           } else {
             const item = state.uploadItems.get(msg.fileId);
             if (item) {
@@ -248,7 +295,10 @@
         }
       } else if (msg.type === "stopped") {
         state.cancelled = true;
-        els.footerStatus.textContent = "スマホ側でサーバーが停止されました。";
+        state.approved = false;
+        if (els.authSpinner) els.authSpinner.classList.add("hidden");
+        if (els.connectedBanner) els.connectedBanner.classList.add("hidden");
+        els.footerStatus.textContent = `${state.serverName} 側でサーバーが停止されました。`;
         els.uploadCard.classList.add("hidden");
         els.sharesCard.classList.add("hidden");
       }
@@ -315,7 +365,7 @@
     name.textContent = item.relativePath;
 
     const status = document.createElement("div");
-    status.className = "file-meta";
+    status.className = "status-pill";
     status.textContent = "承認待ち";
 
     row.appendChild(name);
@@ -348,6 +398,8 @@
     if (!item || !item.dom) return;
     const pct = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : statusText === "completed" ? 100 : 0;
     item.dom.fill.style.width = `${pct}%`;
+    item.dom.fill.classList.toggle("active", statusText === "transferring");
+    item.dom.fill.classList.toggle("done", statusText === "completed");
     item.dom.meta.textContent = `${formatBytes(transferred)} / ${formatBytes(total)}`;
 
     const labels = {
@@ -361,6 +413,7 @@
       failed: "失敗",
     };
     item.dom.status.textContent = labels[statusText] || statusText;
+    item.dom.status.className = `status-pill ${statusText || ""}`;
     if (errorMessage) {
       item.dom.err.textContent = errorMessage;
       item.dom.err.classList.remove("hidden");
@@ -371,6 +424,8 @@
     els.overallProgress.classList.remove("hidden");
     const pct = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : 0;
     els.overallFill.style.width = `${pct}%`;
+    els.overallFill.classList.toggle("active", state.isUploading && pct < 100);
+    els.overallFill.classList.toggle("done", !state.isUploading && pct >= 100 && total > 0);
     els.overallLabel.textContent = `${pct}%`;
     els.overallStats.textContent = `${formatBytes(bytesPerSecond)}/s`;
     els.overallBytes.textContent = `${formatBytes(transferred)} / ${formatBytes(total)}`;
@@ -381,7 +436,7 @@
     const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
     if (!files.length || !state.approved) return;
     if (state.isUploading) {
-      els.overallLabel.textContent = "現在の送信が完了してから追加してください";
+      els.footerStatus.textContent = "現在の送信が完了してから追加してください。";
       return;
     }
 
@@ -428,15 +483,17 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         els.overallLabel.textContent = data.message || "送信を開始できませんでした";
+        els.overallFill.classList.remove("active");
         els.cancelAllBtn.classList.add("hidden");
         return;
       }
       state.activeTransferId = data.transferId;
       updateSpaceDisplay(data);
-      els.overallLabel.textContent = "スマホ側の承認を待っています...";
+      els.overallLabel.textContent = `${state.serverName} の承認を待っています...`;
       await waitForDecisionAndUpload(data.transferId, manifestFiles);
     } catch (_err) {
       els.overallLabel.textContent = "送信リクエストに失敗しました";
+      els.overallFill.classList.remove("active");
       els.cancelAllBtn.classList.add("hidden");
     } finally {
       state.isUploading = false;
@@ -462,14 +519,21 @@
           { credentials: "same-origin" },
         );
         if (probe.status === 401 || probe.status === 403 || probe.status === 404) {
+          state.approved = false;
+          if (els.connectedBanner) els.connectedBanner.classList.add("hidden");
+          els.uploadCard.classList.add("hidden");
+          els.sharesCard.classList.add("hidden");
+          els.authStatus.textContent = `${state.serverName} との接続が終了しました。`;
           els.overallLabel.textContent = "接続が終了したため送信を中止しました";
+          els.overallFill.classList.remove("active");
           els.cancelAllBtn.classList.add("hidden");
           return;
         }
         if (probe.ok) {
           const info = await probe.json();
           if (info.approvalState === "rejected" || info.approvalState === "cancelled") {
-            els.overallLabel.textContent = "スマホ側で送信が拒否または中止されました";
+            els.overallLabel.textContent = `${state.serverName} 側で送信が拒否または中止されました`;
+            els.overallFill.classList.remove("active");
             els.cancelAllBtn.classList.add("hidden");
             return;
           }
@@ -506,6 +570,7 @@
 
     if (state.cancelled || !approvedIds || approvedIds.size === 0) {
       els.overallLabel.textContent = "許可されたファイルがありません";
+      els.overallFill.classList.remove("active");
       els.cancelAllBtn.classList.add("hidden");
       return;
     }
@@ -521,10 +586,12 @@
       if (!ok) failedCount += 1;
     }
     els.cancelAllBtn.classList.add("hidden");
+    els.overallFill.classList.remove("active");
     if (!state.cancelled) {
+      els.overallFill.classList.toggle("done", failedCount === 0 && state.totalBytes > 0);
       els.overallLabel.textContent = failedCount > 0
         ? `送信終了（${failedCount} 件失敗）`
-        : "送信が完了しました";
+        : `${state.serverName} への送信が完了しました`;
     }
   }
 

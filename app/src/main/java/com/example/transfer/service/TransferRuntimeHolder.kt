@@ -146,7 +146,10 @@ object TransferRuntimeHolder {
         _incomingPairingChallenge.value = challenge
       },
     )
-    synchronized(lock) { activeServer = server }
+    val previous = synchronized(lock) {
+      activeServer.also { activeServer = server }
+    }
+    previous?.stop("replaced")
     return server
   }
 

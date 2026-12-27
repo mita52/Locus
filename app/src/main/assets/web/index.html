@@ -21,8 +21,23 @@
       信頼できるWi-Fiでのみ使用してください。通信暗号化されません。
     </section>
 
+    <section class="connected-banner hidden" id="connected-banner" aria-live="polite">
+      <div class="live-dot-wrap" aria-hidden="true">
+        <span class="live-dot-ring"></span>
+        <span class="live-dot"></span>
+      </div>
+      <div class="connected-banner-body">
+        <p class="connected-banner-title" id="connected-device-title">接続中</p>
+        <p class="connected-banner-sub" id="connected-device-sub"></p>
+      </div>
+      <span class="connected-pill" id="connected-state-pill">接続済み</span>
+    </section>
+
     <section class="card" id="auth-card">
-      <h2 class="card-title">接続ステータス</h2>
+      <div class="row-start">
+        <span class="spinner" id="auth-spinner" aria-hidden="true"></span>
+        <h2 class="card-title">接続ステータス</h2>
+      </div>
       <p class="muted" id="auth-status-text">スマートフォンに接続しています...</p>
       <div class="device-row" id="device-name-row">
         <label for="device-name-input" class="field-label">この端末の名前</label>
@@ -43,7 +58,7 @@
 
     <section class="card hidden" id="upload-card">
       <div class="row-between">
-        <h2 class="card-title">スマホへ送信</h2>
+        <h2 class="card-title" id="upload-card-title">スマホへ送信</h2>
         <button id="cancel-all-btn" class="btn btn-ghost hidden" type="button">すべて中止</button>
       </div>
 
@@ -77,7 +92,7 @@
 
     <section class="card hidden" id="shares-card">
       <div class="row-between">
-        <h2 class="card-title">スマホからダウンロード</h2>
+        <h2 class="card-title" id="shares-card-title">スマホからダウンロード</h2>
         <button id="refresh-shares-btn" class="btn btn-ghost" type="button">更新</button>
       </div>
       <p class="muted small hidden" id="shares-empty">現在公開されているファイルはありません。</p>

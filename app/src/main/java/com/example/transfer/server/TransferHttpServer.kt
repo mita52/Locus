@@ -254,6 +254,8 @@ class TransferHttpServer(
                 TransferJson.obj(
                   "type" to "session_status",
                   "approvalStatus" to session.approvalStatus.name.lowercase(),
+                  "serverName" to (activeConfig?.serverDisplayName ?: "Locus"),
+                  "deviceName" to session.peerDisplayName,
                   "isHttps" to useHttps,
                 ),
               ),
@@ -407,6 +409,7 @@ class TransferHttpServer(
       HttpStatusCode.OK,
       TransferJson.obj(
         "approvalStatus" to session.approvalStatus.name.lowercase(),
+        "deviceName" to session.peerDisplayName,
         "serverName" to (activeConfig?.serverDisplayName ?: "Locus"),
         "isHttps" to session.isSecureTransport,
         "availableBytes" to space.availableBytes,
@@ -866,6 +869,7 @@ class TransferHttpServer(
         TransferJson.obj(
           "type" to "session_status",
           "approvalStatus" to event.status,
+          "serverName" to (activeConfig?.serverDisplayName ?: "Locus"),
           "isHttps" to (activeConfig?.protocolMode == TransferProtocolMode.HTTPS),
         )
       }

@@ -13,7 +13,9 @@
   --warn-border: #f4cc8a;
   --ok-bg: #e7f6ec;
   --ok-text: #136235;
+  --ok-dot: #16a34a;
   --danger: #b42318;
+  --danger-bg: #fee4e2;
   --radius: 16px;
 }
 
@@ -32,7 +34,9 @@
     --warn-border: #6e4a16;
     --ok-bg: #102a1d;
     --ok-text: #86efac;
+    --ok-dot: #4ade80;
     --danger: #f87171;
+    --danger-bg: #3b1214;
   }
 }
 
@@ -129,6 +133,91 @@ body {
   gap: 12px;
 }
 
+.row-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.connected-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  border: 1px solid color-mix(in srgb, var(--ok-dot) 30%, transparent);
+}
+
+.connected-banner-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.connected-banner-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connected-banner-sub {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  opacity: 0.86;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connected-pill {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok-dot) 18%, transparent);
+  color: var(--ok-text);
+  white-space: nowrap;
+}
+
+.live-dot-wrap {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ok-dot);
+}
+
+.live-dot-ring {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ok-dot);
+  opacity: 0;
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  border-top-color: var(--primary);
+  flex-shrink: 0;
+}
+
 .muted {
   color: var(--muted);
   margin: 0;
@@ -180,11 +269,14 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .dropzone.dragover {
   border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 7%, var(--surface-alt));
+  transform: scale(1.015);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
 .dropzone-title {
@@ -212,6 +304,11 @@ body {
   border: 1px solid transparent;
   cursor: pointer;
   text-decoration: none;
+  transition: transform 0.12s ease, background-color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+}
+
+.btn:active {
+  transform: scale(0.97);
 }
 
 .btn-primary {
@@ -250,7 +347,54 @@ body {
   height: 100%;
   width: 0%;
   background: var(--primary);
-  transition: width 0.2s ease;
+  border-radius: 999px;
+  transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s ease;
+}
+
+.progress-fill.active {
+  background-image: linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.22) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(255, 255, 255, 0.22) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 20px 20px;
+}
+
+.progress-fill.done {
+  background: var(--ok-dot);
+  background-image: none;
+}
+
+.status-pill {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.status-pill.transferring {
+  background: color-mix(in srgb, var(--primary) 15%, transparent);
+  color: var(--primary);
+}
+
+.status-pill.completed {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.status-pill.failed,
+.status-pill.rejected {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .file-list {
@@ -305,4 +449,74 @@ body {
 
 .hidden {
   display: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .card,
+  .connected-banner,
+  .file-item {
+    animation: locusFadeSlideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .live-dot-ring {
+    animation: locusPulseRing 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  .spinner {
+    animation: locusSpin 0.85s linear infinite;
+  }
+
+  .progress-fill.active {
+    animation: locusStripes 0.9s linear infinite;
+  }
+
+  .status-pill.completed {
+    animation: locusPop 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+}
+
+@keyframes locusFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes locusPulseRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes locusSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes locusStripes {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 20px 0;
+  }
+}
+
+@keyframes locusPop {
+  0% {
+    transform: scale(0.84);
+  }
+  100% {
+    transform: scale(1);
+  }
 }

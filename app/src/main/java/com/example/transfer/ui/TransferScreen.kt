@@ -10,6 +10,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +53,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -64,6 +81,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -81,6 +99,7 @@ import com.example.transfer.core.FileTransferProgress
 import com.example.transfer.core.FileTransferStatus
 import com.example.transfer.core.TransferProtocolMode
 import com.example.transfer.core.TransferServerState
+import com.example.transfer.service.TransferRuntimeHolder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -185,6 +204,7 @@ fun TransferScreen(
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           FilterChip(
             selected = uiState.selectedTab == TransferScreenTab.BROWSER,
@@ -199,55 +219,93 @@ fun TransferScreen(
             modifier = Modifier.heightIn(min = 48.dp).testTag("transfer_tab_locus_peer"),
           )
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        LocalDeviceNamePill(deviceName = TransferRuntimeHolder.deviceDisplayName())
       }
 
-      if (!uiState.errorMessage.isNullOrBlank()) {
-        item {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.errorContainer,
-            modifier = Modifier.fillMaxWidth(),
+      item(key = "transfer_banners_group") {
+        val showConnectedBanner = uiState.connectedSessions.isNotEmpty() ||
+          !uiState.activeOutgoingPeerName.isNullOrBlank()
+        Column {
+          AnimatedVisibility(
+            visible = showConnectedBanner,
+            enter = fadeIn(tween(240)) + expandVertically(tween(260)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
           ) {
-            Row(
-              modifier = Modifier.padding(12.dp),
-              verticalAlignment = Alignment.CenterVertically,
+            ConnectedPeersBannerCard(
+              connectedSessions = uiState.connectedSessions,
+              outgoingPeerName = uiState.activeOutgoingPeerName,
+              outgoingPeerEndpoint = uiState.activeOutgoingPeerEndpoint,
+              outgoingConnected = uiState.activeOutgoingConnected,
+              onDisconnectSession = viewModel::disconnectSession,
+              onClearOutgoing = viewModel::clearOutgoingConnection,
+              modifier = Modifier.padding(bottom = 12.dp),
+            )
+          }
+          AnimatedVisibility(
+            visible = !uiState.errorMessage.isNullOrBlank(),
+            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(180)),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = colors.errorContainer,
+              modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             ) {
-              Icon(
-                imageVector = Icons.Outlined.WarningAmber,
-                contentDescription = null,
-                tint = colors.onErrorContainer,
-              )
-              Text(
-                text = uiState.errorMessage.orEmpty(),
-                color = colors.onErrorContainer,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-              )
-              IconButton(onClick = viewModel::clearMessages) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
                 Icon(
-                  imageVector = Icons.Outlined.Close,
-                  contentDescription = stringResource(R.string.transfer_action_close),
+                  imageVector = Icons.Outlined.WarningAmber,
+                  contentDescription = null,
                   tint = colors.onErrorContainer,
                 )
+                Text(
+                  text = uiState.errorMessage.orEmpty(),
+                  color = colors.onErrorContainer,
+                  style = MaterialTheme.typography.bodySmall,
+                  modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                IconButton(onClick = viewModel::clearMessages) {
+                  Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.transfer_action_close),
+                    tint = colors.onErrorContainer,
+                  )
+                }
               }
             }
           }
-        }
-      }
-
-      if (!uiState.statusMessage.isNullOrBlank()) {
-        item {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.secondaryContainer,
-            modifier = Modifier.fillMaxWidth(),
+          AnimatedVisibility(
+            visible = !uiState.statusMessage.isNullOrBlank(),
+            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(180)),
           ) {
-            Text(
-              text = uiState.statusMessage.orEmpty(),
-              color = colors.onSecondaryContainer,
-              style = MaterialTheme.typography.bodySmall,
-              modifier = Modifier.padding(12.dp),
-            )
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = colors.secondaryContainer,
+              modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (uiState.isBusy) {
+                  AnimatedPulsingDot(
+                    color = colors.onSecondaryContainer,
+                    isActive = true,
+                    dotSize = 6.dp,
+                  )
+                }
+                Text(
+                  text = uiState.statusMessage.orEmpty(),
+                  color = colors.onSecondaryContainer,
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
+            }
           }
         }
       }
@@ -270,94 +328,107 @@ fun TransferScreen(
         )
       }
 
-      if (uiState.selectedTab == TransferScreenTab.BROWSER) {
-        item {
-          ProtocolAndServerCard(
-            selectedMode = uiState.selectedProtocolMode,
-            isRunning = isRunning,
-            serverError = snap.lastErrorMessage,
-            onSelectMode = viewModel::selectProtocolMode,
-            onStart = { startServerWithPermissionCheck(null) },
-            onStop = viewModel::stopServer,
-          )
-        }
-
-        if (isRunning && snap.browserQrUrl != null) {
-          item {
-            QrConnectionCard(
-              url = snap.browserQrUrl,
-              qrBitmap = uiState.qrBitmap,
-              isHttps = snap.protocolMode == TransferProtocolMode.HTTPS,
-              certFingerprint = snap.serverCertFingerprint,
-              onCopyUrl = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Locus URL", snap.browserQrUrl))
-              },
-              onCopyToken = {
-                val token = snap.browserQrUrl.substringAfter("#t=", missingDelimiterValue = "")
-                if (token.isNotEmpty()) {
-                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                  cm?.setPrimaryClip(ClipData.newPlainText("Locus Token", token))
-                }
-              },
-            )
-          }
-        }
-      } else {
-        item {
-          LocusReceiverControlCard(
-            isRunning = isRunning,
-            protocolMode = snap.protocolMode,
-            bindIp = snap.bindIpAddress,
-            port = snap.port,
-            qrUrl = snap.browserQrUrl,
-            onStartHttps = { startServerWithPermissionCheck(TransferProtocolMode.HTTPS) },
-            onStop = viewModel::stopServer,
-            onCopyToken = {
-              val token = snap.browserQrUrl?.substringAfter("#t=", missingDelimiterValue = "").orEmpty()
-              if (token.isNotEmpty()) {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Locus Token", token))
-              }
-            },
-          )
-        }
-        item {
-          PeerDiscoveryCard(
-            isDiscovering = uiState.isDiscovering,
-            peers = uiState.discoveredPeers,
-            tokenInput = manualToken,
-            onRefresh = viewModel::startPeerDiscovery,
-            onSelectPeer = { peer ->
-              viewModel.connectAndSendToPeer(peer.hostIp, peer.port, peer.peerId, manualToken.ifBlank { null })
-            },
-          )
-        }
-        item {
-          ManualPeerConnectCard(
-            ip = manualIp,
-            port = manualPort,
-            token = manualToken,
-            isBusy = uiState.isBusy,
-            onIpChange = { manualIp = it },
-            onPortChange = { manualPort = it },
-            onTokenChange = { manualToken = it },
-            onConnect = {
-              viewModel.connectAndSendToPeer(
-                hostIp = manualIp,
-                port = manualPort.toIntOrNull() ?: 0,
-                peerId = null,
-                token = manualToken.ifBlank { null },
+      item(key = "tab_mode_content") {
+        AnimatedContent(
+          targetState = uiState.selectedTab,
+          transitionSpec = {
+            val dir = if (targetState == TransferScreenTab.LOCUS_PEER) 1 else -1
+            (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 10 * dir }) togetherWith
+              (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { -it / 10 * dir })
+          },
+          label = "transfer_tab_switch",
+        ) { tab ->
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (tab == TransferScreenTab.BROWSER) {
+              ProtocolAndServerCard(
+                selectedMode = uiState.selectedProtocolMode,
+                isRunning = isRunning,
+                serverError = snap.lastErrorMessage,
+                onSelectMode = viewModel::selectProtocolMode,
+                onStart = { startServerWithPermissionCheck(null) },
+                onStop = viewModel::stopServer,
               )
-            },
-          )
-        }
-        if (uiState.pinnedPeers.isNotEmpty()) {
-          item {
-            PinnedPeersCard(
-              peers = uiState.pinnedPeers,
-              onForget = viewModel::forgetPinnedPeer,
-            )
+
+              AnimatedVisibility(
+                visible = isRunning && snap.browserQrUrl != null,
+                enter = fadeIn(tween(260)) + expandVertically(tween(280)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+              ) {
+                snap.browserQrUrl?.let { qrUrl ->
+                  QrConnectionCard(
+                    url = qrUrl,
+                    qrBitmap = uiState.qrBitmap,
+                    isHttps = snap.protocolMode == TransferProtocolMode.HTTPS,
+                    hasConnectedPeer = uiState.connectedSessions.isNotEmpty(),
+                    certFingerprint = snap.serverCertFingerprint,
+                    onCopyUrl = {
+                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                      cm?.setPrimaryClip(ClipData.newPlainText("Locus URL", qrUrl))
+                      viewModel.showStatusMessage(context.getString(R.string.transfer_url_copied))
+                    },
+                    onCopyToken = {
+                      val token = qrUrl.substringAfter("#t=", missingDelimiterValue = "")
+                      if (token.isNotEmpty()) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Locus Token", token))
+                        viewModel.showStatusMessage(context.getString(R.string.transfer_token_copied))
+                      }
+                    },
+                  )
+                }
+              }
+            } else {
+              LocusReceiverControlCard(
+                isRunning = isRunning,
+                protocolMode = snap.protocolMode,
+                hasConnectedPeer = uiState.connectedSessions.isNotEmpty(),
+                bindIp = snap.bindIpAddress,
+                port = snap.port,
+                qrUrl = snap.browserQrUrl,
+                onStartHttps = { startServerWithPermissionCheck(TransferProtocolMode.HTTPS) },
+                onStop = viewModel::stopServer,
+                onCopyToken = {
+                  val token = snap.browserQrUrl?.substringAfter("#t=", missingDelimiterValue = "").orEmpty()
+                  if (token.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Locus Token", token))
+                    viewModel.showStatusMessage(context.getString(R.string.transfer_token_copied))
+                  }
+                },
+              )
+              PeerDiscoveryCard(
+                isDiscovering = uiState.isDiscovering,
+                peers = uiState.discoveredPeers,
+                tokenInput = manualToken,
+                onRefresh = viewModel::startPeerDiscovery,
+                onSelectPeer = { peer ->
+                  viewModel.connectAndSendToPeer(peer.hostIp, peer.port, peer.peerId, manualToken.ifBlank { null })
+                },
+              )
+              ManualPeerConnectCard(
+                ip = manualIp,
+                port = manualPort,
+                token = manualToken,
+                isBusy = uiState.isBusy,
+                onIpChange = { manualIp = it },
+                onPortChange = { manualPort = it },
+                onTokenChange = { manualToken = it },
+                onConnect = {
+                  viewModel.connectAndSendToPeer(
+                    hostIp = manualIp,
+                    port = manualPort.toIntOrNull() ?: 0,
+                    peerId = null,
+                    token = manualToken.ifBlank { null },
+                  )
+                },
+              )
+              if (uiState.pinnedPeers.isNotEmpty()) {
+                PinnedPeersCard(
+                  peers = uiState.pinnedPeers,
+                  onForget = viewModel::forgetPinnedPeer,
+                )
+              }
+            }
           }
         }
       }
@@ -479,31 +550,47 @@ private fun ProtocolAndServerCard(
       }
 
       val isHttp = selectedMode == TransferProtocolMode.HTTP
+      val noticeBg by animateColorAsState(
+        targetValue = if (isHttp) colors.errorContainer.copy(alpha = 0.65f) else colors.primaryContainer.copy(alpha = 0.55f),
+        animationSpec = tween(240),
+        label = "protocol_notice_bg",
+      )
+      val noticeFg by animateColorAsState(
+        targetValue = if (isHttp) colors.onErrorContainer else colors.onPrimaryContainer,
+        animationSpec = tween(240),
+        label = "protocol_notice_fg",
+      )
       Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isHttp) colors.errorContainer.copy(alpha = 0.65f) else colors.primaryContainer.copy(alpha = 0.55f),
+        color = noticeBg,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Row(
-          modifier = Modifier.padding(12.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.Top,
-        ) {
-          Icon(
-            imageVector = if (isHttp) Icons.Outlined.WarningAmber else Icons.Outlined.Lock,
-            contentDescription = null,
-            tint = if (isHttp) colors.onErrorContainer else colors.onPrimaryContainer,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = if (isHttp) {
-              stringResource(R.string.transfer_http_warning)
-            } else {
-              stringResource(R.string.transfer_https_note)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (isHttp) colors.onErrorContainer else colors.onPrimaryContainer,
-          )
+        AnimatedContent(
+          targetState = isHttp,
+          transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+          label = "protocol_notice_content",
+        ) { httpMode ->
+          Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              imageVector = if (httpMode) Icons.Outlined.WarningAmber else Icons.Outlined.Lock,
+              contentDescription = null,
+              tint = noticeFg,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = if (httpMode) {
+                stringResource(R.string.transfer_http_warning)
+              } else {
+                stringResource(R.string.transfer_https_note)
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = noticeFg,
+            )
+          }
         }
       }
 
@@ -515,22 +602,34 @@ private fun ProtocolAndServerCard(
         )
       }
 
+      val btnBg by animateColorAsState(
+        targetValue = if (isRunning) colors.error else colors.primary,
+        animationSpec = tween(220),
+        label = "server_btn_bg",
+      )
+      val btnFg by animateColorAsState(
+        targetValue = if (isRunning) colors.onError else colors.onPrimary,
+        animationSpec = tween(220),
+        label = "server_btn_fg",
+      )
       Button(
         onClick = { if (isRunning) onStop() else onStart() },
-        colors = if (isRunning) {
-          ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
-        } else {
-          ButtonDefaults.buttonColors()
-        },
+        colors = ButtonDefaults.buttonColors(containerColor = btnBg, contentColor = btnFg),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("transfer_start_stop_button"),
       ) {
-        Text(
-          text = if (isRunning) {
-            stringResource(R.string.transfer_action_stop_server)
-          } else {
-            stringResource(R.string.transfer_action_start_server)
-          },
-        )
+        AnimatedContent(
+          targetState = isRunning,
+          transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+          label = "server_btn_label",
+        ) { running ->
+          Text(
+            text = if (running) {
+              stringResource(R.string.transfer_action_stop_server)
+            } else {
+              stringResource(R.string.transfer_action_start_server)
+            },
+          )
+        }
       }
     }
   }
@@ -541,6 +640,7 @@ private fun QrConnectionCard(
   url: String,
   qrBitmap: android.graphics.Bitmap?,
   isHttps: Boolean,
+  hasConnectedPeer: Boolean,
   certFingerprint: String?,
   onCopyUrl: () -> Unit,
   onCopyToken: () -> Unit,
@@ -556,11 +656,29 @@ private fun QrConnectionCard(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text(
-        text = stringResource(R.string.transfer_qr_title),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        ConnectionRadarIndicator(
+          isScanning = !hasConnectedPeer,
+          accentColor = colors.primary,
+        )
+        Column {
+          Text(
+            text = stringResource(R.string.transfer_qr_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          if (!hasConnectedPeer) {
+            Text(
+              text = stringResource(R.string.transfer_status_waiting_connection),
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.onSurfaceVariant,
+            )
+          }
+        }
+      }
       if (qrBitmap != null) {
         Surface(
           shape = RoundedCornerShape(12.dp),
@@ -627,6 +745,7 @@ private fun QrConnectionCard(
 private fun LocusReceiverControlCard(
   isRunning: Boolean,
   protocolMode: TransferProtocolMode,
+  hasConnectedPeer: Boolean,
   bindIp: String?,
   port: Int?,
   qrUrl: String?,
@@ -645,10 +764,28 @@ private fun LocusReceiverControlCard(
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       if (isRunning && protocolMode == TransferProtocolMode.HTTPS && bindIp != null && port != null) {
-        Text(
-          text = stringResource(R.string.transfer_endpoint_info_format, bindIp, port),
-          style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          ConnectionRadarIndicator(
+            isScanning = !hasConnectedPeer,
+            accentColor = colors.primary,
+          )
+          Column {
+            Text(
+              text = stringResource(R.string.transfer_endpoint_info_format, bindIp, port),
+              style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            )
+            if (!hasConnectedPeer) {
+              Text(
+                text = stringResource(R.string.transfer_status_waiting_connection),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+              )
+            }
+          }
+        }
         Text(
           text = stringResource(R.string.transfer_token_expiry_hint),
           style = MaterialTheme.typography.labelSmall,
@@ -732,6 +869,20 @@ private fun PeerDiscoveryCard(
           fontWeight = FontWeight.SemiBold,
           modifier = Modifier.weight(1f).padding(start = 8.dp),
         )
+        val refreshRotation = if (isDiscovering) {
+          val transition = rememberInfiniteTransition(label = "refresh_spin")
+          transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+              animation = tween(durationMillis = 1100, easing = LinearEasing),
+              repeatMode = RepeatMode.Restart,
+            ),
+            label = "refresh_angle",
+          ).value
+        } else {
+          0f
+        }
         IconButton(
           onClick = onRefresh,
           modifier = Modifier.testTag("transfer_refresh_peers_button"),
@@ -739,6 +890,7 @@ private fun PeerDiscoveryCard(
           Icon(
             imageVector = Icons.Outlined.Refresh,
             contentDescription = stringResource(R.string.transfer_action_refresh_peers),
+            modifier = Modifier.rotate(refreshRotation),
           )
         }
       }
@@ -952,7 +1104,7 @@ private fun OutgoingFilesCard(
           modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("transfer_pick_files_button"),
         ) {
           Icon(
-            imageVector = Icons.Outlined.InsertDriveFile,
+            imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
@@ -1078,8 +1230,13 @@ private fun OverallProgressCard(
           color = colors.primary,
         )
       }
+      val animatedFraction by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 260),
+        label = "overall_progress",
+      )
       LinearProgressIndicator(
-        progress = { fraction.coerceIn(0f, 1f) },
+        progress = { animatedFraction },
         modifier = Modifier.fillMaxWidth(),
       )
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1124,11 +1281,17 @@ private fun FileProgressRowCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          Text(
-            text = "${FileFormatUtils.formatFileSize(progress.transferredBytes)} / ${FileFormatUtils.formatFileSize(progress.totalBytes)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "${FileFormatUtils.formatFileSize(progress.transferredBytes)} / ${FileFormatUtils.formatFileSize(progress.totalBytes)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.onSurfaceVariant,
+            )
+            AnimatedTransferStatusChip(status = progress.status)
+          }
         }
         if (canCancel) {
           IconButton(onClick = onCancel) {
@@ -1140,8 +1303,13 @@ private fun FileProgressRowCard(
         }
       }
       if (progress.status == FileTransferStatus.TRANSFERRING || progress.status == FileTransferStatus.COMPLETED) {
+        val animatedFileFraction by animateFloatAsState(
+          targetValue = progress.fraction.coerceIn(0f, 1f),
+          animationSpec = tween(durationMillis = 240),
+          label = "file_progress_${progress.fileId}",
+        )
         LinearProgressIndicator(
-          progress = { progress.fraction },
+          progress = { animatedFileFraction },
           modifier = Modifier.fillMaxWidth(),
         )
       }

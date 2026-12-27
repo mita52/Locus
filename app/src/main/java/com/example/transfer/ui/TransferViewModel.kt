@@ -67,6 +67,10 @@ data class TransferUiState(
   val qrBitmap: Bitmap? = null,
   val receiveFolderLabel: String = "Download/LocusTransfer",
   val pendingBrowserSessions: List<TransferAuthSession> = emptyList(),
+  val connectedSessions: List<TransferAuthSession> = emptyList(),
+  val activeOutgoingPeerName: String? = null,
+  val activeOutgoingPeerEndpoint: String? = null,
+  val activeOutgoingConnected: Boolean = false,
   val discoveredPeers: List<DiscoveredPeer> = emptyList(),
   val pinnedPeers: List<PinnedPeer> = emptyList(),
   val isDiscovering: Boolean = false,
@@ -150,7 +154,13 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
   fun startServer(overrideMode: TransferProtocolMode? = null) {
     val mode = overrideMode ?: _uiState.value.selectedProtocolMode
-    _uiState.update { it.copy(selectedProtocolMode = mode, errorMessage = null, statusMessage = null) }
+    _uiState.update {
+      it.copy(
+        selectedProtocolMode = mode,
+        errorMessage = null,
+        statusMessage = null,
+      )
+    }
     TransferForegroundService.startServer(app, mode)
   }
 
@@ -161,7 +171,33 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         pendingBrowserSessions = emptyList(),
+        connectedSessions = emptyList(),
+        activeOutgoingPeerName = null,
+        activeOutgoingPeerEndpoint = null,
+        activeOutgoingConnected = false,
         statusMessage = "サーバーを停止し、トークンとセッションを無効化しました",
+      )
+    }
+  }
+
+  fun disconnectSession(sessionId: String) {
+    TransferRuntimeHolder.coordinator.sessionManager.updateApprovalStatus(
+      sessionId,
+      SessionApprovalStatus.REVOKED,
+    )
+    TransferRuntimeHolder.coordinator.notifySessionApprovalChanged(sessionId, "revoked")
+    refreshPendingSessions()
+  }
+
+  fun clearOutgoingConnection() {
+    activeSendJob?.cancel()
+    activeSendJob = null
+    _uiState.update {
+      it.copy(
+        isBusy = false,
+        activeOutgoingPeerName = null,
+        activeOutgoingPeerEndpoint = null,
+        activeOutgoingConnected = false,
       )
     }
   }
@@ -302,8 +338,20 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
       return
     }
     activeSendJob?.cancel()
+    val knownName = _uiState.value.discoveredPeers.firstOrNull { it.peerId == peerId }?.displayName
+      ?: _uiState.value.pinnedPeers.firstOrNull { it.peerId == peerId }?.displayName
+    val endpoint = "$cleanHost:$port"
     activeSendJob = viewModelScope.launch {
-      _uiState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "接続先を確認しています...") }
+      _uiState.update {
+        it.copy(
+          isBusy = true,
+          errorMessage = null,
+          activeOutgoingPeerName = knownName ?: endpoint,
+          activeOutgoingPeerEndpoint = endpoint,
+          activeOutgoingConnected = false,
+          statusMessage = "${knownName ?: endpoint} を確認しています...",
+        )
+      }
       try {
         val allowedIps = withContext(Dispatchers.IO) {
           NetworkAddressHelper.collectAllowedLocalAddresses()
@@ -311,7 +359,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         val localIdentity = withContext(Dispatchers.IO) {
           TransferRuntimeHolder.loadOrCreateTlsIdentity(allowedIps)
         }
-        val targetPeerId = peerId?.takeIf { it.isNotBlank() } ?: "$cleanHost:$port"
+        val targetPeerId = peerId?.takeIf { it.isNotBlank() } ?: endpoint
         val handshake = TransferRuntimeHolder.client.verifyOrPairPeer(
           hostIp = cleanHost,
           port = port,
@@ -325,6 +373,9 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
               it.copy(
                 isBusy = false,
+                activeOutgoingPeerName = null,
+                activeOutgoingPeerEndpoint = null,
+                activeOutgoingConnected = false,
                 statusMessage = null,
                 certMismatchDialog = CertificateMismatchDialogState(
                   peerId = handshake.peerId,
@@ -338,6 +389,9 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
               it.copy(
                 isBusy = false,
+                activeOutgoingPeerName = handshake.serverDisplayName,
+                activeOutgoingPeerEndpoint = endpoint,
+                activeOutgoingConnected = false,
                 statusMessage = null,
                 outgoingPairingDialog = OutgoingPairingDialogState(
                   hostIp = cleanHost,
@@ -352,14 +406,29 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             }
           }
           is PeerHandshakeResult.Trusted -> {
-            sendFilesOverPinnedHttps(cleanHost, port, handshake.fingerprint, token, localIdentity.sha256Fingerprint)
+            val trustedName = knownName ?: handshake.peerId
+            sendFilesOverPinnedHttps(
+              hostIp = cleanHost,
+              port = port,
+              fingerprint = handshake.fingerprint,
+              token = token,
+              localFingerprint = localIdentity.sha256Fingerprint,
+              fallbackPeerName = trustedName,
+            )
           }
         }
       } catch (ce: CancellationException) {
         throw ce
       } catch (t: Throwable) {
         _uiState.update {
-          it.copy(isBusy = false, statusMessage = null, errorMessage = t.message ?: "接続に失敗しました")
+          it.copy(
+            isBusy = false,
+            activeOutgoingPeerName = null,
+            activeOutgoingPeerEndpoint = null,
+            activeOutgoingConnected = false,
+            statusMessage = null,
+            errorMessage = t.message ?: "接続に失敗しました",
+          )
         }
       }
     }
@@ -375,7 +444,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     refreshPinnedPeers()
     _uiState.update { it.copy(outgoingPairingDialog = null) }
     activeSendJob = viewModelScope.launch {
-      _uiState.update { it.copy(isBusy = true, statusMessage = "ファイルを送信しています...") }
+      _uiState.update {
+        it.copy(
+          isBusy = true,
+          activeOutgoingPeerName = dialog.displayName,
+          activeOutgoingPeerEndpoint = "${dialog.hostIp}:${dialog.port}",
+          activeOutgoingConnected = false,
+          statusMessage = "${dialog.displayName} へファイルを送信しています...",
+        )
+      }
       try {
         val allowedIps = withContext(Dispatchers.IO) {
           NetworkAddressHelper.collectAllowedLocalAddresses()
@@ -389,19 +466,34 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
           fingerprint = dialog.fingerprint,
           token = dialog.pendingToken,
           localFingerprint = localIdentity.sha256Fingerprint,
+          fallbackPeerName = dialog.displayName,
         )
       } catch (ce: CancellationException) {
         throw ce
       } catch (t: Throwable) {
         _uiState.update {
-          it.copy(isBusy = false, statusMessage = null, errorMessage = t.message ?: "送信に失敗しました")
+          it.copy(
+            isBusy = false,
+            activeOutgoingPeerName = null,
+            activeOutgoingPeerEndpoint = null,
+            activeOutgoingConnected = false,
+            statusMessage = null,
+            errorMessage = t.message ?: "送信に失敗しました",
+          )
         }
       }
     }
   }
 
   fun dismissOutgoingPairing() {
-    _uiState.update { it.copy(outgoingPairingDialog = null) }
+    _uiState.update {
+      it.copy(
+        outgoingPairingDialog = null,
+        activeOutgoingPeerName = null,
+        activeOutgoingPeerEndpoint = null,
+        activeOutgoingConnected = false,
+      )
+    }
   }
 
   fun acceptIncomingPairingChallenge() {
@@ -424,6 +516,10 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     refreshPinnedPeers()
   }
 
+  fun showStatusMessage(message: String) {
+    _uiState.update { it.copy(statusMessage = message, errorMessage = null) }
+  }
+
   fun clearMessages() {
     _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
   }
@@ -434,12 +530,16 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fingerprint: String,
     token: String?,
     localFingerprint: String,
+    fallbackPeerName: String,
   ) {
     if (token.isNullOrBlank()) {
       _uiState.update {
         it.copy(
           isBusy = false,
-          statusMessage = "相手の照合が完了しました。受信側が表示した接続トークンを入力して送信できます。",
+          activeOutgoingPeerName = null,
+          activeOutgoingPeerEndpoint = null,
+          activeOutgoingConnected = false,
+          statusMessage = "$fallbackPeerName の照合が完了しました。受信側が表示した接続トークンを入力して送信できます。",
         )
       }
       return
@@ -454,9 +554,17 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         deviceName = TransferRuntimeHolder.deviceDisplayName(),
         localCertFingerprint = localFingerprint,
       )
+      val peerName = session.serverName.ifBlank { fallbackPeerName }
+      _uiState.update {
+        it.copy(
+          activeOutgoingPeerName = peerName,
+          activeOutgoingPeerEndpoint = "$hostIp:$port",
+          activeOutgoingConnected = session.approvalStatus == "approved",
+        )
+      }
       // Wait for receiver to approve the session before submitting the file manifest.
       if (session.approvalStatus != "approved") {
-        _uiState.update { it.copy(statusMessage = "相手側で接続承認を待っています...") }
+        _uiState.update { it.copy(statusMessage = "$peerName で接続承認を待っています...") }
         var approvedSession = false
         for (i in 0 until 90) {
           delay(1500)
@@ -477,15 +585,32 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
           }
           if (statusJson == "approved") {
             approvedSession = true
+            _uiState.update { it.copy(activeOutgoingConnected = true) }
             break
           }
           if (statusJson == "denied" || statusJson == "revoked") {
-            _uiState.update { it.copy(isBusy = false, statusMessage = "相手側で接続が拒否されました") }
+            _uiState.update {
+              it.copy(
+                isBusy = false,
+                activeOutgoingPeerName = null,
+                activeOutgoingPeerEndpoint = null,
+                activeOutgoingConnected = false,
+                statusMessage = "$peerName で接続が拒否されました",
+              )
+            }
             return
           }
         }
         if (!approvedSession) {
-          _uiState.update { it.copy(isBusy = false, errorMessage = "接続承認待ちがタイムアウトしました") }
+          _uiState.update {
+            it.copy(
+              isBusy = false,
+              activeOutgoingPeerName = null,
+              activeOutgoingPeerEndpoint = null,
+              activeOutgoingConnected = false,
+              errorMessage = "$peerName からの接続承認待ちがタイムアウトしました",
+            )
+          }
           return
         }
       }
@@ -514,7 +639,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         )
       }
 
-      _uiState.update { it.copy(statusMessage = "相手側の承認を待っています...") }
+      _uiState.update { it.copy(statusMessage = "$peerName のファイル承認を待っています...") }
       var attempts = 0
       val approvedIds = mutableSetOf<String>()
       while (attempts < 90 && approvedIds.isEmpty()) {
@@ -528,7 +653,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
           fileId = sources.first().descriptor.fileId,
         )
         if (probe.approvalState == "rejected" || probe.approvalState == "cancelled") {
-          _uiState.update { it.copy(isBusy = false, statusMessage = "相手側で拒否または中止されました") }
+          _uiState.update {
+            it.copy(
+              isBusy = false,
+              activeOutgoingPeerName = null,
+              activeOutgoingPeerEndpoint = null,
+              activeOutgoingConnected = false,
+              statusMessage = "$peerName で拒否または中止されました",
+            )
+          }
           return
         }
         if (probe.approvalState == "approved") {
@@ -540,7 +673,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         }
       }
       if (approvedIds.isEmpty()) {
-        _uiState.update { it.copy(isBusy = false, errorMessage = "承認待ちがタイムアウトしました") }
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            activeOutgoingPeerName = null,
+            activeOutgoingPeerEndpoint = null,
+            activeOutgoingConnected = false,
+            errorMessage = "$peerName からの承認待ちがタイムアウトしました",
+          )
+        }
         return
       }
 
@@ -594,7 +735,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
           if (uploaded.completed) FileTransferStatus.COMPLETED else FileTransferStatus.PAUSED,
         )
       }
-      _uiState.update { it.copy(isBusy = false, statusMessage = "送信が完了しました") }
+      _uiState.update { it.copy(isBusy = false, statusMessage = "$peerName への送信が完了しました") }
     } finally {
       LocusTransferClient.shutdownClientQuietly(client)
     }
@@ -611,10 +752,16 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun refreshPendingSessions() {
-    val pending = TransferRuntimeHolder.coordinator.sessionManager.activeSessions()
-      .filter { it.approvalStatus == SessionApprovalStatus.PENDING_APPROVAL }
-    if (pending != _uiState.value.pendingBrowserSessions) {
-      _uiState.update { it.copy(pendingBrowserSessions = pending) }
+    val active = TransferRuntimeHolder.coordinator.sessionManager.activeSessions()
+    val pending = active.filter { it.approvalStatus == SessionApprovalStatus.PENDING_APPROVAL }
+    val approved = active.filter { it.approvalStatus == SessionApprovalStatus.APPROVED }
+    if (pending != _uiState.value.pendingBrowserSessions || approved != _uiState.value.connectedSessions) {
+      _uiState.update {
+        it.copy(
+          pendingBrowserSessions = pending,
+          connectedSessions = approved,
+        )
+      }
     }
   }
 
