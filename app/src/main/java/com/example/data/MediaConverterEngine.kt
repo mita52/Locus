@@ -42,6 +42,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,6 +133,8 @@ internal object MediaConverterEngine {
         encoderFactory = encoderFactory,
         onProgress = onProgress,
       )
+    } catch (ce: CancellationException) {
+      throw ce
     } catch (e: Exception) {
       if (options.videoUseHevc) {
         // Fallback to universally supported H.264 if device lacks stable HEVC encoder

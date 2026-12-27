@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -63,6 +64,7 @@ import com.example.R
 import com.example.data.CollectionRepository
 import com.example.data.FileCollectionSummary
 import com.example.data.FileFormatUtils
+import com.example.data.SeasonalEventManager
 import com.example.data.StorageItem
 import com.example.data.StorageRoot
 
@@ -89,23 +91,27 @@ fun LocusNavigationDrawerSheet(
   onGlobalSearchQueryChange: (String) -> Unit = {},
   onOpenGlobalSearchScreen: () -> Unit = {},
   onOpenGlobalSearchResult: (StorageItem) -> Unit = {},
+  isDrawerOpen: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val cappedPinned = pinnedCollections.take(CollectionRepository.MAX_PINNED_COLLECTIONS)
+  val seasonalEffect = remember(isDrawerOpen) { SeasonalEventManager.activeDrawerEffect() }
 
   ModalDrawerSheet(
     modifier = modifier.widthIn(max = 316.dp).testTag("navigation_drawer_sheet"),
     drawerContainerColor = colors.surfaceContainerLow,
     windowInsets = WindowInsets.safeDrawing,
   ) {
-    Column(
-      modifier =
-        Modifier.fillMaxHeight()
-          .verticalScroll(rememberScrollState())
-          .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxHeight().fillMaxWidth().clipToBounds()) {
+      Column(
+        modifier =
+          Modifier.fillMaxHeight()
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+      ) {
       Text(
         text = stringResource(R.string.app_name),
         style = typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -296,6 +302,13 @@ fun LocusNavigationDrawerSheet(
         shape = RoundedCornerShape(14.dp),
         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = colors.surfaceContainerLow),
         modifier = Modifier.height(48.dp).testTag("drawer_item_about_locus"),
+      )
+      }
+
+      SeasonalDrawerEffectOverlay(
+        effect = seasonalEffect,
+        isActive = isDrawerOpen,
+        modifier = Modifier.matchParentSize(),
       )
     }
   }

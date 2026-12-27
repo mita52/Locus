@@ -20,10 +20,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 interface FileRepository {
@@ -559,6 +559,8 @@ class AllFilesRepository(
         onProgress(1f)
         scanCache.invalidate(filesChanged = true)
         MoveResult.Success(finalName, targetNode.displayName)
+      } catch (ce: CancellationException) {
+        throw ce
       } catch (se: SecurityException) {
         MoveResult.Failure("権限エラー: ${se.localizedMessage ?: "アクセス権限がありません"}", errorCause = se)
       } catch (e: Exception) {
@@ -605,6 +607,8 @@ class AllFilesRepository(
         }
         scanCache.invalidate(filesChanged = true)
         RenameResult.Success(fileToStorageItem(dest, item.parentPath))
+      } catch (ce: CancellationException) {
+        throw ce
       } catch (e: Exception) {
         RenameResult.Failure(e.localizedMessage ?: "名前の変更に失敗しました", errorCause = e)
       }
@@ -654,6 +658,8 @@ class AllFilesRepository(
         }
         scanCache.invalidate(filesChanged = true)
         CreateEntryResult.Success(fileToStorageItem(target, parentNode.path))
+      } catch (ce: CancellationException) {
+        throw ce
       } catch (e: Exception) {
         CreateEntryResult.Failure(e.localizedMessage ?: "作成中にエラーが発生しました", errorCause = e)
       }
@@ -1043,7 +1049,7 @@ class AllFilesRepository(
         }
 
         val listChildrenFn: (StorageItem) -> List<StorageItem> = { dirItem ->
-          runBlocking { queryDirectoryInternal(dirItem.path) }
+          queryDirectoryInternal(dirItem.path)
         }
         val openStreamFn: (StorageItem) -> java.io.InputStream = { src ->
           if (src.isSaf) safHelper.openInputStream(src.path) else FileInputStream(File(src.path))
@@ -1347,7 +1353,7 @@ class AllFilesRepository(
           hasAllFilesAccess = hasAllFilesAccess(),
           listSafDirectoryNames = { parentUri ->
             runCatching {
-              runBlocking { queryDirectoryInternal(parentUri).map { it.displayName }.toSet() }
+              queryDirectoryInternal(parentUri).map { it.displayName }.toSet()
             }.getOrDefault(emptySet())
           },
           items = items,
@@ -1474,6 +1480,9 @@ class AllFilesRepository(
 
     try {
       TrashStorageHelper.copyLocalFileWithProgress(sourceFile, writeTargetFile, onProgress)
+    } catch (ce: CancellationException) {
+      runCatching { if (writeTargetFile.exists()) writeTargetFile.delete() }
+      throw ce
     } catch (e: Exception) {
       runCatching { if (writeTargetFile.exists()) writeTargetFile.delete() }
       return MoveResult.Failure(e.localizedMessage ?: "ファイルデータのコピー中にエラーが発生しました")

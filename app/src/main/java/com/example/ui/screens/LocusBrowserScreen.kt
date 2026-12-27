@@ -796,6 +796,7 @@ fun LocusBrowserScreen(
               onFileClick(item)
             }
           },
+          isDrawerOpen = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open,
         )
       },
     ) {
@@ -2261,7 +2262,9 @@ fun SearchBarInput(
     shape = RoundedCornerShape(14.dp),
   ) {
     Row(
-      modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+      modifier =
+        Modifier.fillMaxSize()
+          .padding(start = 14.dp, end = if (query.isNotEmpty()) 2.dp else 14.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Icon(
@@ -2277,6 +2280,8 @@ fun SearchBarInput(
             text = placeholderText ?: stringResource(R.string.search_placeholder),
             style = typography.bodyMedium,
             color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
         BasicTextField(
@@ -2291,7 +2296,7 @@ fun SearchBarInput(
       if (query.isNotEmpty()) {
         IconButton(
           onClick = { onQueryChange("") },
-          modifier = Modifier.size(36.dp).testTag("clear_search_button"),
+          modifier = Modifier.testTag("clear_search_button"),
         ) {
           Icon(
             imageVector = Icons.Rounded.Close,

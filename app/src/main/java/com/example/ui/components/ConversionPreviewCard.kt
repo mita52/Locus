@@ -179,7 +179,7 @@ fun ConversionPreviewCard(
           ) {
             IconButton(
               onClick = { previewIndex = if (safeIndex > 0) safeIndex - 1 else targets.lastIndex },
-              modifier = Modifier.size(36.dp).testTag("convert_preview_prev"),
+              modifier = Modifier.testTag("convert_preview_prev"),
             ) {
               Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -195,7 +195,7 @@ fun ConversionPreviewCard(
             )
             IconButton(
               onClick = { previewIndex = if (safeIndex < targets.lastIndex) safeIndex + 1 else 0 },
-              modifier = Modifier.size(36.dp).testTag("convert_preview_next"),
+              modifier = Modifier.testTag("convert_preview_next"),
             ) {
               Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -932,12 +932,11 @@ private fun AudioConversionPreviewBody(
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         IconButton(
           onClick = { seekDelta(-10_000L) },
           enabled = enabled && !previewError,
-          modifier = Modifier.size(36.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Replay10,
@@ -963,7 +962,6 @@ private fun AudioConversionPreviewBody(
         IconButton(
           onClick = { seekDelta(10_000L) },
           enabled = enabled && !previewError,
-          modifier = Modifier.size(36.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Forward10,
@@ -976,6 +974,7 @@ private fun AudioConversionPreviewBody(
           style = typography.labelSmall,
           fontFamily = LocusMonoFamily,
           color = colors.onSurfaceVariant,
+          maxLines = 1,
         )
       }
     }

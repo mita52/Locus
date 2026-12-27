@@ -32,6 +32,8 @@ import com.example.data.InstalledAppsHelper
 import com.example.data.LocusCollectionsDatabase
 import com.example.data.RoomActivityRepository
 import com.example.data.RoomCollectionRepository
+import com.example.data.SeasonalEventManager
+import com.example.data.SharedPreferencesSeasonalEventStore
 import com.example.ui.LocusEvent
 import com.example.ui.LocusViewModel
 import com.example.ui.LocusViewModelFactory
@@ -49,6 +51,7 @@ class MainActivity : ComponentActivity() {
     val collectionsDatabase = LocusCollectionsDatabase.getInstance(applicationContext)
     val collectionRepository = RoomCollectionRepository(collectionsDatabase.collectionDao())
     val activityRepository = RoomActivityRepository(collectionsDatabase.activityDao())
+    val seasonalEventStore = SharedPreferencesSeasonalEventStore(applicationContext)
 
     setContent {
       val context = LocalContext.current
@@ -106,6 +109,15 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+      }
+
+      LaunchedEffect(uiState.isBootstrappingSettings, uiState.showOnboarding) {
+        if (!uiState.isBootstrappingSettings && !uiState.showOnboarding) {
+          val greeting = SeasonalEventManager.consumeLaunchGreeting(store = seasonalEventStore)
+          if (greeting != null) {
+            snackbarHostState.showSnackbar(message = context.getString(greeting.messageResId))
+          }
+        }
       }
 
       LaunchedEffect(Unit) {

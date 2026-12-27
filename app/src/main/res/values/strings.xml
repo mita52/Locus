@@ -846,4 +846,8 @@
     <string name="convert_picker_empty_subtitle">このフォルダに対応形式のファイルがないか、条件に一致する項目がありません。</string>
     <string name="convert_picker_permission_hint">端末内のフォルダを参照するにはアクセス権限を許可するか、外部ストレージを選択してください。</string>
     <string name="convert_picker_search_hint">ストレージ全体からファイル名で検索</string>
+
+    <!-- Seasonal Events -->
+    <string name="seasonal_greeting_new_year">あけましておめでとうございます！</string>
+    <string name="seasonal_greeting_christmas">Merry Christmas! 🎄✨</string>
 </resources>

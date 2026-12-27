@@ -424,7 +424,10 @@ fun InAppConvertFilePickerSheet(
             .heightIn(min = 48.dp),
       ) {
         Row(
-          modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .padding(start = 12.dp, end = if (searchQuery.isNotEmpty()) 4.dp else 12.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Icon(

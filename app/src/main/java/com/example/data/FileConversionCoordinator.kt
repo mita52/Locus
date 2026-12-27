@@ -14,6 +14,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.util.Locale
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -383,6 +384,8 @@ internal object FileConversionCoordinator {
             }
           }
         }
+      } catch (ce: CancellationException) {
+        throw ce
       } catch (e: Exception) {
         if (total == 1) throw e
         failedReasons.add("${item.displayName}: ${e.localizedMessage ?: "変換エラー"}")
