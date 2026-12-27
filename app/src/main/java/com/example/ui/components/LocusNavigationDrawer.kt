@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
@@ -79,6 +80,7 @@ fun LocusNavigationDrawerSheet(
   onOpenStorageAnalysis: () -> Unit,
   onOpenTrash: () -> Unit,
   onOpenActivity: () -> Unit,
+  onOpenLocalTransfer: () -> Unit = {},
   onOpenSettings: () -> Unit,
   onOpenAboutApp: () -> Unit,
   globalSearchQuery: String = "",
@@ -252,6 +254,28 @@ fun LocusNavigationDrawerSheet(
         shape = RoundedCornerShape(14.dp),
         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = colors.surfaceContainerLow),
         modifier = Modifier.height(48.dp).testTag("drawer_item_activity"),
+      )
+
+      // 4.5. ローカル転送
+      NavigationDrawerItem(
+        label = {
+          Text(
+            text = stringResource(R.string.drawer_local_transfer),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        },
+        icon = {
+          Icon(
+            imageVector = Icons.Outlined.Wifi,
+            contentDescription = null,
+          )
+        },
+        selected = false,
+        onClick = onOpenLocalTransfer,
+        shape = RoundedCornerShape(14.dp),
+        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = colors.surfaceContainerLow),
+        modifier = Modifier.height(48.dp).testTag("drawer_item_local_transfer"),
       )
 
       HorizontalDivider(

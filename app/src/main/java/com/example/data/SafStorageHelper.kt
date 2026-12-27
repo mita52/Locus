@@ -13,7 +13,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.text.SimpleDateFormat
 import java.util.Locale
 
 internal class SafStorageHelper(private val context: Context) {
@@ -314,11 +313,7 @@ internal class SafStorageHelper(private val context: Context) {
         val raw =
           exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
             ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-        if (!raw.isNullOrBlank()) {
-          SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(raw)?.time?.takeIf { it > 0L }
-        } else {
-          null
-        }
+        FileFormatUtils.parseExifDateTime(raw)
       }
     }.getOrNull()
   }

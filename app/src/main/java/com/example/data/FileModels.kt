@@ -537,10 +537,40 @@ object FileFormatUtils {
     return String.format(Locale.US, "%,d bytes", bytes)
   }
 
+  private val dateTimeFormatterCache =
+    object : ThreadLocal<Pair<Locale, SimpleDateFormat>>() {
+      override fun initialValue(): Pair<Locale, SimpleDateFormat> {
+        val locale = Locale.getDefault()
+        return locale to SimpleDateFormat("yyyy/MM/dd HH:mm", locale)
+      }
+    }
+
+  private val exifDateFormatterCache =
+    object : ThreadLocal<SimpleDateFormat>() {
+      override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+    }
+
   fun formatDateTime(millis: Long?): String? {
     if (millis == null || millis <= 0L) return null
-    val formatter = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
+    val currentLocale = Locale.getDefault()
+    val cached = dateTimeFormatterCache.get()
+    val formatter =
+      if (cached != null && cached.first == currentLocale) {
+        cached.second
+      } else {
+        SimpleDateFormat("yyyy/MM/dd HH:mm", currentLocale).also { fresh ->
+          dateTimeFormatterCache.set(currentLocale to fresh)
+        }
+      }
     return formatter.format(Date(millis))
+  }
+
+  fun parseExifDateTime(raw: String?): Long? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching {
+      exifDateFormatterCache.get()?.parse(raw)?.time?.takeIf { it > 0L }
+    }.getOrNull()
   }
 
   fun formatDurationMillis(millis: Long?): String? {

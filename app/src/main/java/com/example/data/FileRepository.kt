@@ -18,7 +18,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -2024,11 +2023,7 @@ class AllFilesRepository(
           val rawDate =
             exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
               ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-          if (!rawDate.isNullOrBlank()) {
-            SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(rawDate)?.time
-          } else {
-            null
-          }
+          FileFormatUtils.parseExifDateTime(rawDate)
         }.getOrNull()
       if (exifTimestamp != null && exifTimestamp > 0L) return exifTimestamp
     }

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Locus ローカル転送</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="app-header">
+      <div>
+        <h1 class="brand-title">Locus</h1>
+        <p class="brand-subtitle" id="server-subtitle">ローカルネットワーク転送</p>
+      </div>
+      <span class="security-badge" id="security-badge">接続確認中</span>
+    </header>
+
+    <section class="banner banner-warning hidden" id="http-warning">
+      信頼できるWi-Fiでのみ使用してください。通信暗号化されません。
+    </section>
+
+    <section class="card" id="auth-card">
+      <h2 class="card-title">接続ステータス</h2>
+      <p class="muted" id="auth-status-text">スマートフォンに接続しています...</p>
+      <div class="device-row" id="device-name-row">
+        <label for="device-name-input" class="field-label">この端末の名前</label>
+        <input id="device-name-input" class="text-input" type="text" maxlength="40" placeholder="PC / iPhone など">
+      </div>
+      <button id="retry-auth-btn" class="btn btn-secondary hidden" type="button">再試行</button>
+    </section>
+
+    <section class="card hidden" id="space-card">
+      <div class="row-between">
+        <span class="label-strong">保存先の空き容量</span>
+        <span id="space-text" class="muted">--</span>
+      </div>
+      <p class="warning-inline hidden" id="fat32-warning">
+        保存先はFAT32の可能性があります（1ファイル約4GB未満まで）。
+      </p>
+    </section>
+
+    <section class="card hidden" id="upload-card">
+      <div class="row-between">
+        <h2 class="card-title">スマホへ送信</h2>
+        <button id="cancel-all-btn" class="btn btn-ghost hidden" type="button">すべて中止</button>
+      </div>
+
+      <div class="dropzone" id="dropzone">
+        <p class="dropzone-title">ここにファイルをドロップ</p>
+        <p class="muted small">複数ファイル・フォルダ・大容量ファイルに対応</p>
+        <div class="button-group">
+          <label class="btn btn-primary" for="file-input">ファイルを選択</label>
+          <input id="file-input" type="file" multiple class="sr-only">
+          <label class="btn btn-secondary" for="folder-input">フォルダを選択</label>
+          <input id="folder-input" type="file" webkitdirectory multiple class="sr-only">
+        </div>
+      </div>
+
+      <div class="progress-summary hidden" id="overall-progress">
+        <div class="row-between small">
+          <span id="overall-label">待機中</span>
+          <span id="overall-stats">0 B/s</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="overall-fill"></div>
+        </div>
+        <div class="row-between small muted">
+          <span id="overall-bytes">0 B / 0 B</span>
+          <span id="overall-remaining">残り 0 B</span>
+        </div>
+      </div>
+
+      <ul class="file-list" id="upload-list"></ul>
+    </section>
+
+    <section class="card hidden" id="shares-card">
+      <div class="row-between">
+        <h2 class="card-title">スマホからダウンロード</h2>
+        <button id="refresh-shares-btn" class="btn btn-ghost" type="button">更新</button>
+      </div>
+      <p class="muted small hidden" id="shares-empty">現在公開されているファイルはありません。</p>
+      <ul class="file-list" id="shares-list"></ul>
+    </section>
+
+    <footer class="footer muted small" id="footer-status">
+      インターネットを経由せず、同じWi-Fi内で直接送受信します。
+    </footer>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

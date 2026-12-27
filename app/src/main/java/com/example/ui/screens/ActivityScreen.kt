@@ -75,9 +75,7 @@ import com.example.R
 import com.example.data.ActivityActionType
 import com.example.data.ActivityCategory
 import com.example.data.ActivityLogEntry
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.example.data.FileFormatUtils
 
 private enum class ActivityFilterTab {
   ALL,
@@ -283,7 +281,7 @@ private fun ActivityLogRow(entry: ActivityLogEntry) {
   val (icon, tint, labelRes) = activityVisuals(entry.actionType)
   val formattedTime =
     remember(entry.timestampMillis) {
-      SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(entry.timestampMillis))
+      FileFormatUtils.formatDateTime(entry.timestampMillis).orEmpty()
     }
 
   Surface(

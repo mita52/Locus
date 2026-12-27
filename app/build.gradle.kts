@@ -78,6 +78,19 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    resources {
+      excludes += setOf(
+        "META-INF/INDEX.LIST",
+        "META-INF/io.netty.versions.properties",
+        "META-INF/services/io.netty.channel.ChannelFactory",
+        "META-INF/BCKEY.DSA",
+        "META-INF/BCKEY.SF",
+        "META-INF/BCKEY.RSA",
+        "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+      )
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -141,7 +154,14 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
+  implementation(libs.ktor.server.core.jvm)
+  implementation(libs.ktor.server.netty.jvm)
+  implementation(libs.ktor.server.websockets.jvm)
+  implementation(libs.zxing.core)
+  implementation(libs.bouncycastle.bcprov)
+  implementation(libs.bouncycastle.bcpkix)
+  implementation(libs.slf4j.android)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

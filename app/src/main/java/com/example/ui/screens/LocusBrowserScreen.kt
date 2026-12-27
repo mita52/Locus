@@ -118,6 +118,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -180,6 +181,7 @@ import com.example.ui.components.FileDetailsBottomSheet
 import com.example.ui.components.FileGridCard
 import com.example.ui.components.FileListRow
 import com.example.ui.components.LocusNavigationDrawerSheet
+import com.example.transfer.ui.TransferScreen
 import com.example.ui.components.MoveDestinationSheet
 import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.SortMenuPopup
@@ -365,11 +367,14 @@ fun LocusBrowserScreen(
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val drawerScope = rememberCoroutineScope()
 
+  var isTransferOpen by rememberSaveable { mutableStateOf(false) }
+
   val screenKey =
     when {
       uiState.isBootstrappingSettings -> "bootstrapping"
       uiState.showOnboarding -> "onboarding"
       uiState.isSettingsOpen -> "settings"
+      isTransferOpen -> "local_transfer"
       activeViewer != null -> "viewer:${activeViewer::class.simpleName}:${activeViewer.primaryItem.path}"
       uiState.isStorageAnalysisOpen -> "storage_analysis"
       uiState.isActivityOpen -> "activity"
@@ -490,6 +495,14 @@ fun LocusBrowserScreen(
         backHandlerEnabled = isCurrentScreen,
         onClearLogs = onClearActivityLogs,
         onBack = onCloseActivity,
+      )
+      return@AnimatedContent
+    }
+
+    if (currentKey == "local_transfer") {
+      TransferScreen(
+        backHandlerEnabled = isCurrentScreen,
+        onBack = { isTransferOpen = false },
       )
       return@AnimatedContent
     }
@@ -767,6 +780,10 @@ fun LocusBrowserScreen(
           onOpenActivity = {
             drawerScope.launch { drawerState.close() }
             onOpenActivity()
+          },
+          onOpenLocalTransfer = {
+            drawerScope.launch { drawerState.close() }
+            isTransferOpen = true
           },
           onOpenSettings = {
             drawerScope.launch { drawerState.close() }
