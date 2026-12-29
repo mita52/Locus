@@ -4,8 +4,9 @@ Locus は、Android向けのファイル管理アプリです。
 
 シンプルで使いやすい操作性を目指し、ファイルの管理などの機能を提供します。
 
-開発にAIを使用しています。
+開発にAIを使用しています
 
+---
 
 主な機能
 
@@ -17,18 +18,22 @@ Locus は、Android向けのファイル管理アプリです。
 
 - Android 7.0（API 24）以上
 
-インストール方法
-
-1. Releasesを開きます。
-2. apkをダウンロードします。
-3. AndroidでAPKをインストールします。
-
 使用技術
 
 - Kotlin
 - Jetpack Compose
 - Android SDK
 - Gradle
+
+---
+
+インストール方法
+
+1. Releasesを開きます。
+2. apkをダウンロードします。
+3. AndroidでAPKをインストールします。
+
+---
 
 開発状況
 
@@ -37,6 +42,8 @@ Locusは現在開発中です。
 今後も改善を行っていきます。
 
 開発者の気分で制作しているので、アップデート頻度は不定期です。
+
+---
 
 ライセンス
 
@@ -47,3 +54,23 @@ Locusは現在開発中です。
 リポジトリ
 
 https://github.com/mita52/Locus
+
+
+---
+
+
+スクリーンショット
+---
+
+<table>
+  <tr>
+    <td><img src="screenshots/screenshots1.jpg" width="200"></td>
+    <td><img src="screenshots/screenshots2.jpg" width="200"></td>
+    <td><img src="screenshots/screenshots3.jpg" width="200"></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/screenshots4.jpg" width="200"></td>
+    <td><img src="screenshots/screenshots5.jpg" width="200"></td>
+    <td><img src="screenshots/screenshots6.jpg" width="200"></td>
+  </tr>
+</table>
