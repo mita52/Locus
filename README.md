@@ -42,7 +42,7 @@ Locusは現在開発中です。
 
 このプロジェクトは GNU General Public License v3.0 のもとで公開されています。
 
-詳細は "LICENSE" (LICENSE) を確認してください。
+詳細はLICENSEを確認してください。
 
 リポジトリ
 
