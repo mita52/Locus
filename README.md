@@ -1,4 +1,12 @@
-Locus
+<p align="center">
+  <img src="screenshots/Locus icon.png" width="120">
+</p>
+
+<h1 align="center">Locus</h1>
+
+<p align="center">
+  Android向けファイル管理アプリ
+</p>
 
 Locus は、Android向けのファイル管理アプリです。
 
