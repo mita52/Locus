@@ -64,11 +64,12 @@ internal class SafStorageHelper(private val context: Context) {
 
     // Verify we can actually list or query this tree
     val capacityInfo = queryProviderCapacity(treeUri, treeDocId)
+    val resolvedDisplayName = displayName
     val label =
       when {
-        !capacityInfo.title.isNullOrBlank() && !displayName.isNullOrBlank() &&
-          capacityInfo.title != displayName -> "${capacityInfo.title} ($displayName)"
-        !displayName.isNullOrBlank() -> displayName!!
+        !capacityInfo.title.isNullOrBlank() && !resolvedDisplayName.isNullOrBlank() &&
+          capacityInfo.title != resolvedDisplayName -> "${capacityInfo.title} ($resolvedDisplayName)"
+        !resolvedDisplayName.isNullOrBlank() -> resolvedDisplayName
         !capacityInfo.title.isNullOrBlank() -> capacityInfo.title
         else -> treeUri.lastPathSegment ?: "外部ストレージ"
       }
@@ -406,14 +407,24 @@ internal class SafStorageHelper(private val context: Context) {
   ): Long {
     val buffer = ByteArray(64 * 1024)
     var copied = 0L
-    if (totalBytes <= 0L) onProgress(null) else onProgress(0f)
+    var lastEmitted = -1f
+    if (totalBytes <= 0L) {
+      onProgress(null)
+    } else {
+      lastEmitted = 0f
+      onProgress(0f)
+    }
     while (true) {
       val read = input.read(buffer)
       if (read == -1) break
       output.write(buffer, 0, read)
       copied += read
       if (totalBytes > 0L) {
-        onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f))
+        val nextProgress = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+        if (nextProgress - lastEmitted >= 0.005f || copied >= totalBytes) {
+          lastEmitted = nextProgress
+          onProgress(nextProgress)
+        }
       }
     }
     output.flush()

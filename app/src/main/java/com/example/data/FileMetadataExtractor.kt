@@ -470,8 +470,26 @@ internal object FileMetadataExtractor {
   private fun inspectTextBytes(bytes: ByteArray, base: FileExtraMetadata): FileExtraMetadata {
     if (bytes.isEmpty()) return base.copy(textEncoding = "UTF-8", lineCount = 0)
     val (decoded, charsetName) = TextEncodingUtils.detectCharsetAndDecode(bytes)
-    val lines = if (decoded.isEmpty()) 0 else decoded.lines().size
+    val lines = countTextLines(decoded)
     return base.copy(textEncoding = charsetName, lineCount = lines)
+  }
+
+  private fun countTextLines(text: CharSequence): Int {
+    if (text.isEmpty()) return 0
+    var count = 1
+    var i = 0
+    val len = text.length
+    while (i < len) {
+      when (text[i]) {
+        '\n' -> count++
+        '\r' -> {
+          count++
+          if (i + 1 < len && text[i + 1] == '\n') i++
+        }
+      }
+      i++
+    }
+    return count
   }
 
   private fun readUpTo(stream: InputStream, maxBytes: Int): ByteArray {

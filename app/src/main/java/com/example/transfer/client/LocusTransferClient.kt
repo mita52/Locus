@@ -265,7 +265,22 @@ class LocusTransferClient(
     client.newCall(request).execute().use { resp ->
       val body = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
-        throw IOException("セッション作成に失敗しました (HTTP ${resp.code})")
+        val parsed = runCatching { TransferJson.parseObject(body) }.getOrNull()
+        val errorCode = parsed?.optString("error")
+        val detail = when (errorCode) {
+          "token_already_used" -> "一時トークンはすでに使用済みです"
+          "token_invalid_or_expired" -> "一時トークンが無効または有効期限切れです"
+          "rate_limited" -> "試行回数が多すぎます。しばらく待ってから再試行してください"
+          "max_sessions_reached" -> "同時接続数の上限に達しています"
+          else -> parsed?.optString("message") ?: errorCode
+        }
+        throw IOException(
+          if (!detail.isNullOrBlank()) {
+            "$detail (HTTP ${resp.code})"
+          } else {
+            "セッション作成に失敗しました (HTTP ${resp.code})"
+          },
+        )
       }
       val setCookie = resp.headers("Set-Cookie")
         .firstOrNull { it.startsWith("${TransferConstants.SESSION_COOKIE_NAME}=") }
@@ -380,6 +395,7 @@ class LocusTransferClient(
     val streamingBody = object : RequestBody() {
       override fun contentType() = octetStreamType
       override fun contentLength(): Long = remainingLength
+      override fun isOneShot(): Boolean = true
 
       override fun writeTo(sink: BufferedSink) {
         val buf = ByteArray(TRANSFER_STREAM_BUFFER_BYTES)
@@ -573,7 +589,11 @@ class LocusTransferClient(
 
   companion object {
     fun buildHttpsBaseUrl(hostIp: String, port: Int): String {
-      val host = if (hostIp.contains(':') && !hostIp.startsWith('[')) "[$hostIp]" else hostIp
+      val host = if (hostIp.contains(':') && !hostIp.startsWith('[')) {
+        "[${hostIp.replace("%", "%25")}]"
+      } else {
+        hostIp
+      }
       return "https://$host:$port"
     }
 

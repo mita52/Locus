@@ -86,8 +86,12 @@ sealed interface ActiveViewerState {
   ) : ActiveViewerState
 
   data class VideoViewer(
-    override val primaryItem: StorageItem,
-  ) : ActiveViewerState
+    val items: List<StorageItem>,
+    val initialIndex: Int = 0,
+  ) : ActiveViewerState {
+    override val primaryItem: StorageItem
+      get() = items.getOrElse(initialIndex) { items.first() }
+  }
 
   data class VideoEditor(
     override val primaryItem: StorageItem,
@@ -261,6 +265,9 @@ data class LocusUiState(
   val isCompressing: Boolean = false,
   val extractTarget: Pair<StorageItem, ZipArchiveEntryItem?>? = null,
   val isExtracting: Boolean = false,
+  val extractNeedsPassword: Boolean = false,
+  val extractPasswordError: String? = null,
+  val extractInitialPassword: String? = null,
   val isMutatingZip: Boolean = false,
   val zipReloadCounter: Int = 0,
   // File format conversion state
@@ -1482,28 +1489,16 @@ class LocusViewModel(
   private fun applyOpenViewer(viewerType: ViewerType, resolved: StorageItem) {
     when (viewerType) {
       ViewerType.IMAGE -> {
-        val state = _uiState.value
-        val pool =
-          when {
-            state.isGlobalSearchOpen -> state.globalSearchResults
-            state.isCollectionsOpen && state.activeCollectionId != null ->
-              state.filteredCollectionEntries.filter { it.existsOnStorage }.map { it.item }
-            state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null ->
-              state.filteredCategoryItems
-            else -> state.filteredItems
-          }
-        val imageItems =
-          pool
-            .filter { FileFormatUtils.detectViewerType(it) == ViewerType.IMAGE }
-            .map { if (it.path == resolved.path) resolved else it }
-            .ifEmpty { listOf(resolved) }
-        val index = imageItems.indexOfFirst { it.path == resolved.path }.coerceAtLeast(0)
+        val (imageItems, index) = collectSiblingViewerItems(ViewerType.IMAGE, resolved)
         _uiState.update {
           it.copy(activeViewer = ActiveViewerState.ImageViewer(imageItems, index))
         }
       }
       ViewerType.VIDEO -> {
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(resolved)) }
+        val (videoItems, index) = collectSiblingViewerItems(ViewerType.VIDEO, resolved)
+        _uiState.update {
+          it.copy(activeViewer = ActiveViewerState.VideoViewer(videoItems, index))
+        }
       }
       ViewerType.AUDIO -> {
         _uiState.update { it.copy(activeViewer = ActiveViewerState.AudioViewer(resolved)) }
@@ -1529,6 +1524,29 @@ class LocusViewModel(
       }
       ViewerType.TEXT -> Unit
     }
+  }
+
+  private fun collectSiblingViewerItems(
+    viewerType: ViewerType,
+    resolved: StorageItem,
+  ): Pair<List<StorageItem>, Int> {
+    val state = _uiState.value
+    val pool =
+      when {
+        state.isGlobalSearchOpen -> state.globalSearchResults
+        state.isCollectionsOpen && state.activeCollectionId != null ->
+          state.filteredCollectionEntries.filter { it.existsOnStorage }.map { it.item }
+        state.selectedTab == MainTab.FILE_MANAGEMENT && state.selectedCategory != null ->
+          state.filteredCategoryItems
+        else -> state.filteredItems
+      }
+    val siblings =
+      pool
+        .filter { FileFormatUtils.detectViewerType(it) == viewerType }
+        .map { if (it.path == resolved.path) resolved else it }
+        .ifEmpty { listOf(resolved) }
+    val index = siblings.indexOfFirst { it.path == resolved.path }.coerceAtLeast(0)
+    return siblings to index
   }
 
   private fun openTextViewer(item: StorageItem) {
@@ -1800,7 +1818,20 @@ class LocusViewModel(
     runCatching { if (exportedFile.exists()) exportedFile.delete() }
     return result.fold(
       onSuccess = { created ->
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(created)) }
+        val editorState = _uiState.value.activeViewer as? ActiveViewerState.VideoEditor
+        val returnViewer = editorState?.returnViewer
+        val nextViewer =
+          if (returnViewer != null) {
+            val insertAt =
+              (returnViewer.items.indexOfFirst { it.path == sourceItem.path } + 1)
+                .coerceIn(0, returnViewer.items.size)
+            val updatedList =
+              returnViewer.items.toMutableList().apply { add(insertAt, created) }
+            ActiveViewerState.VideoViewer(updatedList, insertAt)
+          } else {
+            ActiveViewerState.VideoViewer(listOf(created), 0)
+          }
+        _uiState.update { it.copy(activeViewer = nextViewer) }
         refreshCurrentListing()
         activityRepository.logActivity(
           actionType = ActivityActionType.EDIT_VIDEO,
@@ -1838,7 +1869,23 @@ class LocusViewModel(
               sizeBytes = fileSize.takeIf { it > 0L } ?: sourceItem.sizeBytes,
               lastModifiedMillis = System.currentTimeMillis(),
             )
-        _uiState.update { it.copy(activeViewer = ActiveViewerState.VideoViewer(refreshed)) }
+        val editorState = _uiState.value.activeViewer as? ActiveViewerState.VideoEditor
+        val returnViewer = editorState?.returnViewer
+        val nextViewer =
+          if (returnViewer != null) {
+            val idx = returnViewer.items.indexOfFirst { it.path == sourceItem.path }
+            val updatedItems =
+              returnViewer.items.map { item ->
+                if (item.path == sourceItem.path) refreshed else item
+              }
+            ActiveViewerState.VideoViewer(
+              items = updatedItems,
+              initialIndex = if (idx >= 0) idx else returnViewer.initialIndex,
+            )
+          } else {
+            ActiveViewerState.VideoViewer(listOf(refreshed), 0)
+          }
+        _uiState.update { it.copy(activeViewer = nextViewer) }
         collectionRepository.updateRenamedItem(sourceItem.path, refreshed)
         refreshCurrentListing()
         activityRepository.logActivity(
@@ -1898,11 +1945,17 @@ class LocusViewModel(
     _uiState.update { it.copy(compressTargets = null) }
   }
 
-  fun confirmCompressArchive(baseName: String, format: ArchiveFormat) {
+  fun confirmCompressArchive(
+    baseName: String,
+    format: ArchiveFormat,
+    password: String? = null,
+    encryptionMode: com.example.data.ZipEncryptionMode = com.example.data.ZipEncryptionMode.AES_256,
+  ) {
     val state = _uiState.value
     val targets = state.compressTargets.orEmpty()
     if (targets.isEmpty() || state.isCompressing) return
     val targetNode = resolveCompressTargetFolder(state, targets) ?: return
+    val effectivePassword = if (format == ArchiveFormat.ZIP) password?.takeIf { it.isNotEmpty() } else null
 
     viewModelScope.launch {
       _uiState.update { it.copy(isCompressing = true) }
@@ -1912,6 +1965,8 @@ class LocusViewModel(
           targetParentNode = targetNode,
           archiveBaseName = baseName,
           format = format,
+          password = effectivePassword,
+          encryptionMode = encryptionMode,
         )
         .onSuccess { created ->
           _uiState.update {
@@ -1922,10 +1977,18 @@ class LocusViewModel(
             )
           }
           refreshCurrentListing()
+          val detail =
+            if (effectivePassword != null) {
+              val modeLabel =
+                if (encryptionMode == com.example.data.ZipEncryptionMode.AES_256) "AES-256" else "ZipCrypto"
+              "${targets.size} 件を圧縮（$modeLabel 暗号化）"
+            } else {
+              "${targets.size} 件を圧縮"
+            }
           activityRepository.logActivity(
             actionType = ActivityActionType.COMPRESS_ARCHIVE,
             title = created.displayName,
-            detail = "${targets.size} 件を圧縮",
+            detail = detail,
           )
           _events.emit(LocusEvent.ShowSnackbar("「${created.displayName}」を作成しました"))
         }
@@ -1967,40 +2030,66 @@ class LocusViewModel(
     return state.currentFolderNode
   }
 
-  fun openExtractDialog(archiveItem: StorageItem, targetEntry: ZipArchiveEntryItem? = null) {
+  fun openExtractDialog(
+    archiveItem: StorageItem,
+    targetEntry: ZipArchiveEntryItem? = null,
+    initialPassword: String? = null,
+    knownEncrypted: Boolean = false,
+  ) {
     if (archiveItem.isDirectory) return
     _uiState.update {
       it.copy(
         contextMenuFile = null,
         extractTarget = archiveItem to targetEntry,
+        extractNeedsPassword = knownEncrypted || targetEntry?.isEncrypted == true,
+        extractPasswordError = null,
+        extractInitialPassword = initialPassword,
       )
     }
   }
 
   fun dismissExtractDialog() {
     if (_uiState.value.isExtracting) return
-    _uiState.update { it.copy(extractTarget = null) }
+    _uiState.update {
+      it.copy(
+        extractTarget = null,
+        extractNeedsPassword = false,
+        extractPasswordError = null,
+        extractInitialPassword = null,
+      )
+    }
   }
 
-  fun confirmExtractZip(createSubfolder: Boolean, customFolderName: String) {
+  fun confirmExtractZip(
+    createSubfolder: Boolean,
+    customFolderName: String,
+    password: String? = null,
+  ) {
     val state = _uiState.value
     val (archiveItem, targetEntry) = state.extractTarget ?: return
     if (state.isExtracting) return
+    val effectivePassword =
+      password?.takeIf { it.isNotEmpty() }
+        ?: state.extractInitialPassword?.takeIf { it.isNotEmpty() }
 
     viewModelScope.launch {
-      _uiState.update { it.copy(isExtracting = true) }
+      _uiState.update { it.copy(isExtracting = true, extractPasswordError = null) }
       repository
         .extractZipArchive(
           archiveItem = archiveItem,
           targetEntry = targetEntry,
           createSubfolder = createSubfolder,
           customFolderName = if (createSubfolder) customFolderName else null,
+          password = effectivePassword,
         )
         .onSuccess { (count, destName) ->
           _uiState.update {
             it.copy(
               isExtracting = false,
               extractTarget = null,
+              extractNeedsPassword = false,
+              extractPasswordError = null,
+              extractInitialPassword = null,
             )
           }
           refreshCurrentListing()
@@ -2012,13 +2101,36 @@ class LocusViewModel(
           _events.emit(LocusEvent.ShowSnackbar("$count 件を「$destName」へ解凍しました"))
         }
         .onFailure { err ->
-          _uiState.update { it.copy(isExtracting = false) }
-          _events.emit(
-            LocusEvent.ShowSnackbar(
-              "解凍に失敗しました: ${err.localizedMessage ?: "展開エラー"}",
-              isError = true,
-            ),
-          )
+          when (err) {
+            is com.example.data.ZipPasswordRequiredException -> {
+              _uiState.update {
+                it.copy(
+                  isExtracting = false,
+                  extractNeedsPassword = true,
+                  extractPasswordError = null,
+                )
+              }
+            }
+            is com.example.data.WrongZipPasswordException -> {
+              _uiState.update {
+                it.copy(
+                  isExtracting = false,
+                  extractNeedsPassword = true,
+                  extractPasswordError = err.localizedMessage ?: "パスワードが正しくありません",
+                  extractInitialPassword = null,
+                )
+              }
+            }
+            else -> {
+              _uiState.update { it.copy(isExtracting = false) }
+              _events.emit(
+                LocusEvent.ShowSnackbar(
+                  "解凍に失敗しました: ${err.localizedMessage ?: "展開エラー"}",
+                  isError = true,
+                ),
+              )
+            }
+          }
         }
     }
   }

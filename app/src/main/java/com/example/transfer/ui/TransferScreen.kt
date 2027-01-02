@@ -815,6 +815,19 @@ private fun LocusReceiverControlCard(
             Text(stringResource(R.string.transfer_action_stop_server))
           }
         }
+      } else if (isRunning) {
+        Text(
+          text = stringResource(R.string.transfer_http_running_switch_notice),
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.onSurfaceVariant,
+        )
+        Button(
+          onClick = onStop,
+          colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("transfer_stop_http_from_locus_button"),
+        ) {
+          Text(stringResource(R.string.transfer_action_stop_server))
+        }
       } else {
         Button(
           onClick = onStartHttps,

@@ -600,7 +600,7 @@ private fun PdfJumpPageDialog(
         keyboardActions =
           KeyboardActions(
             onGo = {
-              if (isValid && parsed != null) onJump(parsed)
+              if (isValid) parsed?.let(onJump)
             },
           ),
         modifier = Modifier.fillMaxWidth().testTag("pdf_jump_input"),

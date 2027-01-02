@@ -340,10 +340,10 @@ fun LocusBrowserScreen(
   onSearchWithGoogleLens: (StorageItem) -> Unit = {},
   onOpenCompressSelected: () -> Unit = {},
   onDismissCompressDialog: () -> Unit = {},
-  onConfirmCompressArchive: (String, ArchiveFormat) -> Unit = { _, _ -> },
-  onOpenExtractArchive: (StorageItem, ZipArchiveEntryItem?) -> Unit = { _, _ -> },
+  onConfirmCompressArchive: (String, ArchiveFormat, String?, com.example.data.ZipEncryptionMode) -> Unit = { _, _, _, _ -> },
+  onOpenExtractArchive: (StorageItem, ZipArchiveEntryItem?, String?, Boolean) -> Unit = { _, _, _, _ -> },
   onDismissExtractDialog: () -> Unit = {},
-  onConfirmExtractZip: (Boolean, String) -> Unit = { _, _ -> },
+  onConfirmExtractZip: (Boolean, String, String?) -> Unit = { _, _, _ -> },
   onAddFilesToZip: (List<Uri>, String, String) -> Unit = { _, _, _ -> },
   onCreateFolderInZip: (String, String, String) -> Unit = { _, _, _ -> },
   onRenameZipEntry: (ZipArchiveEntryItem, String, String) -> Unit = { _, _, _ -> },
@@ -546,7 +546,8 @@ fun LocusBrowserScreen(
           }
           is ActiveViewerState.VideoViewer -> {
             VideoPlayerScreen(
-              item = slotViewer.primaryItem,
+              items = slotViewer.items,
+              initialIndex = slotViewer.initialIndex,
               appSettings = uiState.appSettings,
               isActive = isCurrentScreen,
               onToggleLoopSetting = onToggleVideoLoop,
@@ -611,8 +612,12 @@ fun LocusBrowserScreen(
               onViewDetails = onFileDetailsClick,
               onShare = onShareItem,
               onShowCopiedNotice = onShowCopiedNotice,
-              onExtractArchive = { archive -> onOpenExtractArchive(archive, null) },
-              onExtractEntry = { entry -> onOpenExtractArchive(slotViewer.primaryItem, entry) },
+              onExtractArchive = { archive, password, knownEncrypted ->
+                onOpenExtractArchive(archive, null, password, knownEncrypted)
+              },
+              onExtractEntry = { entry, password, knownEncrypted ->
+                onOpenExtractArchive(slotViewer.primaryItem, entry, password, knownEncrypted)
+              },
               onAddFiles = onAddFilesToZip,
               onCreateFolder = onCreateFolderInZip,
               onRenameEntry = onRenameZipEntry,
@@ -717,7 +722,7 @@ fun LocusBrowserScreen(
             else -> Unit
           }
         },
-        onExtractItem = { item -> onOpenExtractArchive(item, null) },
+        onExtractItem = { item -> onOpenExtractArchive(item, null, null, false) },
         onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
       )
       return@AnimatedContent
@@ -1031,7 +1036,7 @@ fun LocusBrowserScreen(
                     else -> Unit
                   }
                 },
-                onExtractItem = { item -> onOpenExtractArchive(item, null) },
+                onExtractItem = { item -> onOpenExtractArchive(item, null, null, false) },
                 onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
                 onOpenItemLocation = onOpenItemLocation,
                 onRetry = onRetry,
@@ -1081,7 +1086,7 @@ fun LocusBrowserScreen(
                     else -> Unit
                   }
                 },
-                onExtractItem = { item -> onOpenExtractArchive(item, null) },
+                onExtractItem = { item -> onOpenExtractArchive(item, null, null, false) },
                 onConvertItem = { item -> onOpenConvertDialog(listOf(item)) },
                 isActive = isCurrentScreen && uiState.selectedTab == MainTab.FILE_MANAGEMENT && !drawerState.isOpen,
               )
@@ -1290,7 +1295,7 @@ fun LocusBrowserScreen(
             targetEntry != null && targetEntry.isDirectory -> targetEntry.name
             targetEntry != null ->
               targetEntry.name.substringBeforeLast('.').ifBlank { targetEntry.name }
-            else -> archiveItem.displayName.substringBeforeLast('.').ifBlank { "archive" }
+            else -> com.example.data.ZipArchiveHelper.stripArchiveExtension(archiveItem.displayName)
           }
         }
       ExtractZipDialog(
@@ -1298,6 +1303,9 @@ fun LocusBrowserScreen(
         targetEntry = targetEntry,
         defaultFolderName = defaultFolderName,
         isExtracting = uiState.isExtracting,
+        needsPassword = uiState.extractNeedsPassword,
+        passwordError = uiState.extractPasswordError,
+        initialPassword = uiState.extractInitialPassword,
         onConfirm = onConfirmExtractZip,
         onDismiss = onDismissExtractDialog,
       )

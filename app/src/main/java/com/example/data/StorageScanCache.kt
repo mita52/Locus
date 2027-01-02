@@ -43,18 +43,22 @@ class StorageScanCache {
   ) {
     synchronized(stateLock) {
       if (forceAll || filesChanged) {
+        allFilesSnapshot = null
         filesDirty = true
         filesGeneration++
       }
       if (forceAll || trashChanged) {
+        cachedTrashItems = null
         trashDirty = true
         trashGeneration++
       }
       if (forceAll || appsChanged) {
+        cachedInstalledApps.clear()
         appsDirty = true
         appsGeneration++
       }
       if (forceAll || analysisChanged || filesChanged || trashChanged || appsChanged) {
+        cachedAnalysisReport = null
         analysisDirty = true
         analysisGeneration++
       }

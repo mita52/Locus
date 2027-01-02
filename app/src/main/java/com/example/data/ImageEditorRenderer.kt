@@ -35,6 +35,7 @@ object ImageEditorRenderer {
 
   private const val PREVIEW_MAX_DIMENSION = 1600
   private const val EXPORT_MAX_DIMENSION = 3600
+  private const val MAX_FALLBACK_IMAGE_BYTES = 24 * 1024 * 1024
 
   fun loadPreviewBitmap(context: Context, item: StorageItem): Bitmap? {
     return decodeOrientedBitmap(context, item, PREVIEW_MAX_DIMENSION)
@@ -165,7 +166,7 @@ object ImageEditorRenderer {
         // Last-resort full byte decode for non-seekable virtual streams
         val fallbackOpts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         openItemStream(context, item)?.use { stream ->
-          runCatching { stream.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { bytes ->
+          readStreamUpTo(stream, MAX_FALLBACK_IMAGE_BYTES)?.takeIf { it.isNotEmpty() }?.let { bytes ->
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, fallbackOpts)
           }
         }
@@ -220,7 +221,7 @@ object ImageEditorRenderer {
       if (viaStream != null) return viaStream
 
       return openItemStream(context, item)?.use { stream ->
-        runCatching { stream.readBytes() }.getOrNull()?.let { bytes ->
+        readStreamUpTo(stream, MAX_FALLBACK_IMAGE_BYTES)?.let { bytes ->
           BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }
       }
@@ -230,11 +231,27 @@ object ImageEditorRenderer {
       if (viaFile != null) return viaFile
 
       return openItemStream(context, item)?.use { stream ->
-        runCatching { stream.readBytes() }.getOrNull()?.let { bytes ->
+        readStreamUpTo(stream, MAX_FALLBACK_IMAGE_BYTES)?.let { bytes ->
           BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }
       }
     }
+  }
+
+  private fun readStreamUpTo(stream: InputStream, maxBytes: Int): ByteArray? {
+    return runCatching {
+      val out = ByteArrayOutputStream()
+      val buffer = ByteArray(16 * 1024)
+      var total = 0
+      while (true) {
+        val read = stream.read(buffer)
+        if (read <= 0) break
+        total += read
+        if (total > maxBytes) return@runCatching null
+        out.write(buffer, 0, read)
+      }
+      out.toByteArray()
+    }.getOrNull()
   }
 
   private fun readExifOrientation(context: Context, item: StorageItem): Int {

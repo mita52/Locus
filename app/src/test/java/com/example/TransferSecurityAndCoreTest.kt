@@ -231,4 +231,24 @@ class TransferSecurityAndCoreTest {
     assertEquals(com.example.transfer.core.TransferServerState.IDLE, coordinator.snapshot.value.serverState)
     assertTrue(coordinator.snapshot.value.sharedFiles.isEmpty())
   }
+
+  @Test
+  fun buildHttpsBaseUrlEncodesIpv6ZoneId() {
+    assertEquals(
+      "https://192.168.1.10:8443",
+      com.example.transfer.client.LocusTransferClient.buildHttpsBaseUrl("192.168.1.10", 8443),
+    )
+    assertEquals(
+      "https://[fe80::1]:8443",
+      com.example.transfer.client.LocusTransferClient.buildHttpsBaseUrl("fe80::1", 8443),
+    )
+    assertEquals(
+      "https://[fe80::1%25wlan0]:8443",
+      com.example.transfer.client.LocusTransferClient.buildHttpsBaseUrl("fe80::1%wlan0", 8443),
+    )
+    assertEquals(
+      "https://[fe80::1%25wlan0]:8443",
+      com.example.transfer.client.LocusTransferClient.buildHttpsBaseUrl("[fe80::1%25wlan0]", 8443),
+    )
+  }
 }

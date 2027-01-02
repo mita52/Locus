@@ -116,6 +116,8 @@ interface FileRepository {
     targetParentNode: BreadcrumbNode,
     archiveBaseName: String,
     format: ArchiveFormat = ArchiveFormat.ZIP,
+    password: String? = null,
+    encryptionMode: ZipEncryptionMode = ZipEncryptionMode.AES_256,
   ): Result<StorageItem> = Result.failure(UnsupportedOperationException("Not implemented"))
 
   suspend fun extractZipArchive(
@@ -123,6 +125,7 @@ interface FileRepository {
     targetEntry: ZipArchiveEntryItem? = null,
     createSubfolder: Boolean = true,
     customFolderName: String? = null,
+    password: String? = null,
   ): Result<Pair<Int, String>> = Result.failure(UnsupportedOperationException("Not implemented"))
 
   suspend fun canEditZip(archiveItem: StorageItem): Boolean = false
@@ -1026,6 +1029,8 @@ class AllFilesRepository(
     targetParentNode: BreadcrumbNode,
     archiveBaseName: String,
     format: ArchiveFormat,
+    password: String?,
+    encryptionMode: ZipEncryptionMode,
   ): Result<StorageItem> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -1063,13 +1068,17 @@ class AllFilesRepository(
             ?: safHelper.parseSafContext(targetParentNode.path)?.second
             ?: throw IOException("保存先フォルダIDを取得できませんでした")
 
-          val tempZip = File.createTempFile("locus_compress_", ".zip", context.cacheDir)
+          val tempArchive =
+            File.createTempFile("locus_compress_", ".${format.extension}", context.cacheDir)
           try {
-            ZipArchiveHelper.createLocalZipArchive(
+            ZipArchiveHelper.createLocalArchive(
               items = items,
-              destFile = tempZip,
+              destFile = tempArchive,
+              format = format,
               listChildren = listChildrenFn,
               openInputStream = openStreamFn,
+              password = password,
+              encryptionMode = encryptionMode,
             )
             val created =
               safHelper.createDocument(
@@ -1079,17 +1088,17 @@ class AllFilesRepository(
                 name = uniqueName,
                 isDirectory = false,
               )
-            FileInputStream(tempZip).use { input ->
+            FileInputStream(tempArchive).use { input ->
               safHelper.openOutputStream(created.path, "w").use { out ->
-                safHelper.copyStreamWithProgress(input, out, tempZip.length()) {}
+                safHelper.copyStreamWithProgress(input, out, tempArchive.length()) {}
               }
             }
             created.copy(
-              sizeBytes = tempZip.length(),
+              sizeBytes = tempArchive.length(),
               lastModifiedMillis = System.currentTimeMillis(),
             )
           } finally {
-            runCatching { if (tempZip.exists()) tempZip.delete() }
+            runCatching { if (tempArchive.exists()) tempArchive.delete() }
           }
         } else {
           val targetDir = File(targetParentNode.path)
@@ -1099,11 +1108,14 @@ class AllFilesRepository(
           val existingNames = targetDir.list()?.toSet().orEmpty()
           val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existingNames)
           val destFile = File(targetDir, uniqueName)
-          ZipArchiveHelper.createLocalZipArchive(
+          ZipArchiveHelper.createLocalArchive(
             items = items,
             destFile = destFile,
+            format = format,
             listChildren = listChildrenFn,
             openInputStream = openStreamFn,
+            password = password,
+            encryptionMode = encryptionMode,
           )
           fileToStorageItem(destFile, targetParentNode.path)
         }
@@ -1115,6 +1127,7 @@ class AllFilesRepository(
     targetEntry: ZipArchiveEntryItem?,
     createSubfolder: Boolean,
     customFolderName: String?,
+    password: String?,
   ): Result<Pair<Int, String>> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -1130,15 +1143,11 @@ class AllFilesRepository(
           throw IOException("展開先フォルダを特定できませんでした")
         }
 
-        val charsetName =
-          runCatching { ZipArchiveHelper.loadIndex(context, archiveItem).charsetName }
-            .getOrDefault("UTF-8")
-
         val defaultFolderStem =
           when {
             targetEntry != null && targetEntry.isDirectory -> targetEntry.name
             targetEntry != null -> targetEntry.name.substringBeforeLast('.').ifBlank { targetEntry.name }
-            else -> archiveItem.displayName.substringBeforeLast('.').ifBlank { "archive" }
+            else -> ZipArchiveHelper.stripArchiveExtension(archiveItem.displayName)
           }
         val requestedFolderName =
           customFolderName?.trim()?.takeIf { it.isNotEmpty() } ?: defaultFolderStem
@@ -1165,7 +1174,8 @@ class AllFilesRepository(
                 archiveItem = archiveItem,
                 destDir = destDir,
                 targetEntry = targetEntry,
-                charsetName = charsetName,
+                charsetName = null,
+                password = password,
               )
             count to destDir.name
           } else {
@@ -1175,7 +1185,8 @@ class AllFilesRepository(
                 archiveItem = archiveItem,
                 destDir = parentDir,
                 targetEntry = targetEntry,
-                charsetName = charsetName,
+                charsetName = null,
+                password = password,
               )
             count to parentDir.name.ifBlank { parentDir.absolutePath }
           }
@@ -1192,7 +1203,8 @@ class AllFilesRepository(
                 archiveItem = archiveItem,
                 destDir = tempExtractRoot,
                 targetEntry = targetEntry,
-                charsetName = charsetName,
+                charsetName = null,
+                password = password,
               )
             val existingNames = queryDirectoryInternal(parentPath).map { it.displayName }.toMutableSet()
             if (createSubfolder) {

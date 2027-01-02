@@ -76,7 +76,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -159,22 +158,7 @@ fun ImageViewerScreen(
       items.size
     }
 
-  val imageLoader =
-    remember(context) {
-      ImageLoader.Builder(context)
-        .components {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            add(ImageDecoderDecoder.Factory())
-          } else {
-            add(GifDecoder.Factory())
-          }
-        }
-        .build()
-    }
-
-  DisposableEffect(imageLoader) {
-    onDispose { imageLoader.shutdown() }
-  }
+  val imageLoader = remember(context) { SharedImageLoader.get(context) }
 
   val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
   var currentZoomScale by remember(pagerState.currentPage) { mutableFloatStateOf(1f) }
@@ -952,5 +936,26 @@ private fun ZoomableImagePage(
         }
       },
     )
+  }
+}
+
+private object SharedImageLoader {
+  @Volatile private var instance: ImageLoader? = null
+
+  fun get(context: Context): ImageLoader {
+    val existing = instance
+    if (existing != null) return existing
+    return synchronized(this) {
+      instance ?: ImageLoader.Builder(context.applicationContext)
+        .components {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            add(ImageDecoderDecoder.Factory())
+          } else {
+            add(GifDecoder.Factory())
+          }
+        }
+        .build()
+        .also { instance = it }
+    }
   }
 }

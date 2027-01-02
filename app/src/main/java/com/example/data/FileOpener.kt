@@ -25,6 +25,7 @@ object FileOpener {
 
   private const val SHARED_EXTERNAL_SUBDIR = "shared_external"
   private const val STAGED_CACHE_TTL_MS = 60L * 60L * 1000L
+  private val UNSAFE_STAGED_NAME_REGEX = Regex("[/\\\\\\u0000]")
 
   sealed interface OpenResult {
     data object Launched : OpenResult
@@ -298,7 +299,7 @@ object FileOpener {
   @VisibleForTesting
   internal fun sanitizeStagedFileName(rawName: String): String {
     return rawName
-      .replace(Regex("[/\\\\\\u0000]"), "_")
+      .replace(UNSAFE_STAGED_NAME_REGEX, "_")
       .trimStart('.')
       .ifBlank { "shared_file" }
   }

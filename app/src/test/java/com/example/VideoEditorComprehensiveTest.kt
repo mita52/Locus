@@ -550,7 +550,8 @@ class VideoEditorComprehensiveTest {
     composeRule.setContent {
       MaterialTheme {
         VideoPlayerScreen(
-          item = item,
+          items = listOf(item),
+          initialIndex = 0,
           appSettings = AppSettings(),
           isActive = true,
           onToggleLoopSetting = {},
@@ -565,6 +566,51 @@ class VideoEditorComprehensiveTest {
 
     composeRule.onNodeWithTag("video_edit_button").assertIsDisplayed().performClick()
     assertEquals(item.path, editClickedItem?.path)
+  }
+
+  @Test
+  fun `video player screen swipes horizontally between videos before playback`() {
+    val first = createDummyVideoItem("clip_first.mp4")
+    val second = createDummyVideoItem("clip_second.mp4")
+    val third = createDummyVideoItem("clip_third.mp4")
+    var editClickedItem: StorageItem? = null
+
+    composeRule.setContent {
+      MaterialTheme {
+        VideoPlayerScreen(
+          items = listOf(first, second, third),
+          initialIndex = 0,
+          appSettings = AppSettings(),
+          isActive = true,
+          onToggleLoopSetting = {},
+          onBack = {},
+          onOpenExternal = {},
+          onViewDetails = {},
+          onShare = {},
+          onEdit = { editClickedItem = it },
+        )
+      }
+    }
+
+    composeRule.onNodeWithText("clip_first.mp4").assertIsDisplayed()
+    composeRule.onNodeWithText("1 / 3 • ", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("video_preview_page").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_play_pause_button").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("video_viewer_pager").performTouchInput { swipeLeft() }
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithText("clip_second.mp4").assertIsDisplayed()
+    composeRule.onNodeWithText("2 / 3 • ", substring = true).assertIsDisplayed()
+
+    composeRule.onNodeWithTag("video_edit_button").performClick()
+    assertEquals(second.path, editClickedItem?.path)
+
+    composeRule.onNodeWithTag("video_viewer_pager").performTouchInput { swipeRight() }
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithText("clip_first.mp4").assertIsDisplayed()
+    composeRule.onNodeWithText("1 / 3 • ", substring = true).assertIsDisplayed()
   }
 
   @Test

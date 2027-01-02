@@ -43,12 +43,15 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -99,6 +102,7 @@ import com.example.data.ZipUnsupportedReason
 import com.example.ui.components.StorageCategoryBadge
 import com.example.ui.components.ZipCreateFolderDialog
 import com.example.ui.components.ZipDeleteConfirmDialog
+import com.example.ui.components.ZipPasswordDialog
 import com.example.ui.components.ZipRenameEntryDialog
 import com.example.ui.screens.SearchBarInput
 import com.example.ui.theme.LocusMonoFamily
@@ -129,8 +133,8 @@ fun ZipViewerScreen(
   onViewDetails: (StorageItem) -> Unit,
   onShare: (StorageItem) -> Unit,
   onShowCopiedNotice: () -> Unit = {},
-  onExtractArchive: ((StorageItem) -> Unit)? = null,
-  onExtractEntry: ((ZipArchiveEntryItem) -> Unit)? = null,
+  onExtractArchive: ((StorageItem, password: String?, knownEncrypted: Boolean) -> Unit)? = null,
+  onExtractEntry: ((ZipArchiveEntryItem, password: String?, knownEncrypted: Boolean) -> Unit)? = null,
   onAddFiles: ((List<Uri>, targetZipDir: String, charsetName: String) -> Unit)? = null,
   onCreateFolder: ((parentZipDir: String, folderName: String, charsetName: String) -> Unit)? = null,
   onRenameEntry: ((ZipArchiveEntryItem, newName: String, charsetName: String) -> Unit)? = null,
@@ -151,10 +155,17 @@ fun ZipViewerScreen(
   var activePreview by remember { mutableStateOf<ActiveZipPreview?>(null) }
   var activeInfoModal by remember { mutableStateOf<ActiveZipInfoModal?>(null) }
 
+  // Memory-only password state (deliberately NOT rememberSaveable so it is never persisted)
+  var sessionPassword by remember(item.path) { mutableStateOf<String?>(null) }
+  var passwordPromptEntry by remember(item.path) { mutableStateOf<ZipArchiveEntryItem?>(null) }
+  var passwordPromptError by remember(item.path) { mutableStateOf<String?>(null) }
+
   var addMenuExpanded by remember { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
   var entryToRename by remember { mutableStateOf<ZipArchiveEntryItem?>(null) }
   var entryToDelete by remember { mutableStateOf<ZipArchiveEntryItem?>(null) }
+
+  val effectiveCanEdit = canEdit && !(archiveIndex?.hasEncryptedEntries == true)
 
   val addFilesLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -202,13 +213,10 @@ fun ZipViewerScreen(
     }
   }
 
-  val openZipEntry: (ZipArchiveEntryItem) -> Unit = { entry ->
-    if (entry.isDirectory) {
-      searchQuery = ""
-      currentZipPath = entry.fullPath
-    } else if (!isReadingEntry && !isMutating) {
+  val loadAndShowEntryPreview: (ZipArchiveEntryItem, String?, Boolean) -> Unit =
+    { entry, passwordAttempt, fromPasswordDialog ->
       val idx = archiveIndex
-      if (idx != null) {
+      if (idx != null && !isReadingEntry && !isMutating) {
         coroutineScope.launch {
           isReadingEntry = true
           val preview =
@@ -218,19 +226,61 @@ fun ZipViewerScreen(
                 archiveItem = item,
                 entryItem = entry,
                 charsetName = idx.charsetName,
+                password = passwordAttempt,
               )
             }
           isReadingEntry = false
           when (preview) {
             is ZipEntryPreviewResult.TextPreview,
             is ZipEntryPreviewResult.ImagePreview -> {
+              if (!passwordAttempt.isNullOrEmpty()) {
+                sessionPassword = passwordAttempt
+              }
+              passwordPromptEntry = null
+              passwordPromptError = null
               activePreview = ActiveZipPreview(entry, preview)
             }
             is ZipEntryPreviewResult.Unsupported -> {
-              activeInfoModal = ActiveZipInfoModal(entry, preview.reason)
+              when (preview.reason) {
+                ZipUnsupportedReason.ENCRYPTED -> {
+                  passwordPromptError = null
+                  passwordPromptEntry = entry
+                }
+                ZipUnsupportedReason.WRONG_PASSWORD -> {
+                  sessionPassword = null
+                  passwordPromptError =
+                    context.getString(R.string.viewer_zip_entry_wrong_password)
+                  passwordPromptEntry = entry
+                }
+                else -> {
+                  if (fromPasswordDialog && !passwordAttempt.isNullOrEmpty()) {
+                    sessionPassword = passwordAttempt
+                  }
+                  passwordPromptEntry = null
+                  passwordPromptError = null
+                  activeInfoModal = ActiveZipInfoModal(entry, preview.reason)
+                }
+              }
             }
           }
         }
+      }
+    }
+
+  val openZipEntry: (ZipArchiveEntryItem) -> Unit = { entry ->
+    if (entry.isDirectory) {
+      searchQuery = ""
+      currentZipPath = entry.fullPath
+    } else if (!isReadingEntry && !isMutating) {
+      if (entry.isEncrypted && sessionPassword.isNullOrEmpty()) {
+        if (ZipArchiveHelper.isPreviewSupported(entry)) {
+          passwordPromptError = null
+          passwordPromptEntry = entry
+        } else {
+          activeInfoModal = ActiveZipInfoModal(entry, ZipUnsupportedReason.UNSUPPORTED_FORMAT)
+        }
+      } else {
+        loadAndShowEntryPreview(entry, sessionPassword, false)
       }
     }
   }
@@ -241,7 +291,11 @@ fun ZipViewerScreen(
       append(" • ")
       append(
         stringResource(
-          if (canEdit) R.string.viewer_zip_editable_badge else R.string.viewer_zip_readonly_badge,
+          when {
+            archiveIndex?.hasEncryptedEntries == true -> R.string.viewer_zip_encrypted_badge
+            effectiveCanEdit -> R.string.viewer_zip_editable_badge
+            else -> R.string.viewer_zip_readonly_badge
+          },
         ),
       )
     }
@@ -257,7 +311,13 @@ fun ZipViewerScreen(
     extraActions = {
       if (onExtractArchive != null && archiveIndex != null) {
         IconButton(
-          onClick = { onExtractArchive(item) },
+          onClick = {
+            onExtractArchive(
+              item,
+              sessionPassword,
+              archiveIndex?.hasEncryptedEntries == true,
+            )
+          },
           enabled = !isMutating,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("zip_extract_all_button"),
         ) {
@@ -267,7 +327,7 @@ fun ZipViewerScreen(
           )
         }
       }
-      if (canEdit && archiveIndex != null && (onAddFiles != null || onCreateFolder != null)) {
+      if (effectiveCanEdit && archiveIndex != null && (onAddFiles != null || onCreateFolder != null)) {
         Box {
           IconButton(
             onClick = { addMenuExpanded = true },
@@ -439,6 +499,51 @@ fun ZipViewerScreen(
               }
             }
 
+            if (index.hasEncryptedEntries) {
+              Surface(
+                color = colors.secondaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector =
+                      if (sessionPassword != null) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = colors.onSecondaryContainer,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text =
+                      if (sessionPassword != null) {
+                        stringResource(R.string.viewer_zip_password_unlocked_badge) +
+                          " • " +
+                          stringResource(R.string.viewer_zip_encrypted_banner)
+                      } else {
+                        stringResource(R.string.viewer_zip_encrypted_banner)
+                      },
+                    style = typography.labelSmall,
+                    color = colors.onSecondaryContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                  )
+                  if (sessionPassword != null) {
+                    TextButton(
+                      onClick = { sessionPassword = null },
+                      modifier = Modifier.testTag("zip_password_lock_button"),
+                    ) {
+                      Text(stringResource(R.string.viewer_zip_password_lock_action))
+                    }
+                  }
+                }
+              }
+            }
+
             SearchBarInput(
               query = searchQuery,
               onQueryChange = { searchQuery = it },
@@ -513,12 +618,21 @@ fun ZipViewerScreen(
                         childCount = childCount,
                         showParentPath = trimmedQuery.isNotEmpty() && entry.parentPath.isNotEmpty(),
                         showDivider = idx < visibleEntries.lastIndex,
-                        canEdit = canEdit,
+                        canEdit = effectiveCanEdit,
                         onClick = { openZipEntry(entry) },
                         onInfoClick = { activeInfoModal = ActiveZipInfoModal(entry) },
-                        onExtractClick = onExtractEntry?.let { cb -> { cb(entry) } },
-                        onRenameClick = if (canEdit && onRenameEntry != null) ({ entryToRename = entry }) else null,
-                        onDeleteClick = if (canEdit && onDeleteEntry != null) ({ entryToDelete = entry }) else null,
+                        onExtractClick =
+                          onExtractEntry?.let { cb ->
+                            {
+                              cb(
+                                entry,
+                                sessionPassword,
+                                archiveIndex?.hasEncryptedEntries == true || entry.isEncrypted,
+                              )
+                            }
+                          },
+                        onRenameClick = if (effectiveCanEdit && onRenameEntry != null) ({ entryToRename = entry }) else null,
+                        onDeleteClick = if (effectiveCanEdit && onDeleteEntry != null) ({ entryToDelete = entry }) else null,
                       )
                     }
                   }
@@ -578,6 +692,21 @@ fun ZipViewerScreen(
         unsupportedReason = info.unsupportedReason,
       )
     }
+  }
+
+  passwordPromptEntry?.let { targetEntry ->
+    ZipPasswordDialog(
+      targetName = targetEntry.name,
+      errorMessage = passwordPromptError,
+      isUnlocking = isReadingEntry,
+      onConfirm = { enteredPassword ->
+        loadAndShowEntryPreview(targetEntry, enteredPassword, true)
+      },
+      onDismiss = {
+        passwordPromptEntry = null
+        passwordPromptError = null
+      },
+    )
   }
 
   if (showCreateFolderDialog) {
@@ -732,13 +861,27 @@ private fun ZipEntryRow(
       Spacer(modifier = Modifier.width(12.dp))
 
       Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = entry.name,
-          style = typography.bodyMedium,
-          color = colors.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = entry.name,
+            style = typography.bodyMedium,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (entry.isEncrypted && !entry.isDirectory) {
+            Icon(
+              imageVector = Icons.Outlined.Lock,
+              contentDescription = stringResource(R.string.viewer_zip_cd_encrypted),
+              tint = colors.primary,
+              modifier = Modifier.size(14.dp),
+            )
+          }
+        }
         Spacer(modifier = Modifier.height(2.dp))
         val metaText =
           buildList {
@@ -1062,6 +1205,7 @@ private fun ZipEntryInfoSheetContent(
                 ZipUnsupportedReason.UNSUPPORTED_FORMAT -> R.string.viewer_zip_entry_no_preview
                 ZipUnsupportedReason.TOO_LARGE -> R.string.viewer_zip_entry_too_large
                 ZipUnsupportedReason.ENCRYPTED -> R.string.viewer_zip_entry_encrypted
+                ZipUnsupportedReason.WRONG_PASSWORD -> R.string.viewer_zip_entry_wrong_password
               },
             ),
           style = typography.bodySmall,

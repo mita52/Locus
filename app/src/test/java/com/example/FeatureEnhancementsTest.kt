@@ -369,7 +369,7 @@ class FeatureEnhancementsTest {
           defaultBaseName = "archive",
           existingNamesInFolder = emptySet(),
           isCompressing = false,
-          onConfirm = { name, format ->
+          onConfirm = { name, format, _, _ ->
             confirmedBaseName = name
             confirmedFormat = format
           },
@@ -576,8 +576,8 @@ class FeatureEnhancementsTest {
             onOpenExternal = {},
             onViewDetails = {},
             onShare = {},
-            onExtractArchive = {},
-            onExtractEntry = {},
+            onExtractArchive = { _, _, _ -> },
+            onExtractEntry = { _, _, _ -> },
             onAddFiles = { _, _, _ -> },
             onCreateFolder = { _, _, _ -> },
             onRenameEntry = { _, _, _ -> },

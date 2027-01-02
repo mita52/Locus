@@ -360,9 +360,7 @@ object FileFormatUtils {
       ext in VIDEO_VIEWER_EXTENSIONS || mime.startsWith("video/") -> ViewerType.VIDEO
       ext in AUDIO_VIEWER_EXTENSIONS || mime.startsWith("audio/") -> ViewerType.AUDIO
       ext == "pdf" || mime == "application/pdf" -> ViewerType.PDF
-      ext == "zip" ||
-        ext == "cbz" ||
-        mime in setOf("application/zip", "application/x-zip-compressed") -> ViewerType.ZIP
+      ZipArchiveHelper.detectArchiveKind(item.displayName, item.mimeType) != null -> ViewerType.ZIP
       ext in TEXT_VIEWER_EXTENSIONS ||
         mime in
           setOf(
@@ -624,7 +622,9 @@ object FileFormatUtils {
         FileCategory.VIDEO
       mime.startsWith("audio/") || ext in setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus") ->
         FileCategory.AUDIO
-      ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz") || mime.contains("zip") ->
+      ext in setOf("zip", "cbz", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz") ||
+        mime.contains("zip") ||
+        mime in setOf("application/x-tar", "application/gzip", "application/x-gzip", "application/x-xz", "application/x-bzip2") ->
         FileCategory.ARCHIVE
       ext in setOf("kt", "java", "py", "js", "ts", "json", "xml", "html", "css", "md", "yaml", "yml") ->
         FileCategory.CODE

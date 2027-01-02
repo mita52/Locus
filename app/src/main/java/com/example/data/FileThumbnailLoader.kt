@@ -21,6 +21,7 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
@@ -477,11 +478,31 @@ object FileThumbnailLoader {
             ?: zip.getEntry("docProps/thumbnail.png")
             ?: zip.getEntry("Thumbnails/thumbnail.png")
             ?: return@use null
-        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+        if (entry.size > MAX_OFFICE_THUMB_BYTES) return@use null
+        val bytes =
+          zip.getInputStream(entry).use { input ->
+            readBoundedBytes(input, MAX_OFFICE_THUMB_BYTES)
+          } ?: return@use null
         decodeByteArrayScaled(bytes, targetPx)
       }
     }.getOrNull()
   }
+
+  private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    var total = 0
+    while (true) {
+      val read = input.read(buffer)
+      if (read <= 0) break
+      total += read
+      if (total > maxBytes) return null
+      out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+  }
+
+  private const val MAX_OFFICE_THUMB_BYTES = 2 * 1024 * 1024
 
   private fun decodeTextPreview(context: Context, item: StorageItem, targetPx: Int): Bitmap? {
     val bytes = readPreviewBytes(context, item, maxBytes = 640) ?: return null

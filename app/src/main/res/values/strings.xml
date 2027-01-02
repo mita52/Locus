@@ -316,7 +316,7 @@
     <string name="viewer_zip_search_placeholder">アーカイブ内を検索</string>
     <string name="viewer_zip_empty_folder">このフォルダには項目がありません</string>
     <string name="viewer_zip_empty_archive">アーカイブは空です</string>
-    <string name="viewer_zip_error">ZIPアーカイブを読み込めませんでした: %1$s</string>
+    <string name="viewer_zip_error">アーカイブを読み込めませんでした: %1$s</string>
     <string name="viewer_zip_readonly_badge">解凍せずに閲覧中</string>
     <string name="viewer_zip_entry_preview_title">エントリープレビュー</string>
     <string name="viewer_zip_entry_info_title">アーカイブ内の項目情報</string>
@@ -328,9 +328,22 @@
     <string name="viewer_zip_entry_modified">更新日時</string>
     <string name="viewer_zip_entry_no_preview">この形式はアーカイブ内プレビューに対応していません</string>
     <string name="viewer_zip_entry_too_large">ファイルサイズが大きいためプレビューをスキップしました</string>
-    <string name="viewer_zip_entry_encrypted">暗号化またはパスワード保護されたエントリーはプレビューできません</string>
+    <string name="viewer_zip_entry_encrypted">このファイルはパスワードで保護されています</string>
+    <string name="viewer_zip_entry_wrong_password">パスワードが正しくありません。もう一度入力してください</string>
+    <string name="viewer_zip_encrypted_banner">パスワード保護されたZIP（入力内容はメモリ内のみ保持）</string>
+    <string name="viewer_zip_encrypted_badge">保護あり</string>
+    <string name="viewer_zip_password_dialog_title">パスワードを入力</string>
+    <string name="viewer_zip_password_dialog_message">「%1$s」を開くためのパスワードを入力してください。</string>
+    <string name="viewer_zip_password_label">パスワード</string>
+    <string name="viewer_zip_password_confirm_label">パスワード（確認）</string>
+    <string name="viewer_zip_password_unlock_button">開く</string>
+    <string name="viewer_zip_password_memory_note">※入力したパスワードは端末に保存されず、画面を閉じると消去されます。</string>
+    <string name="viewer_zip_password_lock_action">ロック</string>
+    <string name="viewer_zip_password_unlocked_badge">解除済み</string>
     <string name="viewer_zip_close_preview">閉じる</string>
     <string name="viewer_zip_cd_view_info">詳細情報を表示</string>
+    <string name="viewer_zip_cd_toggle_password">パスワードの表示切替</string>
+    <string name="viewer_zip_cd_encrypted">パスワード保護あり</string>
 
     <!-- Installed Apps -->
     <string name="apps_search_placeholder">アプリ名・パッケージ名で検索</string>
@@ -727,17 +740,27 @@
     <string name="compress_name_label">アーカイブ名</string>
     <string name="compress_format_label">圧縮形式</string>
     <string name="compress_format_zip">ZIP (.zip)</string>
+    <string name="compress_format_tar">TAR (.tar)</string>
+    <string name="compress_format_tar_gz">TAR.GZ (.tar.gz)</string>
     <string name="compress_output_preview_format">出力ファイル: %1$s</string>
     <string name="compress_confirm_button">圧縮を実行</string>
     <string name="compress_in_progress">ファイルを圧縮しています…</string>
     <string name="compress_success_format">「%1$s」を作成しました</string>
     <string name="compress_failed_format">圧縮に失敗しました: %1$s</string>
+    <string name="compress_password_enable">パスワードで保護する</string>
+    <string name="compress_password_mismatch">パスワードが一致しません</string>
+    <string name="compress_password_required">パスワードを入力してください</string>
+    <string name="compress_encryption_label">暗号化方式</string>
+    <string name="compress_encryption_aes256">AES-256（推奨）</string>
+    <string name="compress_encryption_zipcrypto">ZipCrypto（互換）</string>
+    <string name="compress_password_warning">※パスワードを忘れると展開できなくなります。</string>
 
-    <string name="extract_dialog_title">ZIPアーカイブを解凍</string>
+    <string name="extract_dialog_title">アーカイブを解凍</string>
     <string name="extract_entry_title">「%1$s」を解凍</string>
     <string name="extract_destination_folder_mode">フォルダを作成して解凍（%1$s）</string>
     <string name="extract_destination_current_mode">現在のフォルダへ直接解凍</string>
     <string name="extract_folder_name_label">展開先フォルダ名</string>
+    <string name="extract_password_required_hint">このアーカイブはパスワードで保護されています。</string>
     <string name="extract_confirm_button">解凍を実行</string>
     <string name="extract_in_progress">アーカイブを解凍しています…</string>
     <string name="extract_success_format">%1$d 件を「%2$s」へ解凍しました</string>
@@ -918,6 +941,7 @@
     <string name="transfer_error_start_failed">ローカル転送サーバーの起動に失敗しました。</string>
     <string name="transfer_action_copy_token">トークンをコピー</string>
     <string name="transfer_action_start_https_server">受信待機を開始（HTTPS）</string>
+    <string name="transfer_http_running_switch_notice">ブラウザ接続（HTTP）で待受中です。HTTPS受信に切り替えるには停止してください。</string>
     <string name="transfer_endpoint_info_format">待受アドレス: %1$s:%2$d</string>
     <string name="transfer_token_copied">一時トークンをコピーしました（1回限り・5分有効）</string>
     <string name="transfer_url_copied">接続URLをコピーしました</string>

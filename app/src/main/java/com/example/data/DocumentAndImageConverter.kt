@@ -41,6 +41,10 @@ internal object DocumentAndImageConverter {
   private const val MAX_TEXT_CONVERT_BYTES = 20 * 1024 * 1024
   private const val A4_WIDTH_PT = 595
   private const val A4_HEIGHT_PT = 842
+  private val HTML_SCRIPT_STYLE_REGEX = Regex("(?is)<(script|style)[^>]*>.*?</\\1>")
+  private val HTML_BR_REGEX = Regex("(?i)<br\\s*/?>")
+  private val HTML_BLOCK_END_REGEX = Regex("(?i)</(p|div|h[1-6]|li|tr)>")
+  private val HTML_TAG_REGEX = Regex("<[^>]+>")
 
   fun convertImageToImageFile(
     context: Context,
@@ -713,10 +717,10 @@ internal object DocumentAndImageConverter {
 
   private fun stripHtmlTags(html: String): String {
     return html
-      .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), "")
-      .replace(Regex("(?i)<br\\s*/?>"), "\n")
-      .replace(Regex("(?i)</(p|div|h[1-6]|li|tr)>"), "\n")
-      .replace(Regex("<[^>]+>"), "")
+      .replace(HTML_SCRIPT_STYLE_REGEX, "")
+      .replace(HTML_BR_REGEX, "\n")
+      .replace(HTML_BLOCK_END_REGEX, "\n")
+      .replace(HTML_TAG_REGEX, "")
       .replace("&nbsp;", " ")
       .replace("&lt;", "<")
       .replace("&gt;", ">")

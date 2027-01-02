@@ -25,6 +25,8 @@ import kotlin.math.roundToInt
 
 enum class ArchiveFormat(val extension: String) {
   ZIP("zip"),
+  TAR("tar"),
+  TAR_GZ("tar.gz"),
 }
 
 data class ZipEntryStreamSource(
@@ -43,6 +45,7 @@ data class ZipArchiveEntryItem(
   val lastModifiedMillis: Long?,
   val compressionMethod: String?,
   val rawEntryName: String,
+  val isEncrypted: Boolean = false,
 ) {
   val extension: String?
     get() = FileFormatUtils.extractExtension(name, isDirectory)
@@ -56,12 +59,14 @@ data class ZipArchiveIndex(
   val totalUncompressedBytes: Long,
   val totalCompressedBytes: Long,
   val charsetName: String,
+  val hasEncryptedEntries: Boolean = false,
 )
 
 enum class ZipUnsupportedReason {
   UNSUPPORTED_FORMAT,
   TOO_LARGE,
   ENCRYPTED,
+  WRONG_PASSWORD,
 }
 
 sealed interface ZipEntryPreviewResult {
@@ -81,6 +86,7 @@ sealed interface ZipEntryPreviewResult {
 }
 
 internal object ZipArchiveHelper {
+  private val WINDOWS_DRIVE_PREFIX_REGEX = Regex("^[A-Za-z]:")
 
   private const val MAX_TEXT_PREVIEW_BYTES = 512 * 1024
   private const val MAX_IMAGE_PREVIEW_BYTES = 12 * 1024 * 1024
@@ -117,9 +123,22 @@ internal object ZipArchiveHelper {
   private val IMAGE_PREVIEW_EXTENSIONS =
     setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
 
+  fun detectArchiveKind(displayName: String, mimeType: String? = null): ArchiveKind? =
+    MultiArchiveSupport.detectArchiveKind(displayName, mimeType)
+
+  fun stripArchiveExtension(displayName: String): String =
+    MultiArchiveSupport.stripArchiveExtension(displayName)
+
+  fun hasEncryptedEntries(context: Context, item: StorageItem): Boolean =
+    EncryptedZipSupport.hasEncryptedEntries(context, item)
+
   fun loadIndex(context: Context, item: StorageItem): ZipArchiveIndex {
+    val kind = detectArchiveKind(item.displayName, item.mimeType) ?: ArchiveKind.ZIP
+    if (kind != ArchiveKind.ZIP) {
+      return MultiArchiveSupport.loadIndex(context, item, kind)
+    }
     return if (item.isSaf) {
-      loadSafIndex(context, Uri.parse(item.path))
+      loadSafIndex(context, Uri.parse(item.path), item.sizeBytes)
     } else {
       val file = File(item.path)
       if (!file.exists() || !file.canRead()) {
@@ -130,34 +149,40 @@ internal object ZipArchiveHelper {
   }
 
   fun loadLocalIndex(file: File): ZipArchiveIndex {
-    return readWithCharsetFallback { charset ->
-      val rawEntries = mutableListOf<ZipArchiveEntryItem>()
-      ZipFile(file, charset).use { zip ->
-        val entries = zip.entries()
-        while (entries.hasMoreElements()) {
-          val entry = entries.nextElement()
-          toEntryItem(entry)?.let { rawEntries.add(it) }
-        }
-      }
-      buildArchiveIndex(rawEntries, charset.name())
+    val kind = detectArchiveKind(file.name) ?: ArchiveKind.ZIP
+    if (kind != ArchiveKind.ZIP) {
+      return MultiArchiveSupport.loadLocalIndex(file, kind)
     }
+    return EncryptedZipSupport.loadLocalIndex(file)
   }
 
-  private fun loadSafIndex(context: Context, uri: Uri): ZipArchiveIndex {
-    return readWithCharsetFallback { charset ->
-      val rawEntries = mutableListOf<ZipArchiveEntryItem>()
-      val stream =
-        context.contentResolver.openInputStream(uri)
-          ?: throw IllegalStateException("ZIPファイルを開けません")
-      ZipInputStream(BufferedInputStream(stream), charset).use { zis ->
-        var entry = zis.nextEntry
-        while (entry != null) {
-          toEntryItem(entry)?.let { rawEntries.add(it) }
-          zis.closeEntry()
-          entry = zis.nextEntry
-        }
+  private fun loadSafIndex(context: Context, uri: Uri, knownSizeBytes: Long?): ZipArchiveIndex {
+    val maxDirectStageBytes = 150L * 1024L * 1024L
+    if (knownSizeBytes == null || knownSizeBytes in 0L..maxDirectStageBytes) {
+      return EncryptedZipSupport.withTempSafZipFile(context, uri) { tempZip ->
+        EncryptedZipSupport.loadLocalIndex(tempZip)
       }
-      buildArchiveIndex(rawEntries, charset.name())
+    }
+    return try {
+      readWithCharsetFallback { charset ->
+        val rawEntries = mutableListOf<ZipArchiveEntryItem>()
+        val stream =
+          context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("ZIPファイルを開けません")
+        ZipInputStream(BufferedInputStream(stream), charset).use { zis ->
+          var entry = zis.nextEntry
+          while (entry != null) {
+            toEntryItem(entry)?.let { rawEntries.add(it) }
+            zis.closeEntry()
+            entry = zis.nextEntry
+          }
+        }
+        buildArchiveIndex(rawEntries, charset.name())
+      }
+    } catch (_: ZipException) {
+      EncryptedZipSupport.withTempSafZipFile(context, uri) { tempZip ->
+        EncryptedZipSupport.loadLocalIndex(tempZip)
+      }
     }
   }
 
@@ -166,6 +191,7 @@ internal object ZipArchiveHelper {
     archiveItem: StorageItem,
     entryItem: ZipArchiveEntryItem,
     charsetName: String,
+    password: String? = null,
   ): ZipEntryPreviewResult {
     if (entryItem.isDirectory) {
       return ZipEntryPreviewResult.Unsupported(ZipUnsupportedReason.UNSUPPORTED_FORMAT)
@@ -190,6 +216,7 @@ internal object ZipArchiveHelper {
           entryItem = entryItem,
           charsetName = charsetName,
           maxBytes = limit,
+          password = password,
         ) ?: return ZipEntryPreviewResult.Unsupported(ZipUnsupportedReason.UNSUPPORTED_FORMAT)
 
       val (bytes, truncated) = readResult
@@ -211,6 +238,10 @@ internal object ZipArchiveHelper {
           truncated = truncated,
         )
       }
+    } catch (_: ZipPasswordRequiredException) {
+      ZipEntryPreviewResult.Unsupported(ZipUnsupportedReason.ENCRYPTED)
+    } catch (_: WrongZipPasswordException) {
+      ZipEntryPreviewResult.Unsupported(ZipUnsupportedReason.WRONG_PASSWORD)
     } catch (_: ZipException) {
       ZipEntryPreviewResult.Unsupported(ZipUnsupportedReason.ENCRYPTED)
     } catch (_: SecurityException) {
@@ -223,14 +254,19 @@ internal object ZipArchiveHelper {
     rawEntryName: String,
     charsetName: String,
     maxBytes: Int,
+    password: String? = null,
   ): Pair<ByteArray, Boolean>? {
-    val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(StandardCharsets.UTF_8)
-    ZipFile(file, charset).use { zip ->
-      val entry = zip.getEntry(rawEntryName) ?: return null
-      zip.getInputStream(entry).use { input ->
-        return readBoundedBytes(input, maxBytes)
-      }
+    val kind = detectArchiveKind(file.name) ?: ArchiveKind.ZIP
+    if (kind != ArchiveKind.ZIP) {
+      return MultiArchiveSupport.readLocalEntryBytes(file, rawEntryName, kind, maxBytes)
     }
+    return EncryptedZipSupport.readLocalEntryBytes(
+      file = file,
+      rawEntryName = rawEntryName,
+      charsetName = charsetName,
+      maxBytes = maxBytes,
+      password = password,
+    )
   }
 
   private fun readEntryBytes(
@@ -239,14 +275,32 @@ internal object ZipArchiveHelper {
     entryItem: ZipArchiveEntryItem,
     charsetName: String,
     maxBytes: Int,
+    password: String? = null,
   ): Pair<ByteArray, Boolean>? {
+    val kind = detectArchiveKind(archiveItem.displayName, archiveItem.mimeType) ?: ArchiveKind.ZIP
+    if (kind != ArchiveKind.ZIP) {
+      return MultiArchiveSupport.readEntryBytes(context, archiveItem, entryItem, kind, maxBytes)
+    }
     if (!archiveItem.isSaf) {
       return readLocalEntryBytes(
         file = File(archiveItem.path),
         rawEntryName = entryItem.rawEntryName,
         charsetName = charsetName,
         maxBytes = maxBytes,
+        password = password,
       )
+    }
+
+    if (entryItem.isEncrypted || !password.isNullOrEmpty()) {
+      return EncryptedZipSupport.withTempSafZipFile(context, Uri.parse(archiveItem.path)) { tempZip ->
+        EncryptedZipSupport.readLocalEntryBytes(
+          file = tempZip,
+          rawEntryName = entryItem.rawEntryName,
+          charsetName = charsetName,
+          maxBytes = maxBytes,
+          password = password,
+        )
+      }
     }
 
     val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(StandardCharsets.UTF_8)
@@ -264,7 +318,7 @@ internal object ZipArchiveHelper {
     return null
   }
 
-  private fun readBoundedBytes(input: InputStream, maxBytes: Int): Pair<ByteArray, Boolean> {
+  internal fun readBoundedBytes(input: InputStream, maxBytes: Int): Pair<ByteArray, Boolean> {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     var total = 0
@@ -337,6 +391,7 @@ internal object ZipArchiveHelper {
   internal fun buildArchiveIndex(
     rawEntries: List<ZipArchiveEntryItem>,
     charsetName: String,
+    hasEncryptedEntries: Boolean = false,
   ): ZipArchiveIndex {
     val deduped = linkedMapOf<String, ZipArchiveEntryItem>()
 
@@ -398,6 +453,7 @@ internal object ZipArchiveHelper {
       totalUncompressedBytes = totalUncompressed,
       totalCompressedBytes = totalCompressed,
       charsetName = charsetName,
+      hasEncryptedEntries = hasEncryptedEntries || allSorted.any { it.isEncrypted },
     )
   }
 
@@ -420,38 +476,76 @@ internal object ZipArchiveHelper {
     item: StorageItem,
     safHelper: SafStorageHelper = SafStorageHelper(context),
   ): Boolean {
-    if (item.isDirectory || FileFormatUtils.detectViewerType(item) != ViewerType.ZIP) {
+    if (item.isDirectory || detectArchiveKind(item.displayName, item.mimeType) != ArchiveKind.ZIP) {
       return false
     }
     return if (item.isSaf) {
-      safHelper.canWriteDocument(item)
+      safHelper.canWriteDocument(item) && !EncryptedZipSupport.hasEncryptedEntries(context, item)
     } else {
       val file = File(item.path)
-      file.exists() && file.isFile && file.canWrite()
+      file.exists() && file.isFile && file.canWrite() && !EncryptedZipSupport.hasEncryptedEntriesLocal(file)
     }
   }
 
-  fun createLocalZipArchive(
+  fun createLocalArchive(
     items: List<StorageItem>,
     destFile: File,
+    format: ArchiveFormat,
     listChildren: (StorageItem) -> List<StorageItem>,
     openInputStream: (StorageItem) -> InputStream,
+    password: String? = null,
+    encryptionMode: ZipEncryptionMode = ZipEncryptionMode.AES_256,
   ) {
     val parentDir = destFile.parentFile ?: throw IOException("保存先フォルダが見つかりません")
     if (!parentDir.exists() && !parentDir.mkdirs()) {
       throw IOException("保存先フォルダを作成できませんでした")
     }
     val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault(destFile.absolutePath)
-    val tempFile = File(parentDir, ".locus_zip_tmp_${System.currentTimeMillis()}_${destFile.name}")
+    val tempFile = File(parentDir, ".locus_arc_tmp_${System.currentTimeMillis()}_${destFile.name}")
     try {
       FileOutputStream(tempFile).use { fos ->
-        createZipArchive(
-          items = items,
-          outputStream = fos,
-          excludeCanonicalPath = destCanonical,
-          listChildren = listChildren,
-          openInputStream = openInputStream,
-        )
+        when (format) {
+          ArchiveFormat.ZIP ->
+            if (!password.isNullOrEmpty()) {
+              EncryptedZipSupport.createEncryptedZipArchive(
+                items = items,
+                outputStream = fos,
+                password = password,
+                encryptionMode = encryptionMode,
+                excludeCanonicalPath = destCanonical,
+                listChildren = listChildren,
+                openInputStream = openInputStream,
+              )
+            } else {
+              createZipArchive(
+                items = items,
+                outputStream = fos,
+                excludeCanonicalPath = destCanonical,
+                listChildren = listChildren,
+                openInputStream = openInputStream,
+              )
+            }
+          ArchiveFormat.TAR ->
+            MultiArchiveSupport.createTarArchive(
+              items = items,
+              outputStream = fos,
+              gzip = false,
+              excludeCanonicalPath = destCanonical,
+              tempDir = parentDir,
+              listChildren = listChildren,
+              openInputStream = openInputStream,
+            )
+          ArchiveFormat.TAR_GZ ->
+            MultiArchiveSupport.createTarArchive(
+              items = items,
+              outputStream = fos,
+              gzip = true,
+              excludeCanonicalPath = destCanonical,
+              tempDir = parentDir,
+              listChildren = listChildren,
+              openInputStream = openInputStream,
+            )
+        }
       }
       if (destFile.exists() && !destFile.delete()) {
         throw IOException("同名ファイルの上書きに失敗しました")
@@ -464,6 +558,21 @@ internal object ZipArchiveHelper {
       runCatching { if (tempFile.exists()) tempFile.delete() }
       throw e
     }
+  }
+
+  fun createLocalZipArchive(
+    items: List<StorageItem>,
+    destFile: File,
+    listChildren: (StorageItem) -> List<StorageItem>,
+    openInputStream: (StorageItem) -> InputStream,
+  ) {
+    createLocalArchive(
+      items = items,
+      destFile = destFile,
+      format = ArchiveFormat.ZIP,
+      listChildren = listChildren,
+      openInputStream = openInputStream,
+    )
   }
 
   fun createZipArchive(
@@ -541,7 +650,13 @@ internal object ZipArchiveHelper {
     }
   }
 
-  private fun makeUniqueEntryPath(
+  internal fun resolveUniqueOutputFile(parentDir: File, desiredName: String): File {
+    val existing = parentDir.list()?.toSet().orEmpty()
+    val uniqueName = FileFormatUtils.generateUniqueFileName(desiredName, existing)
+    return File(parentDir, uniqueName)
+  }
+
+  internal fun makeUniqueEntryPath(
     candidatePath: String,
     isDirectory: Boolean,
     seen: MutableSet<String>,
@@ -581,7 +696,7 @@ internal object ZipArchiveHelper {
     }
     val unified = rawName.replace('\\', '/')
     val trimmed = unified.trim()
-    if (trimmed.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(trimmed)) {
+    if (trimmed.startsWith("/") || WINDOWS_DRIVE_PREFIX_REGEX.containsMatchIn(trimmed)) {
       throw SecurityException("絶対パスを含む不正なZIPエントリです: $rawName")
     }
     if (unified.split('/').any { it.trim() == ".." }) {
@@ -595,25 +710,37 @@ internal object ZipArchiveHelper {
     archiveItem: StorageItem,
     destDir: File,
     targetEntry: ZipArchiveEntryItem? = null,
-    charsetName: String = "UTF-8",
+    charsetName: String? = null,
+    password: String? = null,
   ): Int {
+    val kind = detectArchiveKind(archiveItem.displayName, archiveItem.mimeType) ?: ArchiveKind.ZIP
+    if (kind != ArchiveKind.ZIP) {
+      return MultiArchiveSupport.extractToLocalDirectory(
+        context = context,
+        archiveItem = archiveItem,
+        destDir = destDir,
+        kind = kind,
+        targetEntry = targetEntry,
+      )
+    }
     if (!archiveItem.isSaf) {
       return extractLocalZipFile(
         zipFile = File(archiveItem.path),
         destDir = destDir,
         targetEntry = targetEntry,
         charsetName = charsetName,
+        password = password,
       )
     }
     val uri = Uri.parse(archiveItem.path)
-    val stream =
-      context.contentResolver.openInputStream(uri)
-        ?: throw IOException("ZIPファイルを開けませんでした")
-    val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(StandardCharsets.UTF_8)
-    return stream.use { rawIn ->
-      ZipInputStream(BufferedInputStream(rawIn), charset).use { zis ->
-        extractZipInputStreamToDir(zis = zis, destDir = destDir, targetEntry = targetEntry)
-      }
+    return EncryptedZipSupport.withTempSafZipFile(context, uri) { tempZip ->
+      extractLocalZipFile(
+        zipFile = tempZip,
+        destDir = destDir,
+        targetEntry = targetEntry,
+        charsetName = charsetName,
+        password = password,
+      )
     }
   }
 
@@ -621,117 +748,17 @@ internal object ZipArchiveHelper {
     zipFile: File,
     destDir: File,
     targetEntry: ZipArchiveEntryItem? = null,
-    charsetName: String = "UTF-8",
+    charsetName: String? = null,
+    password: String? = null,
   ): Int {
-    if (!zipFile.exists() || !zipFile.canRead()) {
-      throw IOException("ZIPファイルが見つからないか読み取れません")
-    }
-    if (!destDir.exists() && !destDir.mkdirs()) {
-      throw IOException("展開先フォルダを作成できませんでした")
-    }
-    val destRootCanon = destDir.canonicalPath
-    val preExistingTopNames = destDir.list()?.toSet().orEmpty()
-    val takenTopNames = preExistingTopNames.toMutableSet()
-    val topLevelRemap = LinkedHashMap<String, String>()
-    var extractedCount = 0
-
-    val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(StandardCharsets.UTF_8)
-    ZipFile(zipFile, charset).use { zip ->
-      val entries = zip.entries()
-      while (entries.hasMoreElements()) {
-        val entry = entries.nextElement()
-        val relPath =
-          resolveExtractionRelativePath(
-            rawEntryName = entry.name,
-            targetEntry = targetEntry,
-            preExistingTopNames = preExistingTopNames,
-            takenTopNames = takenTopNames,
-            topLevelRemap = topLevelRemap,
-          ) ?: continue
-
-        val targetFile = File(destDir, relPath)
-        val targetCanon = targetFile.canonicalPath
-        if (targetCanon != destRootCanon && !targetCanon.startsWith("$destRootCanon${File.separator}")) {
-          throw SecurityException("Zip Slip が検出されました: ${entry.name}")
-        }
-
-        if (entry.isDirectory) {
-          if (!targetFile.exists() && !targetFile.mkdirs()) {
-            throw IOException("フォルダを作成できませんでした: ${targetFile.name}")
-          }
-        } else {
-          val parent = targetFile.parentFile
-          if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw IOException("フォルダを作成できませんでした: ${parent.name}")
-          }
-          zip.getInputStream(entry).use { input ->
-            FileOutputStream(targetFile).use { out ->
-              input.copyTo(out, bufferSize = 64 * 1024)
-            }
-          }
-          if (entry.time > 0L) {
-            runCatching { targetFile.setLastModified(entry.time) }
-          }
-          extractedCount++
-        }
-      }
-    }
-    return extractedCount
-  }
-
-  private fun extractZipInputStreamToDir(
-    zis: ZipInputStream,
-    destDir: File,
-    targetEntry: ZipArchiveEntryItem?,
-  ): Int {
-    if (!destDir.exists() && !destDir.mkdirs()) {
-      throw IOException("展開先フォルダを作成できませんでした")
-    }
-    val destRootCanon = destDir.canonicalPath
-    val preExistingTopNames = destDir.list()?.toSet().orEmpty()
-    val takenTopNames = preExistingTopNames.toMutableSet()
-    val topLevelRemap = LinkedHashMap<String, String>()
-    var extractedCount = 0
-
-    var entry = zis.nextEntry
-    while (entry != null) {
-      val relPath =
-        resolveExtractionRelativePath(
-          rawEntryName = entry.name,
-          targetEntry = targetEntry,
-          preExistingTopNames = preExistingTopNames,
-          takenTopNames = takenTopNames,
-          topLevelRemap = topLevelRemap,
-        )
-      if (relPath != null) {
-        val targetFile = File(destDir, relPath)
-        val targetCanon = targetFile.canonicalPath
-        if (targetCanon != destRootCanon && !targetCanon.startsWith("$destRootCanon${File.separator}")) {
-          throw SecurityException("Zip Slip が検出されました: ${entry.name}")
-        }
-
-        if (entry.isDirectory) {
-          if (!targetFile.exists() && !targetFile.mkdirs()) {
-            throw IOException("フォルダを作成できませんでした: ${targetFile.name}")
-          }
-        } else {
-          val parent = targetFile.parentFile
-          if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw IOException("フォルダを作成できませんでした: ${parent.name}")
-          }
-          FileOutputStream(targetFile).use { out ->
-            zis.copyTo(out, bufferSize = 64 * 1024)
-          }
-          if (entry.time > 0L) {
-            runCatching { targetFile.setLastModified(entry.time) }
-          }
-          extractedCount++
-        }
-      }
-      zis.closeEntry()
-      entry = zis.nextEntry
-    }
-    return extractedCount
+    return EncryptedZipSupport.extractLocalZipFile(
+      zipFile = zipFile,
+      destDir = destDir,
+      targetEntry = targetEntry,
+      charsetName = charsetName,
+      password = password,
+      resolveRelPath = ::resolveExtractionRelativePath,
+    )
   }
 
   private fun resolveExtractionRelativePath(
@@ -971,7 +998,7 @@ internal object ZipArchiveHelper {
             }
           } else {
             val stream = safHelper.openInputStream(archiveItem.path)
-            ZipInputStream(BufferedInputStream(stream), readCharset).use { zis ->
+            ZipInputStream(BufferedInputStream(stream, 64 * 1024), readCharset).use { zis ->
               var entry = zis.nextEntry
               while (entry != null) {
                 val normalized = normalizeZipPath(entry.name)
@@ -1042,7 +1069,7 @@ internal object ZipArchiveHelper {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sampleSize = 1
-    while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxDimPx * 2) {
+    while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxDimPx) {
       sampleSize *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }

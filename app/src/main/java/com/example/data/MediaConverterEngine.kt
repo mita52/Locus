@@ -311,8 +311,8 @@ internal object MediaConverterEngine {
       val bufferInfo = MediaCodec.BufferInfo()
 
       fun drainEncoder(endOfStream: Boolean): Boolean {
-        val activeEncoder = encoder ?: return true
-        val activeMuxer = muxer ?: return true
+        val activeEncoder = encoder
+        val activeMuxer = muxer
         var idleRetries = 0
         while (true) {
           jobContext.ensureActive()
@@ -488,7 +488,7 @@ internal object MediaConverterEngine {
         }
 
         fun drainEncoder(endOfStream: Boolean): Boolean {
-          val activeEncoder = encoder ?: return true
+          val activeEncoder = encoder
           var idleRetries = 0
           while (true) {
             jobContext.ensureActive()
